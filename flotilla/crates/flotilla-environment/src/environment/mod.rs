@@ -590,6 +590,25 @@ impl From<&str> for EnvironmentProvisionError {
 /// though any had.
 pub type EnvironmentChanges = tokio::sync::broadcast::Receiver<Option<EnvironmentId>>;
 
+/// Resolves once `has_ended` says that the backing of `environment` has, asked now and at each of
+/// `changes` that may be about it. Never, where the changes end first.
+async fn until_ended<Asked: std::future::Future<Output = bool>>(
+    mut changes: EnvironmentChanges,
+    environment: &EnvironmentId,
+    has_ended: impl Fn() -> Asked,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    while !has_ended().await {
+        loop {
+            match changes.recv().await {
+                Ok(Some(changed)) if changed != *environment => {}
+                Ok(_) | Err(RecvError::Lagged(_)) => break,
+                Err(RecvError::Closed) => return std::future::pending().await,
+            }
+        }
+    }
+}
+
 /// Makes an environment spec real, without exposing runtime-specific inputs.
 #[async_trait]
 pub trait EnvironmentProvider: Send + Sync {
@@ -715,6 +734,12 @@ pub trait ProvisionedEnvironment: Send + Sync {
     /// Opaque identity interpreted only by this provider, independent of transport.
     fn backing_id(&self) -> &str;
     async fn observe(&self) -> ProviderObservation;
+    /// Resolves once its provider reports its backing stopped or gone, at once where it already has:
+    /// nothing in it answers from then on. It asks nothing of the vessel's agent. Never, for a
+    /// provider that tells of no change.
+    async fn ended(&self) {
+        std::future::pending().await
+    }
     /// What it uses of its resources now, as [`observe`](Self::observe) states it, asking nothing
     /// else; none where its provider states none.
     async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
@@ -778,6 +803,20 @@ pub trait ProvisionedEnvironment: Send + Sync {
         None
     }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
+        None
+    }
+    /// Runs its stopped backing again with the files it held, answering once its provider runs it. Only
+    /// what the backing itself starts runs in it, where its provider kept no memory.
+    async fn start(&self) -> Result<(), String> {
+        Err("its provider does not start a stopped vessel".into())
+    }
+    /// Stops its running backing, which keeps its files, answering once its provider has stopped it.
+    async fn stop(&self) -> Result<(), String> {
+        Err("its provider does not stop a running vessel".into())
+    }
+    /// The command that removes its backing with all it holds, as a person runs it where its provider
+    /// does; none for a provider that has none.
+    fn removal_command(&self) -> Option<String> {
         None
     }
     /// Send all the vessel's egress to a proxy, carrying its client credential, and trust the

@@ -2,11 +2,12 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    future::Future,
     sync::Arc,
     time::Duration,
 };
 
-use flotilla_environment::environment::{EnvironmentHandle, ObservationState};
+use flotilla_environment::environment::{EnvironmentHandle, ObservationState, ProviderObservation, ProvisionedEnvironment};
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::{
     checkout_actuator::Left,
@@ -363,7 +364,7 @@ pub(super) async fn reconcile_provisioned_environment(
     let Some(handle) = handle else {
         return mark_lost_environment(state, &env_id, Ended::Gone, &format!("Docker container {container_id} is gone")).await.map(|_| None);
     };
-    let observed = handle.observe().await;
+    let observed = observe(handle.as_ref()).await;
     let observation = observed.runtime;
     if let Some(observation) = &observation {
         record_environment_observation(state, &env_id, observation).await?;
@@ -388,7 +389,21 @@ pub(super) async fn reconcile_provisioned_environment(
             return Err(format!("Docker container {container_id} liveness check failed for environment {env_id}: {reason:?}; will retry"));
         }
     }
+    let backing = Arc::clone(&handle);
+    let serving = serve_running_environment(state, spec, &env_id, container_id, handle, receives_host_tools);
+    unless_ended(backing.as_ref(), serving).await.unwrap_or_else(|| Err(ended_meanwhile(&env_id)))
+}
 
+/// Gives environment `env_id`, whose container runs, what this daemon serves it: its host tools,
+/// daemon forward and registration. What of it waits, if any.
+async fn serve_running_environment(
+    state: &Arc<ControllerRuntimeState>,
+    spec: &DockerEnvironmentSpec,
+    env_id: &EnvironmentId,
+    container_id: String,
+    handle: EnvironmentHandle,
+    receives_host_tools: bool,
+) -> Result<Option<String>, String> {
     // A container whose agent did not answer adoption gets its tools and its daemon forward
     // once it does: the pass reports why they wait. Adoption delivers only what provisioning
     // did: a provider that takes no host tools got neither tools nor a crew socket.
@@ -397,7 +412,7 @@ pub(super) async fn reconcile_provisioned_environment(
         Err(reason) => {
             // Before it is registered: a launch that finds it registered finds its agent silent.
             let reason = reason.to_string();
-            state.agent_silent(&env_id, &reason);
+            state.agent_silent(env_id, &reason);
             (None, Some(reason))
         }
     };
@@ -421,30 +436,30 @@ pub(super) async fn reconcile_provisioned_environment(
     let mut unserved = None;
     // Restores the forward a restarted flotillad lost, so running crews' HTTP hooks resume.
     if let Some(agent) = &agent {
-        if let Err(error) = super::daemon_http::serve_daemon_http(state, &env_id, agent.as_ref()).await {
+        if let Err(error) = super::daemon_http::serve_daemon_http(state, env_id, agent.as_ref()).await {
             warn!(environment = %env_id, %error, "daemon forward unavailable; will retry");
             unserved = Some(format!("environment {env_id}: its daemon forward is unavailable: {error}"));
         }
     }
 
-    let taken_up = state.daemon.environment_registry_for_environment(&env_id).is_none();
+    let taken_up = state.daemon.environment_registry_for_environment(env_id).is_none();
     if taken_up {
         // Its backing was observed running, so its crew runs: whatever fails here is unknown,
         // and the next pass looks again.
-        if let Err(error) = register_running_environment(state, &env_id, Some(spec), &handle).await {
+        if let Err(error) = register_running_environment(state, env_id, Some(spec), &handle).await {
             return Ok(Some(format!("environment {env_id} adoption incomplete: {error}; will retry")));
         }
         info!(environment = %env_id, container = %container_id, "restored provisioned environment registration");
     }
     state.adopt_provisioned_environment(container_id, handle).await;
     if taken_up {
-        state.environment_taken_up(&env_id);
+        state.environment_taken_up(env_id);
     }
     if agent.is_some() {
-        state.agent_answers(&env_id);
+        state.agent_answers(env_id);
     }
     if !taken_up {
-        find_unanswered_tools(state, &env_id).await;
+        find_unanswered_tools(state, env_id).await;
     }
     Ok(agent_unready
         .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it"))
@@ -497,6 +512,42 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
     judge_cloud_environment(state, environment, Some(cached), Held::Yes).await
 }
 
+/// What `looking` finds; none once `handle`'s provider reports its backing ended meanwhile, for which
+/// nothing that waits on the vessel's agent need wait.
+pub(super) async fn unless_ended<T>(handle: &dyn ProvisionedEnvironment, looking: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = handle.ended() => None,
+        found = looking => Some(found),
+    }
+}
+
+/// What `handle`'s provider says of its backing, its agent waited for only while the backing runs.
+pub(super) async fn observe(handle: &dyn ProvisionedEnvironment) -> ProviderObservation {
+    match unless_ended(handle, handle.observe()).await {
+        Some(observed) => observed,
+        None => handle.observe().await,
+    }
+}
+
+/// What `asking`, which asks something of the vessel of environment `env_ref`, comes to: failed at
+/// once where that vessel has ended, or ends meanwhile.
+pub(super) async fn asked_of<T>(
+    state: &Arc<ControllerRuntimeState>,
+    env_ref: &str,
+    asking: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    if env_ref == state.host_direct_environment_name || state.ssh_host.contains_key(env_ref) {
+        return asking.await;
+    }
+    match suspension::cached(state, env_ref).await {
+        Some(handle) => {
+            unless_ended(handle.as_ref(), asking).await.unwrap_or_else(|| Err(format!("the vessel of environment {env_ref} does not run")))
+        }
+        None => asking.await,
+    }
+}
+
 /// Whether this daemon holds an environment's own handle, or only its provider's inventory of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Held {
@@ -505,7 +556,8 @@ enum Held {
 }
 
 /// Observes `handle` and acts on what its backing is: loses one that ended, and adopts one that
-/// runs and is not `held`.
+/// runs and is not `held`. One that ends as it is looked at fails the look: what told of its end
+/// has it looked at again.
 async fn judge_cloud_environment(
     state: &Arc<ControllerRuntimeState>,
     environment: &EnvironmentRecord,
@@ -514,7 +566,7 @@ async fn judge_cloud_environment(
 ) -> Result<(), String> {
     let id = EnvironmentId::new(&environment.name);
     let observed = match &handle {
-        Some(handle) => Some(handle.observe().await),
+        Some(handle) => Some(observe(handle.as_ref()).await),
         None => None,
     };
     if let Some(runtime) = observed.as_ref().and_then(|observed| observed.runtime.as_ref()) {
@@ -525,17 +577,21 @@ async fn judge_cloud_environment(
         Some((handle, observed)) if is_suspended(state, handle.as_ref(), environment.power.as_ref(), &observed).await? => Ok(()),
         Some((handle, observed)) => match observed {
             ObservationState::Running => {
-                if held == Held::Yes {
-                    // Nothing else watches its agent between uses; this look reconnects a link that dropped.
-                    look_at_agent(state, &id, handle.as_ref()).await;
-                    find_unanswered_tools(state, &id).await;
-                } else {
-                    if let Err(error) = super::provider_path::adopt(state, environment).await {
-                        state.agent_silent(&id, &error);
-                        warn!(environment = %environment.name, %error, "environment adoption failed; will retry");
-                        return Err(error);
+                let looking = async {
+                    if held == Held::Yes {
+                        // Nothing else watches its agent between uses; this look reconnects a link that dropped.
+                        look_at_agent(state, &id, handle.as_ref()).await;
+                        find_unanswered_tools(state, &id).await;
+                    } else {
+                        if let Err(error) = super::provider_path::adopt(state, environment).await {
+                            state.agent_silent(&id, &error);
+                            warn!(environment = %environment.name, %error, "environment adoption failed; will retry");
+                            return Err(error);
+                        }
                     }
-                }
+                    Ok(())
+                };
+                unless_ended(handle.as_ref(), looking).await.unwrap_or_else(|| Err(ended_meanwhile(&id)))?;
                 let health = handle.detect_readiness().await;
                 let ready = matches!(health, flotilla_environment::environment::ProviderReadiness::Ready);
                 let message = match health {
@@ -557,7 +613,8 @@ async fn judge_cloud_environment(
                 // A drydock says so of a running vessel whose agent does not answer, for which launches
                 // wait: each look counts towards telling a person.
                 if held == Held::Yes {
-                    look_at_agent(state, &id, handle.as_ref()).await;
+                    let looking = look_at_agent(state, &id, handle.as_ref());
+                    unless_ended(handle.as_ref(), looking).await.ok_or_else(|| ended_meanwhile(&id))?;
                 }
                 let message = format!("environment {id} observation unknown: {reason:?}");
                 warn!(environment = %environment.name, %message, "environment liveness unknown; will retry");
@@ -566,6 +623,10 @@ async fn judge_cloud_environment(
         },
         None => mark_lost_environment(state, &id, Ended::Gone, &missing(state, &id)).await.map(|_| ()),
     }
+}
+
+fn ended_meanwhile(id: &EnvironmentId) -> String {
+    format!("environment {id} ended as it was looked at; it is looked at again")
 }
 
 /// Records whether the agent of environment `id` answers `handle` now.
@@ -596,19 +657,19 @@ fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flot
 /// nothing states is said to be unknown.
 fn how_it_ended(state: &ControllerRuntimeState, env_id: &EnvironmentId, ended: &ObservationState) -> String {
     let (ended, cause) = match ended {
-        ObservationState::Gone { cause } => ("is gone", cause.as_ref().map(|cause| format!("{cause:?}"))),
-        ObservationState::Stopped { cause } => ("stopped", cause.as_ref().map(|cause| format!("{cause:?}"))),
-        ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
+        ObservationState::Gone { cause } => (format!("environment {env_id} is gone"), cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Stopped { cause } => (relaunches::stopped(env_id.as_str()), cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Running | ObservationState::Unknown { .. } => (relaunches::stopped(env_id.as_str()), None),
     };
     let observed = last_observed(state, env_id);
     let known = observed.ending();
     if observed.termination.is_none() && cause.is_none() && observed.out_of_memory == Some(true) {
         let known = known.unwrap_or_default();
-        return format!("environment {env_id} {ended}: {known}; its provider did not say whether that stopped it");
+        return format!("{ended}: {known}; its provider did not say whether that stopped it");
     }
     let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
     let why = cause.into_iter().chain(known).collect::<Vec<_>>().join("; ");
-    format!("environment {env_id} {ended}: {why}")
+    format!("{ended}: {why}")
 }
 
 /// That environment `env_id`'s provider no longer holds it, with what is known of how it ended.
@@ -663,7 +724,7 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         None => (Ended::Gone, missing(state, &id)),
         Some(handle) => {
             let before = recorded_power(state, env_ref).await.ok()?;
-            let observed = handle.observe().await;
+            let observed = observe(handle.as_ref()).await;
             if is_suspended(state, handle.as_ref(), before.as_ref(), &observed.state).await.ok()? {
                 return None;
             }
@@ -696,7 +757,7 @@ async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Opti
         return None;
     }
     let handle = suspension::handle(state, env_ref).await.ok()??;
-    let observed = handle.observe().await.state;
+    let observed = observe(handle.as_ref()).await.state;
     (Ended::of(&observed) == Some(Ended::Stopped)).then(|| how_it_ended(state, handle.id(), &observed))
 }
 
@@ -704,7 +765,10 @@ async fn stopped_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Opti
 /// its vessel is stopped, where it is.
 pub(super) async fn not_removed(state: &Arc<ControllerRuntimeState>, env_ref: &str, error: String) -> String {
     match stopped_now(state, env_ref).await {
-        Some(stopped) => format!("{stopped}. Its files are kept. {NOT_LOOKED_AT}. ({error})"),
+        Some(stopped) => {
+            state.removal_waits(env_ref);
+            format!("{stopped}. Its files are kept. {NOT_LOOKED_AT}. ({error})")
+        }
         None => error,
     }
 }
@@ -754,8 +818,10 @@ pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref:
         .values()
         .find(|active| active.handle.id() == &id)
         .map(|active| active.handle.clone())?;
-    if let Err(reason) = handle.reach_agent().await {
-        state.agent_silent(&id, &reason.to_string());
+    match unless_ended(handle.as_ref(), handle.reach_agent()).await {
+        Some(Ok(_)) => {}
+        Some(Err(reason)) => state.agent_silent(&id, &reason.to_string()),
+        None => return backing_gone_now(state, env_ref).await,
     }
     state.waits_for_agent(env_ref)
 }
@@ -778,6 +844,7 @@ pub(super) async fn mark_lost_environment(
     match wanted(state, env_id).await? {
         Wanted::No => {
             debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
+            logs_end(state, env_id);
             return Ok(Judged::Ended);
         }
         Wanted::ForEndedCrew if ended == Ended::Stopped => {
@@ -790,6 +857,7 @@ pub(super) async fn mark_lost_environment(
     state.daemon.remove_provisioned_environment(env_id);
     state.provisioned_environments.lock().await.retain(|_, active| active.handle.id() != env_id);
     state.forget_agent(env_id);
+    logs_end(state, env_id);
     if let Some(container_id) = registered_container {
         state.provisioned_environments.lock().await.remove(&container_id);
     }
@@ -821,6 +889,13 @@ pub(super) async fn mark_lost_environment(
     Ok(Judged::Ended)
 }
 
+/// What ships the logs of environment `env_id`'s crews waits for nothing more of it.
+fn logs_end(state: &ControllerRuntimeState, env_id: &EnvironmentId) {
+    if let Some(logs) = state.session_logs.get() {
+        logs.gone(env_id.as_str());
+    }
+}
+
 /// Who still needs an environment.
 enum Wanted {
     No,
@@ -850,9 +925,9 @@ async fn wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Resul
                 continue;
             }
             wanted = Wanted::Yes;
-            let Some(CheckoutHolder::Convoy(convoy)) = &checkout.holder else { continue };
+            let Some(CheckoutHolder::Convoy { name: convoy, home }) = &checkout.holder else { continue };
             // A convoy not held here is judged by its vessel.
-            if convoy_reads::get(reads.as_ref(), convoy)?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
+            if convoy_reads::held_at(reads.as_ref(), convoy, home.as_deref())?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
                 return Ok(Wanted::ForEndedCrew);
             }
             if closed && checkout.reading.is_ready() && left.found(&checkout.name) != Some(Left::Nothing) {

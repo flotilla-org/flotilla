@@ -842,10 +842,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join(API_SOCKET);
         assert!(!api_bound(&socket).await, "no socket file");
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        // Never listened on, rather than a listener dropped: a child another test is starting holds
+        // a copy of that until it execs, and it listens meanwhile (flotilla-org/flotilla#6096).
+        let bound = tokio::net::UnixSocket::new_stream().unwrap();
+        bound.bind(&socket).unwrap();
         assert!(socket.exists());
         assert!(!api_bound(&socket).await, "a socket file nothing listens on");
-        let _listener = tokio::net::UnixListener::bind(dir.path().join("live.sock")).unwrap();
-        assert!(api_bound(&dir.path().join("live.sock")).await, "a listening socket");
+        let _listener = bound.listen(1).unwrap();
+        assert!(api_bound(&socket).await, "a listening socket");
     }
 }

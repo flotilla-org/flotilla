@@ -45,6 +45,24 @@ pub fn gave_up(launch: &str, url: &str, host: &str, cause: &str) -> String {
     format!("clone {launch} of {url} on {host} gave up: {cause}")
 }
 
+/// Whether `message`, a clone's error, says its remote refused it access to the repository: another
+/// try with the same credential cannot succeed.
+pub fn access_refused(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    // Git's own line for one that is not there names it between the two words.
+    message.lines().any(|line| line.contains("repository") && line.contains("not found"))
+        || [
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "permission denied (publickey",
+            "the requested url returned error: 403",
+            "the requested url returned error: 404",
+        ]
+        .iter()
+        .any(|said| message.contains(said))
+}
+
 /// The newest of `launches`, all held at one home, by the clone each is a launch of.
 pub fn newest_launches(launches: Vec<CloneRecord>) -> BTreeMap<String, CloneRecord> {
     newest(launches, |launch| launch.clone_name().to_owned())

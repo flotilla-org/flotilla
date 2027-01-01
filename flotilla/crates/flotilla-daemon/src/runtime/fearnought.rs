@@ -76,6 +76,7 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
+    environments::{asked_of, not_removed},
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -660,9 +661,9 @@ impl FearnoughtServers {
         found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
     }
 
-    /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
-    /// new thread when there is none or the harness cannot continue it: a resume that fails (its
-    /// transcript lost, its thread still held) leaves the crew working as before #4742.
+    /// Starts the feeder on the thread of its crew's earlier launch where there is one. A resume that
+    /// fails is tried again while the home holds the conversation, which an interrupted load has not
+    /// lost (#6147); a new thread is started only when there is none to continue.
     /// One an earlier try started, whose answer its vessel's link lost, goes on instead.
     async fn start_continued(&self, record: &FeederRecord, link: &Link) -> Result<FeederLaunched, LaunchFailure> {
         match self.started_unheard(record, link).await {
@@ -681,6 +682,11 @@ impl FearnoughtServers {
         }
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
+        if home.saved {
+            let message =
+                format!("{}:{} could not be resumed, and its conversation is saved: {}", record.harness, resumed.thread, error.message);
+            return Err(LaunchFailure { message, next: AfterFailure::Retry });
+        }
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         match self.start_feeder(record, &mut rebuilt, link).await {
@@ -728,17 +734,21 @@ impl FearnoughtServers {
                 format!("feeder {} was started without an answer, as another alike was: which is whose is not known", entry.id).into()
             );
         }
-        // As its start's answer would have, this waits for its thread or its exit.
-        let path = format!("/feeders/{}?until=declared", entry.id);
-        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
-        let entry: FeederEntry = read_json(&path, &entry)?;
-        // A resume that failed is followed by a new thread, as where its answer came.
+        let entry = self.declared(record, &place, entry.id).await?;
+        // A resume that failed is made again, as where its answer came.
         if ask.resumed && !entry.live() {
             self.state.feeder_asks.forget(&record.name);
             return Ok(None);
         }
         info!(feeder = %record.name, id = entry.id, "the feeder's start was not answered; its launch goes on with it");
         self.started(record, link, &place, &entry, ask).await.map(Some)
+    }
+
+    /// Feeder `id` of `record`'s server once it has declared its thread, or exited.
+    async fn declared(&self, record: &FeederRecord, place: &Place, id: u64) -> Result<FeederEntry, String> {
+        let path = format!("/feeders/{id}?until=declared");
+        let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
+        read_json(&path, &entry)
     }
 
     /// Briefs the feeder `started` for `record`, as `ask` asked for it.
@@ -880,15 +890,16 @@ impl FearnoughtServers {
         let notice = rebuilt.as_ref().and_then(|rebuilt| rebuilt.resume.as_ref()?.notice.clone());
         let prompt =
             notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief, shape)));
-        // A thread takes no run until its feeder declares it, which a feeder loading its
-        // harness's SDK does only after a while; the reply waits for that, or for its exit.
-        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
+        let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
         let after = place.feeders(record).await.map_err(String::from)?.iter().map(|entry| entry.id).max().unwrap_or(0);
         let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent };
         self.state.feeder_asks.note(&record.name, &record.environment, ask.clone());
         let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
         let started: FeederEntry = read_json("/feeders", &started)?;
         drop(held);
+        // A thread takes no run until its feeder declares it, which one loading a long conversation does
+        // only after a while; the reply waits for that, or for its exit. The vessel's other feeders do not.
+        let started = self.declared(record, &place, started.id).await?;
         self.started(record, link, &place, &started, ask).await
     }
 
@@ -1179,12 +1190,18 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-        delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
-        self.forget_runs(record);
-        if let Err(error) = self.clean(record).await {
-            warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+        let stopping = async {
+            delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
+            self.forget_runs(record);
+            if let Err(error) = self.clean(record).await {
+                warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+            }
+            self.stop_if_idle(record).await
+        };
+        match asked_of(&self.state, &record.environment, stopping).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &record.environment, error).await),
         }
-        self.stop_if_idle(record).await
     }
 }
 

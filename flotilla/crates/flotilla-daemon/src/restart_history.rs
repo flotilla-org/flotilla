@@ -38,7 +38,19 @@ pub(crate) struct AbnormalRestartFrequency {
 #[derive(Debug)]
 pub(crate) struct DaemonLifecycle {
     marker_path: PathBuf,
-    _lock: File,
+    _lock: LifecycleLock,
+}
+
+/// The lock file, locked. Released on drop.
+#[derive(Debug)]
+struct LifecycleLock(File);
+
+impl Drop for LifecycleLock {
+    fn drop(&mut self) {
+        // Closing the file would not release it while a child being started still has a copy of the
+        // descriptor, which it keeps until `exec` (#6137).
+        let _ = self.0.unlock();
+    }
 }
 
 impl DaemonLifecycle {
@@ -66,6 +78,7 @@ impl DaemonLifecycle {
                 std::io::Error::last_os_error()
             ));
         }
+        let lock = LifecycleLock(lock);
 
         let marker_path = state_dir.join(ACTIVE_RUN_FILE);
         let previous_run = match fs::read(&marker_path) {
@@ -175,6 +188,18 @@ mod tests {
             );
             clean_run.finish().expect("finish daemon run cleanly");
         }
+    }
+
+    // Behaviour (#6137): the lock goes with the run that held it, though a child being started has a
+    // copy of its descriptor, as every child has between `fork` and `exec`.
+    #[test]
+    fn a_dropped_run_releases_its_lock_while_a_child_holds_a_copy() {
+        let temp = TempDir::new().expect("tempdir");
+        let first = DaemonLifecycle::begin(temp.path()).expect("begin first daemon run");
+        let _childs = first._lock.0.try_clone().expect("a copy of the descriptor");
+        drop(first);
+
+        DaemonLifecycle::begin(temp.path()).expect("begin second daemon run");
     }
 
     #[test]

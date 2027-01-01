@@ -809,6 +809,27 @@ A preview of a start gives drydockd's reason for each. The answer holds nothing,
 still be refused when it is provisioned. `max_vessels` does not enter this choice for a drydock
 kind, though its host still counts the vessels' leases against it.
 
+The image ranks first: one the kind's provider instance holds, then one to pull, then one to build. A
+drydock instance publishes no list of its images, so whether it holds one is not known, which ranks
+as one to build. `convoy explain` gives each kind passed over with its image and the chosen kind's.
+
+A host clones with its own sign-in. A drydock vessel, unless its provider stores on the host, clones
+inside itself with only what its crew is granted, so admission refuses its kind when the crew could not
+clone one of its repositories there:
+
+- The repository's server asks a reader with no credential to sign in, and no credential the crew would
+  be granted signs in to that server. The refusal names the repository. The project's home asks the
+  server, with none of its own credentials, as it observes the repository and as a start needs to know;
+  a preview only uses the last answer. A repository served without a sign-in is no obstacle.
+- The last such clone by a vessel of the kind, with the same grants, was refused. A start with other
+  grants is not held to it. Nothing records that a credential's secret was mended where it is, so
+  declare it anew to have the kind offered again: `flotilla manifest delete CredentialSpec <name>`, then
+  apply its manifest. This holds too for a kind whose provider stores on the host, when its vessels
+  could not use the host's checkouts and cloned.
+
+When the server gave no answer and no granted credential signs in there, the kind is still offered, and
+the preview and the start say that it is not known.
+
 A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
 that is between turns, waiting for a delivery with no message on its way, and
 whose vessel has run nothing beyond flotilla's own vessel daemons for that long,
@@ -1756,6 +1777,10 @@ vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
 have that agent. A host-direct vessel is the daemon's own host: its agent lists
 and reads the transcript there, in the daemon's process, the same way.
 
+A vessel that does not answer delays only its own crews' logs. What they wrote is
+shipped once it answers again. Once the vessel is known to be gone, nothing of it
+is waited for: its crews' logs end where the stores have them.
+
 A crew whose launch stops closes its generation with a close marker. So does its
 vessel's teardown: before the vessel and its agent go, it ships the
 transcript's last lines and closes each of its crews' generations, waiting at
@@ -1770,6 +1795,11 @@ files its harness keeps between sessions in its home: Claude Code's
 `<prefix>/memory/<harness>/<convoy id>/<role>/<file path>/<version>`, and older
 versions are kept. The convoy id is the convoy's name and home, so memory
 belongs to a role in a convoy whichever thread or vessel it runs.
+
+A crew run as a feeder that is launched again continues its conversation. Where its harness
+fails to take it up, as when its load is cut off, the launch is tried again on that
+conversation, three times in all, as any launch is. Then it fails and its convoy says
+why. A new conversation is started only when there is none to continue.
 
 A crew relaunched away from the vessel it last ran in gets its harness home back
 from the stores before its harness starts: the thread it resumes, checked whole

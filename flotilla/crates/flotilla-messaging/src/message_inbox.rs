@@ -7,7 +7,7 @@ use flotilla_resources::held_convoys::SharedConvoys;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
     convoy_records::ConvoyRecord,
-    crew_sessions::{self, CrewSession},
+    crew_sessions::{self, CrewSession, CrewState},
     lifecycle_reads::LifecycleReads,
     *,
 };
@@ -34,6 +34,54 @@ impl std::fmt::Debug for Sessions {
             Self::Read(_) => f.write_str("read as they are resolved"),
         }
     }
+}
+
+/// Whether the agent of a crew seat can take a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// It runs; or nothing starts it unasked, as one latent or ended: a turn is what it waits for.
+    Ready,
+    /// Its convoy is open and its launch has neither come up nor failed.
+    Starting,
+    /// Its launch failed, or its vessel is gone.
+    Absent,
+}
+
+impl Readiness {
+    /// That of seat `role` of `work` in the open convoy `convoy`, whose agent's session is `session`.
+    fn of(convoy: &ConvoyRead, work: &str, role: &str, session: Option<&CrewSession>) -> Self {
+        if session.is_some_and(CrewSession::is_running) {
+            return Self::Ready;
+        }
+        let Some(seat) = convoy.seat(work, role) else { return Self::Absent };
+        let work_phase = convoy.work.get(work).map(|work| work.phase);
+        if matches!(seat.phase, CrewWorkPhase::Failed | CrewWorkPhase::HandedBack | CrewWorkPhase::Ended)
+            || matches!(work_phase, Some(WorkPhase::Failed | WorkPhase::Cancelled | WorkPhase::Abandoned))
+        {
+            return Self::Absent;
+        }
+        // While its work is launched again, an ended session is an earlier launch's.
+        let launching = matches!(work_phase, Some(WorkPhase::Pending | WorkPhase::Ready | WorkPhase::Launching));
+        let current = session.filter(|session| !(launching && session.launch().reading().ended()));
+        match current.map(CrewSession::state) {
+            Some(CrewState::Running | CrewState::Stopped | CrewState::Lost) => Self::Ready,
+            Some(CrewState::Starting) => Self::Starting,
+            Some(CrewState::Failed) => Self::Absent,
+            // A vessel that was lost has no launch under way until its work is launched again.
+            None if work_phase == Some(WorkPhase::Interrupted) => Self::Absent,
+            None if convoy.launch.wanted_running(work, role, Some(&convoy.notes)) => Self::Starting,
+            None => Self::Ready,
+        }
+    }
+}
+
+/// The crew seat an address names in an open convoy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressedSeat {
+    pub convoy: String,
+    pub work: String,
+    pub role: String,
+    pub readiness: Readiness,
 }
 
 /// Receiver evidence for one batch. Shared view generations avoid
@@ -152,39 +200,55 @@ impl MessageReceiverSnapshot {
         }
     }
 
+    /// The convoy whose crew `address` names: a convoy's own by its name, a project role's by the
+    /// convoy that holds the role. None for a role nobody holds, or an address of no crew.
+    pub fn convoy_addressed(&self, address: &str) -> Option<String> {
+        match address.split('/').collect::<Vec<_>>().as_slice() {
+            [_, segment, _, _] => Some(flotilla_resources::convoy_of_segment(segment)),
+            [project, role] => self.standing.get(&((*project).to_owned(), (*role).to_owned())).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The seat `address` names and whether its agent can take a turn, whether or not it has a session
+    /// yet. None where the convoy it names is not open, or has no such seat.
+    pub fn seat_addressed(&self, address: &str) -> Result<Option<AddressedSeat>, ResourceError> {
+        validate_message_address(address)?;
+        let Some(convoy) = self.open_convoy(address)? else { return Ok(None) };
+        let session = self.resolve_validated(address)?;
+        let parts: Vec<_> = address.split('/').collect();
+        let seat = match (parts.as_slice(), &session) {
+            ([_, _, work, role], _) => Some((*work, *role)),
+            (_, Some(session)) => session.work().map(|work| (work, session.role())),
+            // A project role names its convoy's one agent.
+            (_, None) => {
+                let vessels = &convoy.workflow().vessels;
+                let agents = vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |member| (vessel, member)));
+                let mut agents = agents.filter(|(_, member)| matches!(member.source, CrewSource::Agent { .. }));
+                agents.next().filter(|_| agents.next().is_none()).map(|(vessel, member)| (vessel.name.as_str(), member.role.as_str()))
+            }
+        };
+        Ok(seat.filter(|(work, role)| convoy.seat(work, role).is_some()).map(|(work, role)| AddressedSeat {
+            convoy: convoy.name().to_owned(),
+            work: work.to_owned(),
+            role: role.to_owned(),
+            readiness: Readiness::of(convoy, work, role, session.as_ref()),
+        }))
+    }
+
     pub fn resolve(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
         validate_message_address(address)?;
         self.resolve_validated(address)
     }
 
-    fn resolve_validated(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
-        let parts: Vec<_> = address.split('/').collect();
-        let convoys = &self.convoys;
-        let launch = match parts.as_slice() {
-            [_, segment, _, _] => Some(flotilla_resources::convoy_of_segment(segment)),
-            _ => None,
-        };
-        let (project, convoy, vessel, role) = match parts.as_slice() {
-            [project, _, vessel, role] => (*project, launch.as_deref(), Some(*vessel), *role),
-            [project, role] => (*project, None, None, *role),
-            // Principal and system addresses never guess an agent session.
-            _ => return Ok(None),
-        };
-        let declared_convoy = if convoy.is_none() {
-            // A role with no open convoy has no holder.
-            let Some(name) = self.standing.get(&(project.to_string(), role.to_string())) else { return Ok(None) };
-            Some(name.clone())
-        } else {
-            None
-        };
-        let mut candidates: Vec<_> = convoys
-            .iter()
-            .filter(|held| {
-                held.launch.project == project
-                    && !held.is_over()
-                    && convoy.map_or_else(|| declared_convoy.as_deref() == Some(held.name()), |name| held.name() == name)
-            })
-            .collect();
+    /// The open convoy whose crew `address` names.
+    fn open_convoy(&self, address: &str) -> Result<Option<&ConvoyRead>, ResourceError> {
+        // A role with no open convoy has no holder.
+        let Some(convoy) = self.convoy_addressed(address) else { return Ok(None) };
+        let project = address.split('/').next().unwrap_or_default();
+        let held = self.convoys.iter().map(Arc::as_ref);
+        let mut candidates: Vec<_> =
+            held.filter(|held| held.launch.project == project && !held.is_over() && held.name() == convoy).collect();
         candidates.sort_by_key(|source| std::cmp::Reverse(source.launch.launch));
         let Some(convoy) = candidates.first() else {
             return Ok(None);
@@ -192,6 +256,18 @@ impl MessageReceiverSnapshot {
         if candidates.get(1).is_some_and(|other| other.launch.launch == convoy.launch.launch) {
             return Err(ResourceError::invalid("role address has multiple current convoy holders"));
         }
+        Ok(Some(convoy))
+    }
+
+    fn resolve_validated(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
+        let parts: Vec<_> = address.split('/').collect();
+        let (vessel, role) = match parts.as_slice() {
+            [_, _, vessel, role] => (Some(*vessel), *role),
+            [_, role] => (None, *role),
+            // Principal and system addresses never guess an agent session.
+            _ => return Ok(None),
+        };
+        let Some(convoy) = self.open_convoy(address)? else { return Ok(None) };
         let mut holders = self
             .sessions_of(convoy.name())?
             .into_iter()

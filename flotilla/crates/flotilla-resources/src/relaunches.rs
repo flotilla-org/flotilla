@@ -17,10 +17,20 @@
 //! released (when live) and replaced; one serving the current crew launch is kept, or, once it
 //! failed, waits for the standing role to relaunch it.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
-use crate::{lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
+use crate::{
+    checkout_path::environment_carries_home,
+    checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord},
+    convoy_reads::{self, ConvoyRead},
+    crew_sessions::launches_in,
+    lifecycle_reads::LifecycleReads,
+    vessel_records::VesselRecord,
+    CheckoutSpec,
+};
 
 /// The name a work's crew launch `number` is told by: `<work>#<number>`.
 pub fn launch_name(work: &str, number: u32) -> String {
@@ -197,19 +207,120 @@ pub fn replaced(reads: &dyn LifecycleReads, environment: &str) -> Result<bool, S
     };
     let Some(vessel) = ended.vessel else { return Ok(false) };
     let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(false) };
-    if !succeeded(&launch, &work_launches(reads, &launch)?) {
+    if !succeeded(environment, &launch, &work_launches(reads, &launch)?) {
         return Ok(false);
     }
     let made = reads.checkouts()?.in_environment(environment, None)?;
     Ok(made.found.is_empty() && made.unreadable.is_empty())
 }
 
-/// Whether a later one of its work's `launches` runs in `launch`'s place. Each home numbers its own
-/// launches, so a live one at another home may have `launch`'s name, and its environment the same
-/// label at a provider both homes use: which of the two a backing is cannot be told, so then no.
-fn succeeded(launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
-    let namesake = launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended());
-    !namesake && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
+/// What a crew's vessel held when it was lost under it: work in it may exist nowhere else, and nobody
+/// looked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftUnseen {
+    /// The latest vessel launch of its work its crew went on in; none where it has gone on in no other.
+    pub went_on: Option<VesselRecord>,
+    /// Whether a live vessel at another home may be the one meant: neither is touched.
+    pub namesake: bool,
+    /// The roles of the crew that ran in it.
+    pub crew: BTreeSet<String>,
+    pub checkouts: Vec<LostCheckout>,
+    /// When the vessel was lost, and why where its home recorded it.
+    pub loss: VesselLoss,
+}
+
+impl LeftUnseen {
+    /// Whether every convoy with a checkout in it has ended: no crew is left to hear of it.
+    pub fn over(&self) -> bool {
+        self.checkouts.iter().all(|checkout| checkout.over)
+    }
+
+    /// Whether no crew comes back to it, nor works in its namesake: it went on in another vessel, or its
+    /// convoy has ended.
+    pub fn abandoned(&self) -> bool {
+        !self.namesake && (self.went_on.is_some() || self.over())
+    }
+
+    /// The convoy its crew went on in, where a message finds it: one names a convoy by its name alone, which
+    /// may find another home's first.
+    pub fn told_in(&self, reads: &dyn LifecycleReads) -> Result<Option<ConvoyRead>, String> {
+        let Some(vessel) = &self.went_on else { return Ok(None) };
+        Ok(convoy_reads::get(reads, &vessel.convoy)?.filter(|convoy| convoy.launch.home == vessel.convoy_home))
+    }
+}
+
+/// A convoy's checkout that was in a lost vessel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostCheckout {
+    pub convoy: String,
+    /// Whether its convoy has ended: its crew goes on no more.
+    pub over: bool,
+    pub record: CheckoutRecord,
+}
+
+/// How environment `environment` is said to have ended where it stopped and its provider holds it still,
+/// before why it did.
+pub fn stopped(environment: &str) -> String {
+    format!("environment {environment} stopped")
+}
+
+/// What was left unseen in this home's environment `environment`; none where it was not lost, and where no
+/// crew worked in a checkout of its own there.
+pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Option<LeftUnseen>, String> {
+    let Some(lost) = reads.environments()?.get(environment, None)? else { return Ok(None) };
+    let LifecycleReading::Lost { reason } = lost.reading else { return Ok(None) };
+    let Some(vessel) = lost.vessel else { return Ok(None) };
+    let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(None) };
+    let crew: BTreeSet<_> = launches_in(reads, environment)?.iter().map(|session| session.role().to_owned()).collect();
+    if crew.is_empty() {
+        return Ok(None);
+    }
+    // Another home's convoy of the same name numbers its vessels alike too.
+    let namesake = namesake(environment, &launch, &reads.vessels()?.of_convoy(&launch.convoy)?);
+    let mut later = work_launches(reads, &launch)?;
+    later.retain(|other| requested(other) > requested(&launch));
+    later.sort_by_key(requested);
+    let mut went_on = None;
+    for later in later.into_iter().rev() {
+        let held = reads.environments()?.held(&later.name)?;
+        if later.reading.is_ready() || held.iter().any(|environment| environment.home == later.home && environment.launch.is_some()) {
+            went_on = Some(later);
+            break;
+        }
+    }
+    let made = reads.checkouts()?.in_environment(environment, None)?;
+    if let Some(unread) = made.unreadable.first() {
+        return Err(format!("a checkout in it does not read: {unread}"));
+    }
+    let mut checkouts = Vec::new();
+    for record in latest_launches(made.found).into_values() {
+        // One adopted where it was found is not the crew's own.
+        if matches!(record.spec, CheckoutSpec::Observed(_)) {
+            continue;
+        }
+        let Some(CheckoutHolder::Convoy { name: convoy, home }) = record.holder.clone() else { continue };
+        // Its vessel's convoy is its own: one an earlier build stored does not say at which home.
+        let home = home.as_deref().unwrap_or(&launch.convoy_home);
+        let over = convoy_reads::held_at(reads, &convoy, Some(home))?.is_none_or(|convoy| convoy.is_over());
+        checkouts.push(LostCheckout { convoy, over, record });
+    }
+    let loss = VesselLoss { at: launch.since, reason };
+    Ok((!checkouts.is_empty()).then_some(LeftUnseen { went_on, namesake, crew, checkouts, loss }))
+}
+
+/// Whether a live one of `launches` at another home has `launch`'s name, as each home numbers its own, and
+/// `launch`'s environment `environment`, as an earlier build named it, the same label at a provider both
+/// homes use: which of the two a backing is cannot be told.
+fn namesake(environment: &str, launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
+    !environment_carries_home(environment, &launch.home)
+        && launches.iter().any(|other| other.home != launch.home && other.name == launch.name && !other.reading.ended())
+}
+
+/// Whether a later one of its work's `launches` runs in the place of `launch`, whose environment is
+/// `environment`, and it has no live namesake.
+fn succeeded(environment: &str, launch: &VesselRecord, launches: &[VesselRecord]) -> bool {
+    !namesake(environment, launch, launches)
+        && launches.iter().any(|other| requested(other) > requested(launch) && other.reading.is_ready())
 }
 
 /// Whether a vessel launch that reads `reading` ended and closed its crew launch: any end but Lost,
@@ -227,6 +338,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::checkout_path::environment_name;
 
     fn at(seconds: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(seconds, 0).single().expect("time")
@@ -280,12 +392,15 @@ mod tests {
     fn a_launch_is_succeeded_once_a_later_one_not_of_its_name_runs() {
         let ready = || LifecycleReading::Ready { identity: "env".into() };
         let gone = launch("kiwi", 2, 10, lost());
-        let succeeded_by = |other: VesselRecord| succeeded(&gone, &[gone.clone(), other]);
+        let succeeded_by = |other: VesselRecord| succeeded("env-work-1", &gone, &[gone.clone(), other]);
         assert!(succeeded_by(launch("kiwi", 3, 20, ready())));
         assert!(succeeded_by(launch("feta", 1, 20, ready())), "at another home");
         assert!(!succeeded_by(launch("kiwi", 3, 20, LifecycleReading::InProgress)), "it does not run yet");
         assert!(!succeeded_by(launch("kiwi", 1, 0, ready())), "an earlier one");
         assert!(!succeeded_by(launch("feta", 2, 20, ready())), "another home's of its name");
+        let own = environment_name(&gone.name, &gone.home);
+        let namesake = launch("feta", 2, 20, ready());
+        assert!(succeeded(&own, &gone, &[gone.clone(), namesake]), "its environment's name says it is this home's");
     }
 
     // Behaviour: a relaunch ordered after the newest launch was requested makes it stale; once

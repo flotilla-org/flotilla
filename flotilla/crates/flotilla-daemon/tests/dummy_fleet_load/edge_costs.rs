@@ -196,7 +196,7 @@ async fn measured() -> Figures {
     Figures { crews, before, running, after, allocated, did, relay }
 }
 
-async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
+pub(crate) async fn until(fleet: &InProcessFleet, what: &str, done: impl Fn() -> bool) {
     let waited = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(200)).await;

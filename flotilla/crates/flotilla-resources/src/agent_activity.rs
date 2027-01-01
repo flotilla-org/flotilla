@@ -173,6 +173,9 @@ pub struct CrewProgress {
     /// How many prompts were submitted to it: tells one submitted after a turn was typed from one
     /// before it where both carry one instant.
     pub prompts: u64,
+    /// How many of `prompts` were of turns since read to end, where the order of both is read, as on a
+    /// feeder's thread: a turn read whole at once changes no recorded activity.
+    pub prompts_done: u64,
     /// The latest hook of any kind: evidence the hooks are wired, not progress.
     pub hook_at: Option<DateTime<Utc>>,
 }
@@ -344,6 +347,13 @@ impl ProgressFacts {
         self.turn_evidence(session);
     }
 
+    /// The turns of every prompt submitted so far were read to end.
+    pub fn prompts_done(&self, session: &str) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let progress = &mut sessions.entry(session.to_owned()).or_insert_with(|| self.empty()).progress;
+        progress.prompts_done = progress.prompts;
+    }
+
     /// The turn whose last prompt is `prompt`, by its harness's id, ended.
     pub fn turn_ended(&self, session: &str, prompt: &str) {
         let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -398,6 +408,7 @@ impl ProgressFacts {
                 output_at: None,
                 prompt_submit_at: None,
                 prompts: 0,
+                prompts_done: 0,
                 hook_at: None,
             },
             worked: false,
@@ -447,7 +458,8 @@ impl AgentActivityView {
     }
 
     /// Whether a turn is under way, as its home last said: it is working or asks for input, or a
-    /// prompt was submitted to it since it was recorded between turns. An ended session has none.
+    /// prompt was submitted to it since it was recorded between turns, whose turn was not read to end.
+    /// An ended session has none.
     pub fn in_turn(&self) -> bool {
         if self.reading.ended.is_some() {
             return false;
@@ -455,7 +467,8 @@ impl AgentActivityView {
         if matches!(self.reading.activity, Some(AgentActivity::Working | AgentActivity::NeedsInput)) {
             return true;
         }
-        let prompted = self.progress.and_then(|progress| progress.prompt_submit_at);
+        let prompted =
+            self.progress.filter(|progress| progress.prompts > progress.prompts_done).and_then(|progress| progress.prompt_submit_at);
         prompted.is_some_and(|at| self.reading.activity_since.is_none_or(|since| at > since))
     }
 

@@ -1,6 +1,7 @@
 //! The task that keeps one stream shipped while its session runs.
 
 use std::{
+    future::Future,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -99,14 +100,40 @@ impl Progress {
 }
 
 enum Command {
-    Flush(oneshot::Sender<Result<u64, ShipError>>),
+    Flush(oneshot::Sender<Result<(), Failure>>),
     Close(oneshot::Sender<Result<(), ShipError>>),
+}
+
+/// What was asked of a stream while it was busy, answered by one flush or close.
+#[derive(Default)]
+struct Asked {
+    flushes: Vec<oneshot::Sender<Result<(), Failure>>>,
+    close: Option<oneshot::Sender<Result<(), ShipError>>>,
+}
+
+impl Asked {
+    /// `first`, and all that is queued behind it up to a close, which ships every finished line too.
+    fn with_queued(first: Command, queued: &mut mpsc::UnboundedReceiver<Command>) -> Self {
+        let mut asked = Self::default();
+        let mut next = Some(first);
+        while let Some(command) = next {
+            match command {
+                Command::Flush(reply) => asked.flushes.push(reply),
+                Command::Close(reply) => {
+                    asked.close = Some(reply);
+                    break;
+                }
+            }
+            next = queued.try_recv().ok();
+        }
+        asked
+    }
 }
 
 /// A stream being shipped. Dropping it stops the task without a close marker, as a daemon
 /// stopping does: the next [`Stream::open`] for the same launch carries on where the store ends.
 pub struct Shipping {
-    commands: mpsc::Sender<Command>,
+    commands: mpsc::UnboundedSender<Command>,
     source: Arc<dyn ByteSource>,
     acted: Arc<Notify>,
     task: JoinHandle<()>,
@@ -116,7 +143,7 @@ pub struct Shipping {
 /// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped, in the span current
 /// here: what it allocates counts for the operation that ships it.
 pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings) -> Shipping {
-    let (commands, mut received) = mpsc::channel(4);
+    let (commands, mut received) = mpsc::unbounded_channel();
     let (progress, watched) = watch::channel(Progress::of(&stream));
     let (handle, acted) = (Arc::clone(&source), Arc::new(Notify::new()));
     let acts = Arc::clone(&acted);
@@ -139,26 +166,28 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                 }
             };
             tokio::select! {
-                command = received.recv() => match command {
-                    None => return,
-                    Some(Command::Flush(reply)) => {
-                        let result = stream.flush(source.as_ref()).await;
-                        flushed = Instant::now();
-                        turn_ended = true;
-                        progress.send_modify(|progress| progress.record(&stream, result.as_ref().err(), (settings.now)()));
-                        let _ = reply.send(result);
-                        soon(&mut look_at);
+                command = received.recv() => {
+                    let Some(command) = command else { return };
+                    let Asked { flushes, close } = Asked::with_queued(command, &mut received);
+                    let result = match close {
+                        Some(_) => stream.close(source.as_ref()).await,
+                        None => stream.flush(source.as_ref()).await.map(drop),
+                    };
+                    progress.send_modify(|progress| {
+                        progress.record(&stream, result.as_ref().err(), (settings.now)());
+                        progress.closed = close.is_some() && result.is_ok();
+                    });
+                    for reply in flushes {
+                        let _ = reply.send(result.as_ref().map(drop).map_err(Failure::from));
                     }
-                    Some(Command::Close(reply)) => {
-                        let result = stream.close(source.as_ref()).await;
-                        progress.send_modify(|progress| {
-                            progress.record(&stream, result.as_ref().err(), (settings.now)());
-                            progress.closed = result.is_ok();
-                        });
+                    if let Some(reply) = close {
                         let _ = reply.send(result);
                         return;
                     }
-                },
+                    (flushed, turn_ended) = (Instant::now(), true);
+                    // A look that fell due during this one is not needed, and would hold up what is asked next.
+                    look_at = Some(flushed + settings.settle);
+                }
                 () = acts.notified() => soon(&mut look_at),
                 more = appended => {
                     if !matches!(more, Some(Ok(_))) {
@@ -260,18 +289,21 @@ impl Shipping {
         self.acted.notify_one();
     }
 
-    /// Ships every finished line now, as at a turn's end.
-    pub async fn flush(&self) -> Result<u64, ShipError> {
+    /// Ships every finished line now, as at a turn's end. It is asked for at once and answered by what
+    /// this returns, which holds nothing of the stream: those asked for while the stream is busy are
+    /// answered together.
+    pub fn flush(&self) -> impl Future<Output = Result<(), Failure>> + use<> {
         let (reply, answer) = oneshot::channel();
-        self.commands.send(Command::Flush(reply)).await.map_err(|_| ShipError::Stopped)?;
-        answer.await.map_err(|_| ShipError::Stopped)?
+        // Where its task has stopped, the answer says so.
+        let _ = self.commands.send(Command::Flush(reply));
+        async move { answer.await.unwrap_or_else(|_| Err(Failure::from(&ShipError::Stopped))) }
     }
 
     /// Ships every finished line and closes this launch's generation, then stops.
     pub async fn close(self) -> Result<(), ShipError> {
         self.acted();
         let (reply, answer) = oneshot::channel();
-        self.commands.send(Command::Close(reply)).await.map_err(|_| ShipError::Stopped)?;
+        self.commands.send(Command::Close(reply)).map_err(|_| ShipError::Stopped)?;
         let result = answer.await.map_err(|_| ShipError::Stopped)?;
         let _ = self.task.await;
         result

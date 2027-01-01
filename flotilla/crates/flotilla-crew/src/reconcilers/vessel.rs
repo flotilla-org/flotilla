@@ -31,7 +31,7 @@ use flotilla_resources::{
     CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_resources::{
-    checkout_path::{checkout_name, checkout_placement_scope, vessel_launch_slug},
+    checkout_path::{checkout_name, checkout_placement_scope, environment_name, vessel_launch_slug},
     clone_records::CloneRecords,
     realisation_settings,
 };
@@ -199,13 +199,15 @@ impl VesselPlanning {
         self.environments()?.find(name).map_err(ResourceError::other)
     }
 
-    /// The environment launch `obj` runs in: the one held for it, else the one it would request.
+    /// The environment launch `obj` runs in: the one its home holds for it, a live one first, else
+    /// the one it would request. One held is found whatever it is called, so a launch whose
+    /// environment an earlier or later build named is given no second.
     fn own_environment_name(&self, obj: &VesselRead) -> Result<String, ResourceError> {
-        let held = self.environments()?.held(&obj.launch.name).map_err(ResourceError::other)?;
-        Ok(held
-            .into_iter()
-            .find(|environment| !environment.reading.ended())
-            .map_or_else(|| environment_name(&obj.launch.name), |held| held.name))
+        let launch = &obj.launch;
+        let mut held = self.environments()?.held(&launch.name).map_err(ResourceError::other)?;
+        held.retain(|environment| environment.home == launch.home);
+        held.sort_by_key(|environment| environment.reading.ended());
+        Ok(held.into_iter().next().map_or_else(|| environment_name(&launch.name, &launch.home), |held| held.name))
     }
 
     /// Requests the vessel's environment, held for its lease: the environment's launch waits on
@@ -1777,13 +1779,6 @@ impl ConvoyVesselWake {
             }
         }
     }
-}
-
-/// The environment a launch requests for itself: a replacement launch has its own. Its name
-/// becomes Docker container and volume names and host paths, so it takes the launch's
-/// path-safe slug: a standing role's launch is named in address form (`project:P/convoy:R#n`).
-fn environment_name(launch: &str) -> String {
-    format!("env-{}", vessel_launch_slug(launch))
 }
 
 fn checkout_target_path(repo_default_dir: &str, convoy_slug: &str, repo_slug: &str, branch_slug: &str) -> String {

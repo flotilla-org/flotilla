@@ -13,9 +13,13 @@ Usage (through buck2/regenerate.sh):
        gen_third_party.py meta.json renames.json meta-all.json > third-party/Cargo.toml
 Writes the rename map to renames.json for gen_first_party.py.
 """
-import collections, json, os, sys
+import collections, json, os, sys, tomllib
 
-THIRD_PARTY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third-party")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The crates the root manifest takes from a fork instead of crates.io. Reindeer's manifest
+# carries the same patches, so that what other crates depend on is the fork too.
+with open(os.path.join(ROOT, "Cargo.toml"), "rb") as root_manifest:
+    PATCHES = tomllib.load(root_manifest).get("patch", {}).get("crates-io", {})
 
 meta = json.load(open(sys.argv[1]))
 pk = {p["id"]: p for p in meta["packages"]}
@@ -118,7 +122,7 @@ for name, keys in sorted(by_name.items()):
         spec = [f'version = "={version}"']
         if alias != name:
             spec.append(f'package = "{name}"')
-        if source and source.startswith("git+"):
+        if name not in PATCHES and source and source.startswith("git+"):
             url, _, rev = source[4:].partition("#")
             spec = [f'git = "{url.split("?")[0]}"', f'rev = "{rev}"'] + ([f'package = "{name}"'] if alias != name else [])
         if not entry["default"]:
@@ -135,10 +139,9 @@ for name, keys in sorted(by_name.items()):
                 by_target[target].append(line)
 for target, target_lines in sorted(by_target.items()):
     lines += ["", f"[target.{json.dumps(target)}.dependencies]"] + target_lines
-# A crate the root manifest patches with a copy in third-party/: the same copy here.
-patched = sorted({(name, os.path.dirname(p["manifest_path"])) for p in everything
-                  for name in [p["name"]] if p["source"] is None and os.path.dirname(os.path.dirname(p["manifest_path"])) == THIRD_PARTY})
-if patched:
-    lines += ["", "[patch.crates-io]"] + [f'{json.dumps(name)} = {{path = {json.dumps(os.path.basename(path))}}}' for name, path in patched]
+if PATCHES:
+    lines += ["", "[patch.crates-io]"]
+    for name, patch in sorted(PATCHES.items()):
+        lines.append(f"{json.dumps(name)} = {{{', '.join(f'{key} = {json.dumps(value)}' for key, value in patch.items())}}}")
 print("\n".join(lines))
 json.dump(renames, open(sys.argv[2], "w"), indent=0, sort_keys=True)

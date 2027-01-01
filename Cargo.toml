@@ -168,14 +168,16 @@ members = [
     "wheelhouse/crates/wheelhouse-wasm",
 ]
 exclude = [
-    "third-party/crossterm",
     "flotilla/crates/flotilla-manifest/fixtures/generator",
 ]
 
-# crossterm 0.29.0, the newest release, never returns from a poll once its terminal is gone
-# (third-party/crossterm/README.md).
+# Our fork: upstream's 0.29 and four commits. As released, crossterm never returns from a poll or a
+# read once its terminal is gone, at full CPU (flotilla-org/flotilla#6099). Take a crossterm release
+# again once one returns an error there: crossterm-rs/crossterm#793 (the report), #1067 and #1165
+# (open fixes). To move to another commit of the fork: change `rev`, run `cargo metadata >/dev/null`
+# (`cargo update` also moves other crates), then buck2/regenerate.sh.
 [patch.crates-io]
-crossterm = {path = "third-party/crossterm"}
+crossterm = {git = "https://github.com/flotilla-org/crossterm", rev = "145d75ef1883717b02e83ba6f57ca208c1e0b56d"}
 
 [workspace.dependencies]
 accesskit = "0.25.2"
@@ -594,6 +596,7 @@ winnow = "1"
 worker = "0.9.0"
 xa11y-core = {version = "=0.17.2", default-features = false}
 xa11y-macos = {version = "=0.17.2", default-features = false}
+xa11y-windows = {version = "=0.17.2", default-features = false}
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"

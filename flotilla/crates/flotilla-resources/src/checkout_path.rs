@@ -19,6 +19,24 @@ pub fn vessel_launch_slug(launch: &str) -> String {
     launch_slug(launch)
 }
 
+/// The environment vessel launch `launch` of `home` requests for itself. Each home numbers its own
+/// launches, and a provider may be shared by several homes and know an environment by its name
+/// alone, so the name carries its home. It becomes container and volume names and host paths.
+pub fn environment_name(launch: &str, home: &str) -> String {
+    format!("env-{}-{}", vessel_launch_slug(launch), home_tag(home))
+}
+
+/// Whether environment `name` carries `home`, as [`environment_name`] names one. An earlier build's
+/// carries none, which does not say whose it is.
+pub fn environment_carries_home(name: &str, home: &str) -> bool {
+    name.starts_with("env-") && name.strip_suffix(&home_tag(home)).is_some_and(|rest| rest.ends_with('-'))
+}
+
+/// `home` in a name. It starts with a letter, so it is no launch's number.
+fn home_tag(home: &str) -> String {
+    format!("h{}", &format!("{:x}", Sha256::digest(home.as_bytes()))[..8])
+}
+
 /// The scope of `convoy`'s managed checkouts on `host_ref`: it hashes the convoy's creation
 /// timestamp's RFC 3339 form, so a convoy keeps its checkout names only while that stamp is
 /// served exactly.
@@ -80,6 +98,18 @@ mod tests {
     #[case("é/topic", "topic")]
     fn checkout_component_normalizes_names(#[case] name: &str, #[case] expected: &str) {
         assert_eq!(checkout_path_component(name), expected);
+    }
+
+    // Behaviour: a launch's environment is named for its home too, which the name can be asked, and
+    // an earlier build's name, whatever it ends in, says nothing of.
+    #[test]
+    fn an_environments_name_carries_its_home_and_an_earlier_builds_none() {
+        let name = environment_name("governor-work#4", "alpha");
+        assert!(name.starts_with("env-governor-work-4-h"), "{name}");
+        assert_eq!(name, environment_name("governor-work#4", "alpha"));
+        assert_ne!(name, environment_name("governor-work#4", "beta"));
+        assert!(environment_carries_home(&name, "alpha") && !environment_carries_home(&name, "beta"));
+        assert!(!environment_carries_home("env-governor-work-4", "alpha"));
     }
 
     // Glue: the resource wrapper delegates to the shared selection policy,

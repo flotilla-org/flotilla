@@ -70,11 +70,12 @@ itself. The attachment closes at the end of the frame its last View lets go, and
 the connection lingers about 30 seconds after its last attachment
 (`native/src/uishell/uishell_cleat_attachments.c`).
 
-The grid takes the size of the View last interacted with: a role policy makes
-the last-touched View (focus moved into it, or typed or clicked in) the only
-controller and the others watchers, which letterbox or clip. When the controller
-View goes, the most recently touched remaining View takes over. Which Views a
-user may make drive, and defaults for crew vessels, belong in that policy.
+The grid takes the size of the View last interacted with of those on screen
+([remote-terminals.md](remote-terminals.md), "Size"): a role policy has the
+last-touched View (focus moved into it, or typed or clicked in) drive and the
+others watch, which letterbox or clip. When that View goes, the most recently
+touched remaining View takes over. Which Views a user may make drive, and
+defaults for crew vessels, belong in that policy.
 
 Views in open but non-current workspaces keep their attachment; previews and the
 overview redraw those Views and hold none of their own. The `flotilla attach`

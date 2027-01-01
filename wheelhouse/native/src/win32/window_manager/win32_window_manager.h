@@ -11,10 +11,12 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <shellscalingapi.h>
+#include <wtsapi32.h>
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "UxTheme")
 #pragma comment(lib, "comdlg32")
+#pragma comment(lib, "wtsapi32")
 #ifndef WM_NCUAHDRAWCAPTION
 #define WM_NCUAHDRAWCAPTION (0x00AE)
 #endif
@@ -102,6 +104,9 @@ struct W32_WM_State
   W32_WM_Window *last_window;
   W32_WM_Window *free_window;
   B32 app_inactive;
+  // Each keeps every window from being seen.
+  B32 session_locked;
+  B32 session_disconnected;
   WM_Key key_from_vkey_table[256];
 };
 

@@ -242,8 +242,8 @@ async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
             Update::Event(event) => {
                 let shown = activity(&event, &mut watched.last);
                 ran |= matches!(shown, Some((Activity::Working, _)));
+                progress(&state.daemon.crew_progress(), &watched.session, &event, shown.as_ref(), now);
                 newest = shown.or(newest);
-                progress(&state.daemon.crew_progress(), &watched.session, &event, now);
                 reported.extend(usage(&event, &watched.harness).unwrap_or_default());
                 events.push(event);
             }
@@ -267,8 +267,13 @@ pub(super) fn turn_ended(event: &Event) -> bool {
 }
 
 /// Notes in `facts` the progress `event`, read at `now`, shows `session`'s agent make: a prompt
-/// taken up, a tool called or answering, and text or reasoning written.
-fn progress(facts: &ProgressFacts, session: &str, event: &Event, now: DateTime<Utc>) {
+/// taken up, a tool called or answering, and text or reasoning written; and, where the activity it has
+/// `shown` is between turns, that every prompt before it is done. One read may hold both, and then the
+/// activity it records may be the one already held.
+fn progress(facts: &ProgressFacts, session: &str, event: &Event, shown: Option<&Seen>, now: DateTime<Utc>) {
+    if matches!(shown, Some((Activity::Idle | Activity::Interrupted, _))) {
+        facts.prompts_done(session);
+    }
     match event {
         Event::TextMessageStart(start) if start.role == Role::User => facts.prompt_submit(session, now, None),
         Event::ToolCallStart(_) | Event::ToolCallOutput(_) | Event::ToolCallResult(_) => facts.tool(session, now),
@@ -317,6 +322,8 @@ async fn record(
 
 #[cfg(test)]
 mod tests {
+    use flotilla_resources::agent_activity::AgentActivityView;
+
     use super::*;
 
     // Behaviour (#5045): the Codex feeder's `rate-limits` document, as the feeder writes it with
@@ -375,5 +382,41 @@ mod tests {
         assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING)]), Some((Activity::Working, None)));
         assert_eq!(read(&mut last, &[finished.clone(), status(STATUS_IDLE)]), Some((Activity::Idle, None)));
         assert_eq!(read(&mut LastRun::default(), &[limited(serde_json::json!({ "code": FEEDER_EXITED_CODE }))]), None);
+    }
+
+    // Behaviour (#6055): a turn taken up and ended within one read of its thread is over, though the agent was idle
+    // before it and is recorded so still; one taken up after another's end in the same read is under way.
+    #[test]
+    fn a_turn_is_over_once_its_end_is_read_however_much_is_read_at_once() {
+        let status = |status: &str| serde_json::json!({ "type": "StateSnapshot", "threadId": "t", "key": STATUS, "snapshot": status });
+        let prompt = serde_json::json!({ "type": "TextMessageStart", "threadId": "t", "messageId": "m", "role": "user" });
+        let started = serde_json::json!({ "type": "RunStarted", "threadId": "t", "runId": "r" });
+        let cancelled = serde_json::json!({ "type": "RunFinished", "threadId": "t", "runId": "r", "outcome": { "type": "cancelled" } });
+        let turn = [started, status(STATUS_RUNNING), prompt.clone()];
+        let idle_since: DateTime<Utc> = "2026-12-26T18:00:00Z".parse().expect("time");
+        let facts = ProgressFacts::new(idle_since);
+        let mut last = LastRun::default();
+        let mut in_turn = |written: &[serde_json::Value], seconds: i64| {
+            for event in events(written) {
+                let shown = activity(&event, &mut last);
+                progress(&facts, "s", &event, shown.as_ref(), idle_since + chrono::Duration::seconds(seconds));
+            }
+            let reading = flotilla_protocol::AgentSessionReading {
+                ended: None,
+                activity: Some(flotilla_protocol::AgentActivity::Idle),
+                activity_since: Some(idle_since),
+                activity_cause: Some(FEARNOUGHT_CAUSE.into()),
+                stop_notice: None,
+                stop_resets_at: None,
+                stale: false,
+            };
+            AgentActivityView { reading, current: true, stale_at: None, progress: Some(facts.get("s")) }.in_turn()
+        };
+        let whole = |end: serde_json::Value| [&turn[..], &[end]].concat();
+
+        assert!(!in_turn(&whole(status(STATUS_IDLE)), 1), "read whole");
+        assert!(!in_turn(&whole(cancelled), 2), "cancelled");
+        assert!(in_turn(&[&whole(status(STATUS_IDLE))[..], &[prompt]].concat(), 3), "another was taken up since");
+        assert!(!in_turn(&[status(STATUS_IDLE)], 4), "its end is read later");
     }
 }

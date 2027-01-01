@@ -35,7 +35,6 @@ objc2-app-kit = {workspace = true, features = ["NSGraphics", "NSRunningApplicati
 cc = {workspace = true}
 
 [dev-dependencies]
-tokio = {workspace = true, features = ["test-util"]}
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

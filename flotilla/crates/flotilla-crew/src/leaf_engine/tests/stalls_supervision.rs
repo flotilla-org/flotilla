@@ -127,6 +127,13 @@ async fn deliver_review_fix(case: &Case) {
 /// `govern` vessel crewed by a governor at work; returns the launch. With `standing`, the launch
 /// holds it as a standing role.
 pub(super) async fn governor_at(home: &EngineHome, name: &str, standing: bool, generation: u64) -> String {
+    let (launch, vessel) = unseated_governor_at(home, name, standing, generation).await;
+    home.session(&vessel, "governor", &format!("{name}-{generation}-governor"), "env");
+    launch
+}
+
+/// [`governor_at`] before its crew starts: the launch, and its vessel.
+pub(super) async fn unseated_governor_at(home: &EngineHome, name: &str, standing: bool, generation: u64) -> (String, String) {
     let spec = ConvoySpec::builder()
         .workflow_ref("workflow".into())
         .project_ref("wheelhouse".into())
@@ -140,8 +147,7 @@ pub(super) async fn governor_at(home: &EngineHome, name: &str, standing: bool, g
         false => home.admit(name, spec, status).await,
     };
     let vessel = home.vessel(&launch, "govern", "env");
-    home.session(&vessel, "governor", &format!("{name}-{generation}-governor"), "env");
-    launch
+    (launch, vessel)
 }
 
 // #2560, #3108: the inactivity bound follows the newest tool or output this daemon saw, never
@@ -184,6 +190,7 @@ fn turn_inactivity_tracks_meaningful_evidence(tc: hegel::TestCase) {
             output_at: output.then_some(evidence),
             prompt_submit_at: None,
             prompts: 0,
+            prompts_done: 0,
             hook_at: hook.then_some(evidence),
         }),
     };
@@ -490,7 +497,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
                 .is_main(false)
                 .build(),
         ),
-        Some(&CheckoutHolder::Convoy(case.work.clone())),
+        Some(&CheckoutHolder::named(case.work.clone())),
     );
     let inspection =
         |head: &str| flotilla_resources::checkout_records::Inspection { head_revision: Some(head.into()), ..Default::default() };
@@ -609,6 +616,27 @@ async fn unavailable_governor_recovers_in_one_pass() {
     for unavailable in GovernorUnavailable::ALL {
         unavailable_governor_scenario(unavailable, &[false, true]).await;
     }
+}
+
+// A stall told to a person waits, after a restart, for whom its text says was missing or starting,
+// though the ladder may have changed since; one whose ladder came to a person does not.
+#[tokio::test(start_paused = true)]
+async fn a_told_stall_climbs_again_from_the_rung_it_waits_for() {
+    use super::super::supervision::awaited_rung;
+    let case = project_supervision_case(&[]).await;
+    let convoy = case.convoy();
+    let to = |address: &str| SupervisionTarget::Address { address: address.into() };
+    let awaited = |policy: &[SupervisionTarget], evidence: &str| awaited_rung(policy, &convoy, evidence);
+    let starting = "idle; no live governor for project fleet (its agent has not started)";
+    let missing = "idle; no live governor for project wheelhouse (no matching convoy in replica view)";
+    let ladder = [to("wheelhouse/lead"), to("fleet/governor"), to("fleet/chief")];
+    assert_eq!(awaited(&ladder, starting), Some(1));
+    assert_eq!(awaited(&ladder[2..], starting), Some(0), "the governor's rung is gone");
+    assert_eq!(awaited(&ladder, missing), Some(0), "the rung is another project's governor now");
+    assert_eq!(awaited(&ladder, "idle"), None);
+    let person = [to("fleet/governor"), to("person:alice")];
+    assert_eq!(awaited(&person, starting), Some(0));
+    assert_eq!(awaited(&person, missing), None, "the person's rung was reached");
 }
 
 // A governor retry after an explicit escalation must not revisit the Bosun
@@ -981,7 +1009,7 @@ async fn clone_controller_rows_stand_while_a_clone_retries() {
             // Named by its clone, the checkout reads the clone's latest launch.
             clone_ref: clone.clone(),
         }),
-        Some(&CheckoutHolder::Convoy(launch.clone())),
+        Some(&CheckoutHolder::named(launch.clone())),
     );
     let clones = &home.fixture().clones;
     let first = clones.request(&repository, &clone_spec, false);

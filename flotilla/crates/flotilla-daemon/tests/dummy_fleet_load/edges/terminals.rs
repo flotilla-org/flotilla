@@ -10,7 +10,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_discovery::{DiscoveryRuntime, ProviderFactory};
 use flotilla_discovery_api::{provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderDescriptor, UnmetRequirement};
-use flotilla_discovery_testkit::cleat_connect::{crew, CleatConnect};
+use flotilla_discovery_testkit::cleat_connect::{crew, observation, printing, CleatConnect};
 use flotilla_dummy_fleet::{DUMMY_CLEAT_DAEMON, DUMMY_TERMINAL_POOL};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -81,15 +81,15 @@ struct Launched {
 /// The `cleat` program in one vessel, and its daemon.
 struct Cleat {
     sessions: Arc<dyn TerminalPool>,
-    launched: Mutex<HashMap<String, Launched>>,
+    launched: Arc<Mutex<HashMap<String, Launched>>>,
     did: Did,
     runtime_root: tempfile::TempDir,
     /// The daemon, telling what the dummy's sessions show.
-    _daemon: AbortOnDropHandle<()>,
+    _told: AbortOnDropHandle<()>,
 }
 
 /// Tells who follows `daemon` what `feed` does.
-async fn tell(daemon: CleatConnect, mut feed: SessionFeed) {
+async fn tell(daemon: Arc<CleatConnect>, launched: Arc<Mutex<HashMap<String, Launched>>>, mut feed: SessionFeed) {
     let mut told = BTreeMap::<String, SessionSight>::new();
     loop {
         let seen = match &*feed.borrow_and_update() {
@@ -98,7 +98,12 @@ async fn tell(daemon: CleatConnect, mut feed: SessionFeed) {
         };
         for (session, sight) in &seen {
             if told.get(session) != Some(sight) {
-                daemon.show(crew(session, "codex", sight.agent == AgentSight::Working));
+                let read = launched.lock().expect("launched").get(session).is_some_and(|launched| !launched.recognizer.is_empty());
+                daemon.show(match (read, sight.agent == AgentSight::Working) {
+                    (true, working) => crew(session, "codex", working),
+                    (false, true) => printing(session),
+                    (false, false) => observation(session),
+                });
             }
         }
         for ended in told.keys().filter(|session| !seen.contains_key(*session)) {
@@ -137,8 +142,9 @@ impl Cleat {
         std::fs::create_dir(&directory).expect("the daemon's directory");
         let in_process = Arc::new(|| Box::pin(async { Err("told in this process".to_owned()) }) as _);
         let feed = sessions.follow(in_process).await;
-        let daemon = AbortOnDropHandle::new(tokio::spawn(tell(CleatConnect::listen(&directory.join("socket")), feed)));
-        Arc::new(Self { sessions, launched: Mutex::default(), did, runtime_root, _daemon: daemon })
+        let (daemon, launched) = (Arc::new(CleatConnect::listen(&directory.join("socket"))), Arc::default());
+        let told = AbortOnDropHandle::new(tokio::spawn(tell(daemon, Arc::clone(&launched), feed)));
+        Arc::new(Self { sessions, launched, did, runtime_root, _told: told })
     }
 
     fn root(&self) -> std::path::Display<'_> {
@@ -207,8 +213,8 @@ impl Cleat {
             tags: all("--tag").into_iter().map(|(key, value)| (key, value.into())).collect(),
             recognizer: after(args, "--recognizer").unwrap_or_default().to_owned(),
         };
-        self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
         self.launched.lock().expect("launched").insert(session.to_owned(), launched);
+        self.sessions.ensure_session(session, command, &cwd, &environment, &[]).await?;
         Ok(printed(json!({ "id": session, "cwd": cwd.as_path(), "status": "Detached" }).to_string()))
     }
 

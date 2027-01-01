@@ -799,6 +799,8 @@ mod semantics_layer {
         refuse_suspend: std::sync::atomic::AtomicBool,
         /// Declares the resume token to be the id, as E2B does.
         token_is_id: bool,
+        /// Finds the environment a label names itself, as Docker does by a container's name.
+        exclusive_label: bool,
         /// How many destroys answer unavailable, as a vendor that deletes
         /// only a stopped environment does while it stops one.
         stopping: std::sync::atomic::AtomicU32,
@@ -835,6 +837,7 @@ mod semantics_layer {
         fn capabilities(&self) -> Capabilities {
             let mut c = self.0.capabilities();
             c.semantics = Semantics { token_is_id: self.1.token_is_id, ..Semantics::default() };
+            c.exclusive_label = self.1.exclusive_label;
             c.fallback_runner = true;
             c.suspend_resume = true;
             c.export = true;
@@ -852,6 +855,9 @@ mod semantics_layer {
         }
         // A create answer with no vendor row, so no tags, as E2B's is.
         async fn provision(&self, r: ProvisionRequest, _: &Credentials) -> module::ProvisionResult {
+            if let Some(named) = self.1.rows.recover().iter().find(|_| self.1.exclusive_label) {
+                return Ok(Provisioned::Existing(named.clone()));
+            }
             let made = Environment { label: Some(r.label), vendor: None, ..environment("a", serde_json::json!({"state": "running"})) };
             self.1.rows.recover().push(tagged("a"));
             Ok(Provisioned::Created(made))
@@ -1037,6 +1043,23 @@ mod semantics_layer {
         let exec = ExecRequest { command: vec!["true".into()], user: None };
         assert!(!refused(&ProviderApi::exec(&host, "a", "e", &exec).await.map(drop)));
         assert_eq!(calls(&vendor), ["exec"]);
+    }
+
+    // #6145: a client killed while drydockd made its environment leaves one nothing was answered of. The
+    // next provision of the label takes it up, before any list shows it; one of another instance stays
+    // that one's.
+    #[tokio::test]
+    async fn an_environment_found_by_its_label_is_held_before_a_list() {
+        for owner in ["a", "other"] {
+            let vendor = Arc::new(Vendor { exclusive_label: true, ..Default::default() });
+            let host = serve(&vendor, serde_json::json!({"semantics": {"settle": false}, "events": {"poll_seconds": 3600}})).await;
+            let request = vessel(&host).await;
+            vendor.rows.recover().push(tagged(owner));
+            assert!(matches!(ProviderApi::provision(&host, "a", &request).await, Ok(Provisioned::Existing(_))));
+            let exec = ExecRequest { command: vec!["true".into()], user: None };
+            let answer = ProviderApi::exec(&host, "a", "e", &exec).await.map(drop);
+            assert_eq!(refused(&answer), owner != "a", "{owner}: {answer:?}");
+        }
     }
 
     // An idempotent resume of an environment the observer holds running

@@ -29,6 +29,8 @@ pub(super) struct Waits {
     /// The sessions the judgement read.
     pub(super) read: HashSet<SessionKey>,
     pub(super) unheard: BTreeSet<String>,
+    /// The convoys its supervisors would be in, whose agents there are starting or not there.
+    pub(super) awaited: BTreeSet<String>,
 }
 
 impl Waits {
@@ -73,6 +75,8 @@ pub(super) struct StallSchedule {
     retry: Option<DateTime<Utc>>,
     /// The convoys another home's silence left unjudged, by that home.
     unheard: HashMap<String, HashSet<String>>,
+    /// The convoys with a stall for an agent not there yet, by the convoy it is awaited in.
+    awaited: HashMap<String, HashSet<String>>,
     /// Whose crews are to be told of their project's charter again.
     charter: Charter,
     /// The convoys judged since the schedule began.
@@ -95,6 +99,7 @@ impl Default for StallSchedule {
             session_due: HashMap::new(),
             retry: None,
             unheard: HashMap::new(),
+            awaited: HashMap::new(),
             charter: Charter::Everyone,
             seen: HashSet::new(),
             ended_judged: HashSet::new(),
@@ -150,6 +155,14 @@ impl StallSchedule {
         }
     }
 
+    /// A launch of convoy `name` changed: the convoys with a stall for an agent awaited there are
+    /// judged again.
+    pub(super) fn launch_changed(&mut self, name: &str) {
+        if let Some(names) = self.awaited.remove(name) {
+            self.changed.extend(names);
+        }
+    }
+
     /// The earliest instant a convoy, one of its sessions or the namespace is due.
     pub(super) fn next_due(&self) -> Option<DateTime<Utc>> {
         self.due.values().chain(self.session_due.values().flat_map(HashMap::values)).copied().chain(self.retry).min()
@@ -175,6 +188,10 @@ impl StallSchedule {
         self.due.retain(|name, _| held.contains_key(name));
         self.session_due.retain(|name, _| held.contains_key(name));
         self.seen.retain(|name| held.contains_key(name));
+        self.awaited.retain(|_, names| {
+            names.retain(|name| held.contains_key(name));
+            !names.is_empty()
+        });
         self.ended_judged.retain(|name| held.get(name) == Some(&true));
         if self.seats.len() != self.seats.iter().filter(|(name, _)| held.contains_key(name)).count() {
             self.seats.retain(|name, _| held.contains_key(name));
@@ -281,6 +298,9 @@ impl StallSchedule {
     pub(super) fn waits(&mut self, name: &str, waits: Waits) {
         for origin in waits.unheard {
             self.unheard.entry(origin).or_default().insert(name.to_owned());
+        }
+        for convoy in waits.awaited {
+            self.awaited.entry(convoy).or_default().insert(name.to_owned());
         }
         if let Some(at) = waits.due {
             self.due.insert(name.to_owned(), at);

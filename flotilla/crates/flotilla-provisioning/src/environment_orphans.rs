@@ -9,13 +9,16 @@
 //! environment labels do not identify a config directory or daemon owner.
 //! A provider whose inventory is shared with other clients (a drydockd's, which also makes a
 //! person's own sandboxes) proves no more by a label, nor by its caller, which every process of the
-//! account shares. There only a backing whose environment this home recorded, ended or since
-//! archived, is reclaimed: the record is written before the backing is made.
+//! account shares. There only a backing made for an environment this home recorded, ended or since
+//! archived, is reclaimed: the record is written before the backing is made. Another home on the same
+//! inventory may have an environment of the same name, unless the name carries its home: one that does
+//! not is reclaimed only where this home's record realised that very backing, and is otherwise left.
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
 //! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
-//! such look that finds it stopped. Once its record is archived nothing says how it ended, and it is
+//! such look that finds it stopped. One that held a checkout of its crew's own may hold work nobody could
+//! look at, and is kept until a look finds none, whether or not that crew went on in another. Once its record is archived nothing says how it ended, and it is
 //! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
@@ -34,8 +37,22 @@ use crate::reconcilers::EnvironmentRuntime;
 /// call its environment did not outlive, is made within it.
 pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 
-/// Whether an environment, by name, was replaced and holds nothing its crew still needs.
-pub type Replaced<'a> = &'a (dyn Fn(&str) -> Result<bool, String> + Send + Sync);
+/// What an ended environment's backing may still be needed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leftover {
+    /// Nothing its records tell of: it goes after its grace.
+    Grace,
+    /// Nothing at all: it was replaced and holds nothing its crew still needs. It goes at once.
+    Nothing,
+    /// Nothing that a look found, and nobody works in it while it is stopped: it goes at once, unless it
+    /// runs again.
+    Emptied,
+    /// Work that exists nowhere else, or that nobody could look at: it is kept.
+    Unseen,
+}
+
+/// What the backing of an ended environment, by name, may still be needed for.
+pub type JudgeLeftover<'a> = &'a (dyn Fn(&str) -> Result<Leftover, String> + Send + Sync);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum StoreReadiness {
@@ -49,10 +66,10 @@ pub struct EnvironmentOrphanSweep {
     readiness: StoreReadiness,
     absent_since: BTreeMap<EnvironmentBacking, Instant>,
     pending_cleanup: BTreeSet<EnvironmentBacking>,
-    /// Whether this home archived the environment of each backing in a shared inventory it holds no
-    /// record for. The answer cannot change while there is none, and finding it reads every
-    /// tombstone in the home's log.
-    archived: BTreeMap<EnvironmentBacking, bool>,
+    /// Whether each backing in a shared inventory was made here: kept once it was, and while this home
+    /// holds no record of its environment, as the answer cannot change then, and finding it reads
+    /// every tombstone in the home's log.
+    made: BTreeMap<EnvironmentBacking, bool>,
 }
 
 /// Whether the lost vessel behind `backing` runs again. One whose record says it was released, or that
@@ -89,10 +106,10 @@ impl EnvironmentOrphanSweep {
         self.absent_since.values().min().map(|since| *since + ORPHAN_GRACE)
     }
 
-    /// The environments whose backings wait out their grace: a change to one's record, or its
+    /// The backings that wait out their grace: a change to the record of one's environment, or its
     /// replacement, may end that.
-    pub fn waiting(&self) -> impl Iterator<Item = &str> {
-        self.absent_since.keys().map(|backing| backing.environment_id.as_str())
+    pub fn waiting(&self) -> impl Iterator<Item = &EnvironmentBacking> {
+        self.absent_since.keys()
     }
 
     /// Those of a shared inventory's `backings` whose environments this home made.
@@ -101,20 +118,19 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         backings: BTreeSet<EnvironmentBacking>,
     ) -> Result<BTreeSet<EnvironmentBacking>, String> {
-        self.archived.retain(|backing, _| backings.contains(backing));
+        self.made.retain(|backing, _| backings.contains(backing));
         let mut ours = BTreeSet::new();
         for backing in backings {
             let environment = backing.environment_id.as_str();
-            let made_here = if environments.get(environment, None)?.is_some() {
-                self.archived.remove(&backing);
-                true
-            } else if let Some(archived) = self.archived.get(&backing) {
-                *archived
-            } else {
-                let archived = environments.archived(environment)?;
-                self.archived.insert(backing.clone(), archived);
-                archived
+            let made_here = match self.made.get(&backing) {
+                Some(true) => true,
+                Some(false) if environments.get(environment, None)?.is_none() => false,
+                _ => environments.made(environment, &backing.backing_id)?,
             };
+            let judged = self.made.insert(backing.clone(), made_here);
+            if judged.is_none() && !made_here && environments.ended(environment)? {
+                tracing::warn!(%environment, backing = %backing.backing_id, "a vessel has an ended environment's name, and no record says it was made here; it is left");
+            }
             if made_here {
                 ours.insert(backing);
             }
@@ -127,14 +143,14 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         provider: &dyn EnvironmentProvider,
         runtime: &dyn EnvironmentRuntime,
-        replaced: Replaced<'_>,
+        leftover: JudgeLeftover<'_>,
         now: Instant,
     ) -> Result<(), String> {
         if self.readiness == StoreReadiness::Restoring {
             self.absent_since.clear();
             return Ok(());
         }
-        self.sweep_ready(environments, provider, runtime, replaced, now).await
+        self.sweep_ready(environments, provider, runtime, leftover, now).await
     }
 
     async fn sweep_ready(
@@ -142,7 +158,7 @@ impl EnvironmentOrphanSweep {
         environments: &dyn EnvironmentRecords,
         provider: &dyn EnvironmentProvider,
         runtime: &dyn EnvironmentRuntime,
-        replaced: Replaced<'_>,
+        leftover: JudgeLeftover<'_>,
         now: Instant,
     ) -> Result<(), String> {
         let observations = async {
@@ -218,16 +234,23 @@ impl EnvironmentOrphanSweep {
                 continue;
             }
             let since = *self.absent_since.entry(backing.clone()).or_insert(now);
-            if now.duration_since(since) < ORPHAN_GRACE {
-                match replaced(environment) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        errors.push(format!("whether orphan {environment} was replaced: {error}"));
-                        continue;
-                    }
+            let leftover = match leftover(environment) {
+                Ok(leftover) => leftover,
+                Err(error) => {
+                    errors.push(format!("what orphan {environment} holds: {error}"));
+                    continue;
                 }
-            } else {
+            };
+            if matches!(leftover, Leftover::Grace | Leftover::Unseen) && now.duration_since(since) < ORPHAN_GRACE {
+                continue;
+            }
+            if leftover == Leftover::Unseen {
+                tracing::info!(%environment, container = %backing.backing_id, "a lost vessel may hold work nobody could look at; it is kept");
+                // Its crew may still go on in another: it is looked at again as this grace ends.
+                self.absent_since.insert(backing, now);
+                continue;
+            }
+            if matches!(leftover, Leftover::Grace | Leftover::Emptied) {
                 match runs_again(environments, provider, &backing).await {
                     Ok(false) => {}
                     Ok(true) => {
@@ -287,8 +310,8 @@ mod tests {
 
     use super::*;
 
-    fn never_replaced(_: &str) -> Result<bool, String> {
-        Ok(false)
+    fn nothing_known(_: &str) -> Result<Leftover, String> {
+        Ok(Leftover::Grace)
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -341,8 +364,8 @@ mod tests {
             Ok(held.filter(|held| *held != Held::Archived).map(|_| Self::record(name)))
         }
 
-        fn archived(&self, name: &str) -> Result<bool, String> {
-            Ok(self.0.lock().expect("authority").get(name) == Some(&Held::Archived))
+        fn made(&self, name: &str, _: &str) -> Result<bool, String> {
+            Ok(self.0.lock().expect("authority").contains_key(name))
         }
 
         fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {
@@ -465,14 +488,15 @@ mod tests {
         sweep.mark_ready();
         let now = Instant::now();
         for seconds in [0, 599, 600, 601] {
-            sweep.sweep(&backend, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("sweep");
+            sweep.sweep(&backend, &docker, &docker, &nothing_known, now + Duration::from_secs(seconds)).await.expect("sweep");
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), if seconds < 600 { vec![] } else { vec!["id"] });
         }
     }
 
-    // A replaced backing waits for no grace; one that cannot be told replaced waits it out.
+    // A backing that holds nothing waits for no grace. One that may hold work nobody saw, or whose records
+    // do not read, is kept past it.
     #[tokio::test(start_paused = true)]
-    async fn a_replaced_backing_is_reclaimed_without_its_grace() {
+    async fn a_backing_is_reclaimed_once_it_is_known_to_hold_nothing() {
         let backend = Authority::default();
         let docker = DockerBoundary::default();
         docker.backings.lock().expect("backings").push(backing("id"));
@@ -480,9 +504,14 @@ mod tests {
         sweep.mark_ready();
         let now = Instant::now();
         let unread = |_: &str| Err("a record does not read".to_owned());
-        assert!(sweep.sweep(&backend, &docker, &docker, &unread, now).await.is_err());
-        assert!(docker.destroyed.lock().expect("destroyed").is_empty());
-        sweep.sweep(&backend, &docker, &docker, &|_| Ok(true), now + Duration::from_secs(1)).await.expect("sweep");
+        for passes in 0..3 {
+            let now = now + ORPHAN_GRACE * passes;
+            assert!(sweep.sweep(&backend, &docker, &docker, &unread, now).await.is_err());
+            sweep.sweep(&backend, &docker, &docker, &|_| Ok(Leftover::Unseen), now).await.expect("kept");
+            assert!(docker.destroyed.lock().expect("destroyed").is_empty());
+        }
+        let later = now + ORPHAN_GRACE * 2 + Duration::from_secs(1);
+        sweep.sweep(&backend, &docker, &docker, &|_| Ok(Leftover::Nothing), later).await.expect("sweep");
         assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["id"]);
     }
 
@@ -496,13 +525,13 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         let now = Instant::now();
         for seconds in [0, 600, 1200] {
-            sweep.sweep(&home, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("startup");
+            sweep.sweep(&home, &docker, &docker, &nothing_known, now + Duration::from_secs(seconds)).await.expect("startup");
             assert!(docker.destroyed.lock().expect("destroyed").is_empty());
         }
         sweep.mark_ready();
         home.create("env");
         for seconds in [1201, 1801] {
-            sweep.sweep(&home, &docker, &docker, &never_replaced, now + Duration::from_secs(seconds)).await.expect("authority");
+            sweep.sweep(&home, &docker, &docker, &nothing_known, now + Duration::from_secs(seconds)).await.expect("authority");
             assert!(docker.destroyed.lock().expect("destroyed").is_empty());
         }
     }
@@ -517,9 +546,9 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         sweep.mark_ready();
         let now = Instant::now();
-        sweep.sweep(backend.as_ref(), &docker, &docker, &never_replaced, now).await.expect("first observation");
+        sweep.sweep(backend.as_ref(), &docker, &docker, &nothing_known, now).await.expect("first observation");
         *docker.create_on_list.lock().expect("create on list") = Some(Arc::clone(&backend));
-        sweep.sweep(backend.as_ref(), &docker, &docker, &never_replaced, now + ORPHAN_GRACE).await.expect("racing observation");
+        sweep.sweep(backend.as_ref(), &docker, &docker, &nothing_known, now + ORPHAN_GRACE).await.expect("racing observation");
         assert!(docker.destroyed.lock().expect("destroyed").is_empty());
     }
 
@@ -535,20 +564,20 @@ mod tests {
             let mut sweep = EnvironmentOrphanSweep::default();
             sweep.mark_ready();
             let now = Instant::now();
-            sweep.sweep(&backend, &docker, &docker, &never_replaced, now).await.expect("first observation");
+            sweep.sweep(&backend, &docker, &docker, &nothing_known, now).await.expect("first observation");
             *docker.fail_cleanup.lock().expect("cleanup") = true;
-            assert!(sweep.sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE).await.is_err());
+            assert!(sweep.sweep(&backend, &docker, &docker, &nothing_known, now + ORPHAN_GRACE).await.is_err());
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old"]);
             *docker.fail_cleanup.lock().expect("cleanup") = false;
             if replace {
                 docker.backings.lock().expect("backings").push(backing("new"));
             }
-            sweep.sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE + Duration::from_secs(1)).await.expect("retry");
+            sweep.sweep(&backend, &docker, &docker, &nothing_known, now + ORPHAN_GRACE + Duration::from_secs(1)).await.expect("retry");
             assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old"], "retry must not reap replacement");
             assert_eq!(docker.cleaned.lock().expect("cleaned").len(), usize::from(!replace));
             if replace {
                 sweep
-                    .sweep(&backend, &docker, &docker, &never_replaced, now + ORPHAN_GRACE * 2 + Duration::from_secs(1))
+                    .sweep(&backend, &docker, &docker, &nothing_known, now + ORPHAN_GRACE * 2 + Duration::from_secs(1))
                     .await
                     .expect("new grace");
                 assert_eq!(*docker.destroyed.lock().expect("destroyed"), vec!["old", "new"]);
@@ -570,7 +599,7 @@ mod tests {
         let mut sweep = EnvironmentOrphanSweep::default();
         sweep.mark_ready();
         for passes in 0..4 {
-            sweep.sweep(&authority, &boundary, &boundary, &never_replaced, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
+            sweep.sweep(&authority, &boundary, &boundary, &nothing_known, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
         }
         assert_eq!(*boundary.destroyed.lock().expect("destroyed"), ["ours"]);
     }
@@ -635,7 +664,7 @@ mod tests {
                     now.duration_since(since) >= ORPHAN_GRACE
                 };
                 sweep.readiness = readiness;
-                let result = sweep.sweep(&backend, &docker, &docker, &never_replaced, now).await;
+                let result = sweep.sweep(&backend, &docker, &docker, &nothing_known, now).await;
                 assert_eq!(result.is_err(), failed && readiness == StoreReadiness::Ready);
                 assert_eq!(docker.destroyed.lock().expect("destroyed").len() - before, usize::from(expected));
                 if expected {

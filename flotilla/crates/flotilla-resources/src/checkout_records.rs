@@ -30,8 +30,27 @@ pub const HOLDER_ENDED: &str = "has ended";
 /// checkouts by it and releases them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, HeapBytes)]
 pub enum CheckoutHolder {
-    /// A convoy role's: the convoy, by name.
-    Convoy(String),
+    /// A convoy role's: the convoy, by name, and the home that holds it. Two homes may each hold a
+    /// convoy of one name. `home` is None where it is not known: an earlier build stored none.
+    Convoy { name: String, home: Option<String> },
+}
+
+impl CheckoutHolder {
+    /// Convoy `name` held at `home`.
+    pub fn convoy(name: impl Into<String>, home: impl Into<String>) -> Self {
+        Self::Convoy { name: name.into(), home: Some(home.into()) }
+    }
+
+    /// Convoy `name`, whichever home holds it.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self::Convoy { name: name.into(), home: None }
+    }
+
+    /// Whether this may be `other`: they have one name, and are not known to be at two homes.
+    pub fn may_be(&self, other: &Self) -> bool {
+        let (Self::Convoy { name, home }, Self::Convoy { name: other_name, home: other_home }) = (self, other);
+        name == other_name && home.as_ref().zip(other_home.as_ref()).is_none_or(|(home, other)| home == other)
+    }
 }
 
 /// One launch of a checkout as a reader sees it: with its home's inspection, or without it
@@ -143,7 +162,7 @@ impl<I> CheckoutRecord<I> {
     /// The convoy that holds it, by the convoy's name; none for a checkout no convoy holds.
     pub fn convoy(&self) -> Option<&str> {
         match &self.holder {
-            Some(CheckoutHolder::Convoy(launch)) => Some(launched(launch)),
+            Some(CheckoutHolder::Convoy { name, .. }) => Some(launched(name)),
             None => None,
         }
     }

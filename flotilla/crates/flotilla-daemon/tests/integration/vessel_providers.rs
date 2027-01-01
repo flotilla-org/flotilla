@@ -42,7 +42,8 @@ over_both_providers!(
     a_vessels_memory_and_its_kill_for_it_are_explained,
     a_crews_unpushed_work_is_kept_when_its_vessel_goes,
     a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers,
-    a_vessel_is_looked_at_only_as_it_changes
+    a_vessel_is_looked_at_only_as_it_changes,
+    a_vessel_that_ends_as_it_is_looked_at_is_lost_at_once
 );
 
 async fn realised(daemon: &TestDaemon) -> String {
@@ -607,6 +608,23 @@ async fn a_vessel_is_looked_at_only_as_it_changes(kind: &str) {
     assert!(stopped.elapsed() < Duration::from_secs(1), "known after {:?}", stopped.elapsed());
 }
 
+// An agent goes silent before its provider has removed the vessel, so the look that follows finds it
+// running and waits for the agent. That it ended is known as its provider tells of it all the same.
+async fn a_vessel_that_ends_as_it_is_looked_at_is_lost_at_once(kind: &str) {
+    for removed in [true, false] {
+        let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+        daemon.dispatch(CrewMix::Coder, kind).await;
+        let vessel = realised(&daemon).await;
+        tokio::time::sleep(MINUTE).await;
+        assert!(daemon.vendor().silence_agent(&vessel, true));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let ended = tokio::time::Instant::now();
+        assert!(if removed { daemon.vendor().vanish(&vessel) } else { daemon.vendor().stop(&vessel) });
+        daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == vessel && text(row, "ending") == "Lost").await;
+        assert!(ended.elapsed() < Duration::from_secs(1), "removed {removed}: known after {:?}", ended.elapsed());
+    }
+}
+
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 pub(crate) const LOST_ITS_CHECKOUT: &str = "lost a checkout with its vessel";
 
@@ -681,23 +699,163 @@ async fn a_vessel_that_runs_again_keeps_an_ended_crews_unpushed_work() {
     }
 }
 
-// A crew that goes on in another vessel leaves its stopped one to the sweep. Started again before that, by
-// someone who wants what it holds, it is left alone until it stops.
+/// What a crew of `convoy` was told of its vessel `left`.
+async fn crew_told(daemon: &TestDaemon, convoy: &str, left: &str) -> Vec<String> {
+    let messages = daemon.rows("message", "").await;
+    let ours = messages.iter().filter(|row| text(row, "inbox").contains(&convoy.replace('#', "%23")));
+    ours.filter_map(|row| row.get("body")?["tx"].as_str()).filter(|body| body.contains(left)).map(str::to_owned).collect()
+}
+
+/// A crew whose vessel `left` stopped with its clone in it, and which went on in another: its convoy, and `left`,
+/// which nothing asked of it from then on gets an answer from unless it `answers`.
+async fn went_on_from_its_own_clone(daemon: &TestDaemon, answers: bool) -> (String, String) {
+    let (convoy, left) = aboard_its_own_clone(daemon).await;
+    assert!(answers || daemon.vendor().hang_commands(&left, ""));
+    assert!(daemon.vendor().stop(&left));
+    replaced(daemon, &left).await;
+    (convoy, left)
+}
+
+/// That a crew was told once that `left` is kept, and how, and no person was told of it.
+async fn kept_and_crew_told_once(daemon: &TestDaemon, convoy: &str, left: &str, says: &str, case: &str) {
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 2), "{case}: kept: {counts:?}");
+    let to_crew = crew_told(daemon, convoy, left).await;
+    assert!(matches!(to_crew.as_slice(), [one] if one.contains(says)), "{case}: {to_crew:?}");
+    assert_eq!(told(daemon, left).await, [""; 0], "{case}: the crew has it");
+}
+
+// #6193: what a crew left unpushed in a stopped vessel is kept though the crew went on in another, and
+// that crew is told once where it is, whenever the daemon restarts. Once its convoy ended, too.
 #[tokio::test(start_paused = true)]
-async fn a_replaced_vessel_that_runs_again_is_not_reclaimed_until_it_stops() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
-    let (_, left) = aboard_its_own_clone(&daemon).await;
-    assert!(daemon.vendor().stop(&left));
-    replaced(&daemon, &left).await;
-    tokio::time::sleep(5 * MINUTE).await;
-    assert!(daemon.vendor().start(&left));
-    tokio::time::sleep(30 * MINUTE).await;
-    let counts = daemon.counts();
-    assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 2), "{counts:?}");
-    assert!(daemon.vendor().stop(&left));
+async fn work_left_in_a_stopped_vessel_is_kept_and_told_to_the_crew_that_went_on() {
+    for restarted_after in [None, Some(Duration::ZERO), Some(5 * MINUTE), Some(20 * MINUTE)] {
+        let case = format!("restarted after {restarted_after:?}");
+        let mut daemon = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, left) = went_on_from_its_own_clone(&daemon, true).await;
+        if let Some(after) = restarted_after {
+            tokio::time::sleep(after).await;
+            daemon = daemon.restart().await;
+        }
+        for _ in 0..2 {
+            tokio::time::sleep(30 * MINUTE).await;
+            kept_and_crew_told_once(&daemon, &convoy, &left, "holds work that exists nowhere else", &case).await;
+        }
+        assert!(daemon.vendor().start(&left), "{case}: it is stopped, as it was found");
+    }
+}
+
+// One that holds nothing goes without a word, whenever the daemon restarts.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_vessel_that_holds_nothing_goes_without_a_word_once_its_crew_went_on() {
+    for restarted_after in [None, Some(Duration::ZERO), Some(5 * MINUTE)] {
+        let case = format!("restarted after {restarted_after:?}");
+        let mut daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, left) = went_on_from_its_own_clone(&daemon, true).await;
+        if let Some(after) = restarted_after {
+            tokio::time::sleep(after).await;
+            daemon = daemon.restart().await;
+        }
+        tokio::time::sleep(15 * MINUTE).await;
+        let counts = daemon.counts();
+        assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "{case}: {counts:?}");
+        assert_eq!(crew_told(&daemon, &convoy, &left).await, [""; 0], "{case}");
+        assert_eq!(told(&daemon, &left).await, [""; 0], "{case}");
+    }
+}
+
+// One that nobody can look at is kept and told of once, over restarts. Started by hand, it is looked at:
+// it goes if it holds nothing, and otherwise is stopped and told of for what it holds. Started again
+// then, it is for what it holds, and is left to run.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_vessel_nobody_can_look_at_is_kept_until_it_wakes() {
+    for unpushed in [false, true] {
+        let case = format!("unpushed {unpushed}");
+        let vcs = if unpushed { "unpushed_rate = 1.0" } else { "" };
+        let daemon = TestDaemon::builder().vcs(vcs).agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, left) = went_on_from_its_own_clone(&daemon, false).await;
+        tokio::time::sleep(30 * MINUTE).await;
+        kept_and_crew_told_once(&daemon, &convoy, &left, "not known", &case).await;
+        let daemon = daemon.restart().await;
+        assert!(daemon.vendor().hang_commands(&left, ""));
+        tokio::time::sleep(30 * MINUTE).await;
+        kept_and_crew_told_once(&daemon, &convoy, &left, "not known", &case).await;
+        let to_crew = crew_told(&daemon, &convoy, &left).await;
+
+        assert!(daemon.vendor().fail_commands(&left, "", 0));
+        assert!(daemon.vendor().start(&left));
+        tokio::time::sleep(15 * MINUTE).await;
+        let counts = daemon.counts();
+        assert_eq!(counts.live_environments, 1 + u64::from(unpushed), "{case}: looked at as it wakes: {counts:?}");
+        let now_told = crew_told(&daemon, &convoy, &left).await;
+        assert_eq!(now_told.len(), to_crew.len() + usize::from(unpushed), "{case}: {now_told:?}");
+        if unpushed {
+            assert!(daemon.vendor().start(&left), "{case}: it was stopped");
+            tokio::time::sleep(30 * MINUTE).await;
+            assert!(daemon.vendor().stop(&left), "{case}: left to run for what it holds");
+            assert_eq!(crew_told(&daemon, &convoy, &left).await, now_told, "{case}: told once");
+        }
+    }
+}
+
+// One that someone was told to start for what it holds is left to run though a look at it fails.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_started_for_what_it_holds_is_not_stopped_by_a_look_that_fails() {
+    let mut daemon = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 86400000").start().await;
+    let (convoy, left) = went_on_from_its_own_clone(&daemon, true).await;
     tokio::time::sleep(15 * MINUTE).await;
-    let counts = daemon.counts();
-    assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "{counts:?}");
+    let says = "holds work that exists nowhere else";
+    kept_and_crew_told_once(&daemon, &convoy, &left, says, "stopped").await;
+    assert!(daemon.vendor().hang_commands(&left, ""));
+    assert!(daemon.vendor().start(&left));
+    for case in ["started", "restarted"] {
+        tokio::time::sleep(30 * MINUTE).await;
+        kept_and_crew_told_once(&daemon, &convoy, &left, says, case).await;
+        assert!(!daemon.vendor().start(&left), "{case}: it still runs");
+        daemon = daemon.restart().await;
+        assert!(daemon.vendor().hang_commands(&left, ""));
+    }
+}
+
+// A replaced vessel that wakes before anyone looked into it is stopped, and told of as any other is.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_vessel_that_wakes_is_stopped() {
+    for unpushed in [false, true] {
+        let case = format!("unpushed {unpushed}");
+        let vcs = if unpushed { "unpushed_rate = 1.0" } else { "" };
+        let daemon = TestDaemon::builder().vcs(vcs).agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, left) = aboard_its_own_clone(&daemon).await;
+        assert!(daemon.vendor().stop(&left));
+        daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == left && text(row, "ending") == "Lost").await;
+        assert!(daemon.vendor().start(&left));
+        replaced(&daemon, &left).await;
+        tokio::time::sleep(30 * MINUTE).await;
+        if unpushed {
+            kept_and_crew_told_once(&daemon, &convoy, &left, "holds work that exists nowhere else", &case).await;
+            assert!(daemon.vendor().start(&left), "{case}: it was stopped");
+        } else {
+            let counts = daemon.counts();
+            assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "{case}: {counts:?}");
+            assert_eq!(crew_told(&daemon, &convoy, &left).await, [""; 0], "{case}");
+        }
+    }
+}
+
+// Where the convoy ended before anyone could look, no crew is left to tell: a person is, once.
+#[tokio::test(start_paused = true)]
+async fn work_left_in_a_replaced_vessel_is_told_to_a_person_once_its_convoy_ended() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+    let (convoy, left) = went_on_from_its_own_clone(&daemon, false).await;
+    ended(&daemon, &convoy).await;
+    tokio::time::sleep(30 * MINUTE).await;
+    assert_eq!(daemon.counts().live_environments, 1, "the one that was left is kept");
+    let asked = told(&daemon, &left).await;
+    assert!(matches!(asked.as_slice(), [one] if one.contains("not known")), "{asked:?}");
+    assert_eq!(crew_told(&daemon, &convoy, &left).await, [""; 0]);
+    let daemon = daemon.restart().await;
+    assert!(daemon.vendor().hang_commands(&left, ""));
+    tokio::time::sleep(30 * MINUTE).await;
+    assert_eq!(told(&daemon, &left).await, asked, "told once");
 }
 
 // A crew whose vessel stops as it ends, before its link lets anyone look, leaves work nobody has looked at: it is said to be not known, and is looked at once the vessel runs again. Nothing unsaved there, or a clone on the host to
@@ -732,6 +890,88 @@ async fn a_crew_that_ends_in_a_stopped_vessel_is_settled_once_it_runs_again() {
         assert_eq!(counts.checkouts_saved - before.checkouts_saved, u64::from(keeper), "{case}, now {counts:?}");
         let asked = told(&daemon, "could not be removed").await;
         assert_eq!(asked.len(), usize::from(kept), "{case}: {asked:?}");
+        assert!(asked.iter().all(|one| one.contains("holds work that exists nowhere else")), "{case}: {asked:?}");
+    }
+}
+
+// A vessel stops within a second of its crew's end, in either order, with its crew's removal waiting on
+// an answer from inside it. A person is told once that it is stopped, with no restart; once they start
+// it, what waited is settled at once: a clean vessel goes, and one with unpushed work is asked about.
+#[tokio::test(start_paused = true)]
+async fn a_removal_that_waits_on_a_vessel_is_settled_by_its_end_and_by_its_start() {
+    for (unpushed, stopped_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let vcs = if unpushed { "unpushed_rate = 1.0" } else { "" };
+        let daemon = TestDaemon::builder().vcs(vcs).agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, environment) = aboard_its_own_clone(&daemon).await;
+        // Everything asked of the vessel from here on goes unanswered.
+        assert!(daemon.vendor().hang_commands(&environment, ""));
+        if stopped_first {
+            assert!(daemon.vendor().stop(&environment));
+        }
+        ended(&daemon, &convoy).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if !stopped_first {
+            assert!(daemon.vendor().stop(&environment));
+        }
+        let case = format!("unpushed {unpushed}, stopped first {stopped_first}");
+        tokio::time::sleep(10 * MINUTE).await;
+        let asked = told(&daemon, "could not be removed").await;
+        assert!(matches!(asked.as_slice(), [one] if one.contains("stopped") && one.contains("not known")), "{case}: {asked:?}");
+        tokio::time::sleep(60 * MINUTE).await;
+        assert_eq!(told(&daemon, "could not be removed").await, asked, "{case}: told once");
+        assert_eq!(daemon.counts().live_environments, 1, "{case}: kept");
+
+        assert!(daemon.vendor().fail_commands(&environment, "", 0));
+        assert!(daemon.vendor().start(&environment));
+        tokio::time::sleep(MINUTE).await;
+        assert_eq!(daemon.counts().live_environments, u64::from(unpushed), "{case}: settled as it runs again");
+        let asked = told(&daemon, "could not be removed").await;
+        assert_eq!(asked.len(), usize::from(unpushed), "{case}: {asked:?}");
+        assert!(asked.iter().all(|one| one.contains("holds work that exists nowhere else")), "{case}: {asked:?}");
+    }
+}
+
+// #6141: a vessel lost under its crew is kept where its convoy ends before the crew goes on in another,
+// as it fails or as it is abandoned while the next waits for room. A person is told once, though the
+// daemon restarts, where nobody can look into it, and told what it holds once they start it and it
+// answers. While the convoy goes on nobody is asked.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_lost_under_a_crew_that_never_went_on_is_kept_and_told_once() {
+    for (fails, unpushed) in [(true, true), (false, true), (false, false)] {
+        let case = format!("fails {fails}, unpushed {unpushed}");
+        let vcs = if unpushed { "unpushed_rate = 1.0" } else { "" };
+        let daemon = TestDaemon::builder().vcs(vcs).agent("turn_delay_ms = 86400000").start().await;
+        let (convoy, left) = aboard_its_own_clone(&daemon).await;
+        assert!(daemon.vendor().hang_commands(&left, ""));
+        daemon.vendor().refuse_provisioning(fails);
+        daemon.vendor().limit_room(Some(1));
+        assert!(daemon.vendor().stop(&left));
+        daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == left && text(row, "ending") == "Lost").await;
+        if fails {
+            daemon.vendor().limit_room(None);
+            daemon.wait_logged("convoy", &convoy, "Retired").await;
+        } else {
+            tokio::time::sleep(25 * MINUTE).await;
+            assert_eq!(told(&daemon, "could not be removed").await, [""; 0], "{case}: its crew may go on yet");
+            assert_eq!(daemon.counts().live_environments, 1, "{case}: kept for it");
+            ended(&daemon, &convoy).await;
+        }
+        tokio::time::sleep(15 * MINUTE).await;
+        let asked = told(&daemon, "could not be removed").await;
+        let says = |one: &String| one.contains(&left) && one.contains("not known");
+        assert!(matches!(asked.as_slice(), [one] if says(one)), "{case}: {asked:?}");
+        let daemon = daemon.restart().await;
+        assert!(daemon.vendor().hang_commands(&left, ""));
+        tokio::time::sleep(60 * MINUTE).await;
+        assert_eq!(told(&daemon, "could not be removed").await, asked, "{case}: told once");
+        assert_eq!(daemon.counts().environments_destroyed, 0, "{case}: kept");
+
+        assert!(daemon.vendor().fail_commands(&left, "", 0));
+        assert!(daemon.vendor().start(&left));
+        tokio::time::sleep(5 * MINUTE).await;
+        assert_eq!(daemon.counts().live_environments, u64::from(unpushed), "{case}: settled as it runs again");
+        let asked = told(&daemon, "could not be removed").await;
+        assert_eq!(asked.len(), usize::from(unpushed), "{case}: {asked:?}");
         assert!(asked.iter().all(|one| one.contains("holds work that exists nowhere else")), "{case}: {asked:?}");
     }
 }

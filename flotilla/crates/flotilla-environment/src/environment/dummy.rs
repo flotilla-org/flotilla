@@ -360,6 +360,7 @@ impl DummyEnvironmentProvider {
             journal: self.journal.clone(),
             destroyed_count: Arc::clone(&self.destroyed_counter),
             observed_count: Arc::clone(&self.observed_counter),
+            changes: self.changes.clone(),
         }
     }
 
@@ -601,7 +602,7 @@ impl DummyEnvironmentProvider {
 
     /// While `silent`, the agent of `environment`'s backing answers no hello, as a frozen
     /// container's does not; the daemon gives up on each after [`AGENT_HELLO`], and has no agent
-    /// there to ask anything of. False when the vendor holds no such backing.
+    /// there to ask anything of. A read of a file there waits as long for one. False when the vendor holds no such backing.
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
         // An agent that answers no ping has its connection ended.
@@ -1002,6 +1003,8 @@ struct DummyEnvironment {
     runner: Arc<DummyCommandRunner>,
     commands: Arc<DaemonCommands>,
     agent: Arc<DummyAgentState>,
+    /// Its vendor's: see [`EnvironmentProvider::changes`].
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 }
 
 /// The way the daemon's commands reach a backing, which [fails](DummyEnvironmentProvider::fail_commands)
@@ -1164,6 +1167,16 @@ impl DummyAgentState {
         self.breaks.send_modify(|breaks| *breaks += 1);
     }
 
+    /// [`Self::reach`], for a read of a file: it waits for the hello of an agent that is silent, and so of
+    /// one that was when its vessel vanished.
+    async fn reach_file(&self) -> Result<(), String> {
+        let silent = *self.silent.borrow();
+        match silent {
+            true => self.hello().await,
+            false => self.reach(),
+        }
+    }
+
     /// Refuses an operation while the link does not carry it.
     fn reach(&self) -> Result<(), String> {
         self.link.borrow().carries()
@@ -1270,7 +1283,7 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(())
     }
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
-        self.state.reach()?;
+        self.state.reach_file().await?;
         match self.runner.files().get(path) {
             Some(content) if content.len() as u64 > limit => Err(format!("{} is larger than {limit} bytes", path.display()).into()),
             Some(content) => Ok(Some(content.clone().into_bytes())),
@@ -1326,7 +1339,7 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(true)
     }
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, VesselError> {
-        self.state.reach()?;
+        self.state.reach_file().await?;
         if !self.runner.directories().contains(path) {
             return Ok(None);
         }
@@ -1356,7 +1369,7 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn entry(&self, path: &Path) -> Result<Option<super::DirEntry>, VesselError> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        self.state.reach()?;
+        self.state.reach_file().await?;
         if let Some(content) = self.runner.files().get(path) {
             return Ok(Some(super::DirEntry { name, kind: super::EntryKind::File, size: content.len() as u64, modified_ns: 0 }));
         }
@@ -1368,7 +1381,7 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(Some(super::DirEntry { name, kind: super::EntryKind::Directory, size: 0, modified_ns: hasher.finish().into() }))
     }
     async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
-        self.state.reach()?;
+        self.state.reach_file().await?;
         let files = self.runner.files();
         let content = files.get(path).ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?.as_bytes();
         let from = usize::try_from(start).unwrap_or(usize::MAX).min(content.len());
@@ -1378,7 +1391,7 @@ impl super::VesselAgent for DummyVesselAgent {
     /// path holds no file, or one that does not begin with what was sent.
     #[cfg(unix)]
     async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, VesselError> {
-        self.state.reach()?;
+        self.state.reach_file().await?;
         let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
         let start = usize::try_from(start).map_err(|error| error.to_string())?;
         if content.len() < start {
@@ -1407,6 +1420,21 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// Its vendor runs or stops it for the daemon, unless it is so already.
+    fn switch(&self, to: u8, change: impl FnOnce(String) -> DummyVendorChange) -> Result<(), String> {
+        if !self.held() {
+            return Err(format!("the dummy vendor holds no backing for {}", self.id));
+        }
+        if (self.vendor.load(Ordering::Acquire) == RUNNING) != (to == RUNNING) {
+            self.set(to);
+            if let Some(journal) = &self.journal {
+                journal(change(self.id.to_string()));
+            }
+            let _ = self.changes.send(Some(self.id.clone()));
+        }
+        Ok(())
+    }
+
     /// Runs or stops it, and its link with it: nothing in a stopped backing answers the daemon.
     fn set(&self, vendor: u8) {
         self.vendor.store(vendor, Ordering::Release);
@@ -1523,6 +1551,10 @@ impl ProvisionedEnvironment for DummyEnvironment {
         };
         super::ProviderObservation { runtime: self.held().then(|| self.used(vendor)), ..super::ProviderObservation::new(state) }
     }
+    async fn ended(&self) {
+        let has_ended = || std::future::ready(self.vendor.load(Ordering::Acquire) != RUNNING || self.destroyed.load(Ordering::Acquire));
+        super::until_ended(self.changes.subscribe(), &self.id, has_ended).await
+    }
 
     async fn detect_readiness(&self) -> super::ProviderReadiness {
         super::ProviderReadiness::Ready
@@ -1548,6 +1580,15 @@ impl ProvisionedEnvironment for DummyEnvironment {
     async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, VesselError> {
         self.agent.hello().await?;
         Ok(self.agent())
+    }
+    async fn start(&self) -> Result<(), String> {
+        self.switch(RUNNING, |id| DummyVendorChange::Started { id })
+    }
+    async fn stop(&self) -> Result<(), String> {
+        self.switch(STOPPED, |id| DummyVendorChange::Stopped { id })
+    }
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("dummy destroy {}", self.container_name))
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]
@@ -1934,7 +1975,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         binary: &str,
         _args: &[&str],
         _scratch: &Path,
-    ) -> Result<CommandOutput, String> {
+    ) -> Result<CommandOutput, super::VesselError> {
         Ok(match binary {
             // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),

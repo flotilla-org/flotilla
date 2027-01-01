@@ -23,6 +23,9 @@ pub enum CrewChange {
     Vessel { vessel: String, convoy: Option<String> },
     /// This session may, and the vessel launch it is held for, of this convoy.
     Session { session: String, vessel: Option<String>, convoy: Option<String> },
+    /// What this home observes of this session in memory may: its terminal's screen, or the turns
+    /// offered it. No record changed, so its vessel and its convoy read as they did.
+    Observed { session: String, vessel: Option<String>, convoy: Option<String> },
     /// Any may.
     Every,
 }
@@ -32,7 +35,7 @@ impl CrewChange {
     pub fn convoy(&self) -> Option<&str> {
         match self {
             Self::Convoy(convoy) => Some(convoy),
-            Self::Vessel { convoy, .. } | Self::Session { convoy, .. } => convoy.as_deref(),
+            Self::Vessel { convoy, .. } | Self::Session { convoy, .. } | Self::Observed { convoy, .. } => convoy.as_deref(),
             Self::Every => None,
         }
     }
@@ -41,7 +44,7 @@ impl CrewChange {
     pub fn vessel(&self) -> Option<&str> {
         match self {
             Self::Vessel { vessel, .. } => Some(vessel),
-            Self::Session { vessel, .. } => vessel.as_deref(),
+            Self::Session { vessel, .. } | Self::Observed { vessel, .. } => vessel.as_deref(),
             Self::Convoy(_) | Self::Every => None,
         }
     }
@@ -49,6 +52,20 @@ impl CrewChange {
 
 /// The changes from now on. A record set `reads` does not serve tells none.
 pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange> {
+    let mut sources = vec![recorded_changes(Arc::clone(&reads))];
+    // What is observed of a session, in memory: its terminal's screen, and the turns offered it.
+    if let Ok(terminals) = reads.terminals(TerminalsOnly::CREW_SESSIONS) {
+        sources.push(names(terminals.observations().subscribe(), Arc::clone(&reads), observed));
+    }
+    if let Ok(deliveries) = reads.deliveries() {
+        sources.push(names(deliveries.subscribe(), Arc::clone(&reads), observed));
+    }
+    futures::stream::select_all(sources).boxed()
+}
+
+/// Those of [`changes`] a record's change makes, for a reader of nothing that is only observed: no
+/// terminal's screen wakes it.
+pub fn recorded_changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange> {
     let mut sources: Vec<BoxStream<'static, CrewChange>> = Vec::new();
     if let Ok(vessels) = reads.vessels() {
         sources.push(records(vessels.changes(), Arc::clone(&reads), |reads, name| Ok(vec![vessel(reads, name)?])));
@@ -57,13 +74,6 @@ pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange>
         let reads = Arc::clone(&reads);
         sources.push(sessions.flat_map(move |change| futures::stream::iter(recorded(reads.as_ref(), change, session))).boxed());
     }
-    // What is observed of a session, in memory: its terminal's screen, and the turns offered it.
-    if let Ok(terminals) = reads.terminals(TerminalsOnly::CREW_SESSIONS) {
-        sources.push(names(terminals.observations().subscribe(), Arc::clone(&reads), session));
-    }
-    if let Ok(deliveries) = reads.deliveries() {
-        sources.push(names(deliveries.subscribe(), Arc::clone(&reads), session));
-    }
     if let Ok(environments) = reads.environments() {
         sources.push(records(environments.changes(), Arc::clone(&reads), environment));
     }
@@ -71,7 +81,7 @@ pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange>
         sources.push(records(checkouts.changes(), Arc::clone(&reads), |reads, name| {
             let holder = reads.checkouts()?.launches(Launches::Named { name, home: None })?.pop().and_then(|launch| launch.holder);
             Ok(match holder {
-                Some(CheckoutHolder::Convoy(convoy)) => vec![CrewChange::Convoy(convoy)],
+                Some(CheckoutHolder::Convoy { name, .. }) => vec![CrewChange::Convoy(name)],
                 _ => Vec::new(),
             })
         }));
@@ -103,6 +113,14 @@ fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, 
             Ok(CrewChange::Session { session: session.clone(), vessel: Some(vessel), convoy })
         })
         .collect()
+}
+
+fn observed(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, String> {
+    let of = |change| match change {
+        CrewChange::Session { session, vessel, convoy } => CrewChange::Observed { session, vessel, convoy },
+        other => other,
+    };
+    Ok(session(reads, launch)?.into_iter().map(of).collect())
 }
 
 /// An environment's change: of the vessel it is held for, and of every session in it.
