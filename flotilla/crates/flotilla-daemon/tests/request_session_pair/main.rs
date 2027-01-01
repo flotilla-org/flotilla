@@ -1478,7 +1478,7 @@ async fn assert_abandon_attribution(by: By) {
 
     let status = convoy_reads::held(leader.lifecycle_reads().as_ref(), &launch).expect("abandoned convoy");
     assert_eq!(status.phase, ResourceConvoyPhase::Abandoned);
-    assert_eq!(status.message(), Some("no longer needed"));
+    assert_eq!(status.message().as_deref(), Some("no longer needed"));
     // The home's controllers write changes of their own to the launch, before and after this one.
     let abandon = ConvoyEdgeKind::Abandon.code();
     let changes = leader.decided_store().with_store(|store| {

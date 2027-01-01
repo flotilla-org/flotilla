@@ -175,6 +175,9 @@ unsafe fn take<T, K>(value: *mut T) {
     }
 }
 
+/// The workspace a start was made in, and why flotilla refused it if it did.
+type StartAnswer = (WorkspaceId, Result<(), String>);
+
 /// A sidebar: one presentation client's core. Calls on one are serialised
 /// by the host.
 pub struct WheelhouseCore {
@@ -197,9 +200,8 @@ pub struct WheelhouseCore {
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
     level_menu_at: Option<(String, u64)>,
     pickers: picker::Pickers,
-    /// Each picker start whose command failed, and why, until the picker
-    /// next asks after its start.
-    start_answers: Arc<Mutex<Vec<(WorkspaceId, Result<(), String>)>>>,
+    /// What flotilla said of each start, until a picker next asks after it.
+    start_answers: Arc<Mutex<Vec<StartAnswer>>>,
     /// What wheelhouse_locals_get last lent out.
     locals: Option<locals::LocalsCache>,
     /// What wheelhouse_strip_get last lent out.
