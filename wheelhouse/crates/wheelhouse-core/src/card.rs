@@ -261,7 +261,11 @@ impl Sidebar {
 
 fn label(read: &SubjectRead) -> String {
     let label = read.label();
-    if label == read.entity().id { parts::called(read.entity()) } else { label.to_owned() }
+    if label == read.entity().id {
+        parts::called(read.entity())
+    } else {
+        label.to_owned()
+    }
 }
 
 /// The names of the facts a card's header shows.

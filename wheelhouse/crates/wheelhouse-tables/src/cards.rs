@@ -352,7 +352,9 @@ fn fact(column: &Column, value: &Cell) -> Option<Fact> {
         Cell::Invalid { raw, .. } => (Value::Text(raw.clone()), None),
     };
     let mut level = match &value {
-        Value::Category { value, .. } => column.categories().into_iter().flatten().find(|one| one.value == *value).and_then(|one| one.level),
+        Value::Category { value, .. } => {
+            column.categories().into_iter().flatten().find(|one| one.value == *value).and_then(|one| one.level)
+        }
         _ => None,
     };
     let mut total = None;

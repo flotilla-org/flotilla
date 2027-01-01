@@ -27,7 +27,8 @@ fn field(name: &str, title: &str, declared: &str, roles: &[&str]) -> Json {
 }
 
 fn ranked(name: &str, title: &str, roles: &[&str], values: &[(&str, &str, Option<&str>)]) -> Json {
-    let categories: Vec<Json> = values.iter().map(|(value, label, level)| json!({"value": value, "label": label, "level": level})).collect();
+    let categories: Vec<Json> =
+        values.iter().map(|(value, label, level)| json!({"value": value, "label": label, "level": level})).collect();
     json!({"name": name, "title": title, "type": "string", "roles": roles, "categories": categories})
 }
 
@@ -261,9 +262,7 @@ fn fleet() -> Server {
             "primaryKey": ["convoy"], "subject": {"field": "subject"}, "foreignKeys": [key("convoy", "convoys", "metadata.name", Some("parent"))]}),
         vec![json!({"convoy": "c1", "subject": PR, "reference": "org/quay!41"})],
     );
-    let of_100 = |name: &str, title: &str| {
-        json!({"name": name, "title": title, "type": "number", "unit": "%", "thresholds": [{"value": 90.0, "level": "critical"}]})
-    };
+    let of_100 = |name: &str, title: &str| json!({"name": name, "title": title, "type": "number", "unit": "%", "thresholds": [{"value": 90.0, "level": "critical"}]});
     server.table(
         "Machine",
         "machines",
@@ -322,9 +321,11 @@ fn lines(card: &Card) -> Vec<String> {
                 .map(|level| format!("{} {} of {}{}", level.title, level.value, level.total, level.level.map_or("", |_| " [critical]")))
                 .collect(),
             Content::Links(links) => links.iter().map(|link| format!("{:?} {} {}", link.relation, link.kind, link.title)).collect(),
-            Content::Checks(facts) | Content::Question(facts) | Content::Badges(facts) | Content::Excerpt(facts) | Content::Facts(facts) => {
-                facts.iter().map(fact).collect()
-            }
+            Content::Checks(facts)
+            | Content::Question(facts)
+            | Content::Badges(facts)
+            | Content::Excerpt(facts)
+            | Content::Facts(facts) => facts.iter().map(fact).collect(),
             other => panic!("a part this test can't read: {other:?}"),
         };
         if part.more > 0 {
