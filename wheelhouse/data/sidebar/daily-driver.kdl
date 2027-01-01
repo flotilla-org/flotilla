@@ -15,12 +15,11 @@ version 1
 // Slots by role, and what no matcher takes is unplaced, offered as "Show …"
 // in the tab strip's + menu. A block that closes a block needs a `;`.
 //
-// A kind's `strip` lists what its workspace's tool strip shows besides its
-// subject, layouts and Views (docs/core/sidebar-design/tool-strip.md):
-// the related workspaces and the linked items, each section a list of
-// placement loops with the subject bound by its kind's name. A subject's
-// parents are references (`subject.parent`), which `in=` follows up and a
-// match follows down.
+// A kind's `strip` lists what its workspace's tool strip shows, in order
+// (docs/core/sidebar-design/tool-strip.md): sections of the workspace's
+// slots, its agents' state documents, and placement loops with the subject
+// bound by its kind's name. A subject's parents are references
+// (`subject.parent`), which `in=` follows up and a match follows down.
 // No shell: a project spans repositories and may have no checkout on this
 // machine, so it has no {checkout.path} to open one in.
 workspace kind="project" {
@@ -31,7 +30,16 @@ workspace kind="project" {
     };
   }
   strip {
-    related {
+    section "Agents" { slots role="agent"; };
+    section "Views" {
+      slots role="tui" title="Overview" icon="overview";
+      slots role="overview" icon="overview";
+      slots role="files" icon="folder";
+      slots role="review" icon="review";
+      slots role="code" icon="code";
+      slots rest=true;
+    };
+    section "Go to" {
       for "convoy" kind="convoy" visibility="wheelhouse/strip-active" { match "subject.parent" of="project"; order "display.label"; };
     };
   }
@@ -51,11 +59,24 @@ workspace kind="convoy" {
     };
   }
   strip {
-    related {
-      for "project" kind="project" in="subject.parent" of="convoy";
-      for "session" kind="session" { match "subject.parent" of="convoy"; order "display.label"; };
+    section "Agents" {
+      slots role="agent" entity-kind="session";
+      for "session" kind="session" { match "subject.parent" of="convoy"; match "subject.state" value="Live"; order "display.label"; };
     };
-    linked {
+    section "Views" {
+      document "tasks";
+      document "checklist";
+      // The convoy's own, which is there before any agent is.
+      slots role="agent" title="Agent" icon="agent";
+      slots role="tui" title="Overview" icon="overview";
+      slots role="overview" icon="overview";
+      slots role="files" icon="folder";
+      slots role="review" icon="review";
+      slots role="code" icon="code";
+      slots rest=true;
+    };
+    section "Go to" {
+      for "project" kind="project" in="subject.parent" of="convoy";
       for "cr" kind="cr" { match "subject.parent" of="convoy"; order "display.label"; };
       for "issue" kind="issue" { match "subject.parent" of="convoy"; order "display.label"; };
     };
@@ -70,10 +91,40 @@ workspace kind="session" {
     };
   }
   strip {
-    related {
+    section "Agents" { slots role="agent"; };
+    section "Views" {
+      document "tasks";
+      document "checklist";
+      slots role="tui" title="Overview" icon="overview";
+      slots role="overview" icon="overview";
+      slots role="files" icon="folder";
+      slots role="review" icon="review";
+      slots role="code" icon="code";
+      slots rest=true;
+    };
+    section "Go to" {
       for "convoy" kind="convoy" in="subject.parent" of="session";
     };
   }
+}
+
+// The strip of every other workspace, and how every strip reads a state or a
+// kind: what no word is for is read from its own.
+strip {
+  section "Agents" { slots role="agent"; }
+  section "Views" {
+    slots role="tui" title="Overview" icon="overview";
+    slots role="overview" icon="overview";
+    slots role="files" icon="folder";
+    slots role="review" icon="review";
+    slots role="code" icon="code";
+    slots rest=true;
+  }
+  layout "Layout"
+  word "NeedsInput" text="Waiting" attention=true
+  word "ci_failing" text="CI failing"
+  word "unknown" text="Not checked yet"
+  word "cr" text="Change request"
 }
 
 // A project workspace's strip leaves finished convoys out. Nothing sets
@@ -164,18 +215,23 @@ default {
 template "project/native" {
   field "label" key="display.label"
   use "wheelhouse/subject-chip"
+  field "icon-override" source="literal" value="folder" presents="icon"
 }
 template "convoy/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
   use "wheelhouse/subject-chip"
+  field "icon-override" source="literal" value="threads" presents="icon"
 }
 template "session/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
   use "wheelhouse/subject-chip"
+  field "icon-override" source="literal" value="agent" presents="icon"
+  // What it is doing, which the strip says while it runs.
+  field "doing" key="card.badges" presents="says"
 }
 // A change request's chip is coloured by its readiness, which Wheelhouse
 // derives from what its change_request row observed (wheelhouse-tables'
@@ -184,12 +240,14 @@ template "cr/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   use "wheelhouse/chip-presentation"
+  field "icon-override" source="literal" value="review" presents="icon"
   field "readiness" key="change_request.readiness" presents="status"
 }
 template "link/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   use "wheelhouse/chip-presentation"
+  field "icon-override" source="literal" value="file" presents="icon"
 }
 template "wheelhouse/entry" {
   field "label" key="display.label"

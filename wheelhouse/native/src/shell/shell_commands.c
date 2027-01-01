@@ -74,6 +74,7 @@ uishell_shell_window_menu_specs(void)
     UIShell_MenuCmd("close_window", 'c'),
     UIShell_MenuCmd("toggle_fullscreen", 'f'),
     UIShell_MenuCmd("toggle_tool_strip", 't'),
+    UIShell_MenuCmd("toggle_wide_tool_strip", 'w'),
     UIShell_MenuCmd("toggle_arrange", 'a'),
     UIShell_MenuSep(),
     UIShell_MenuCmd("workspace_settings", 'p'),
@@ -228,7 +229,7 @@ uishell_dispatch_app_command(String8 name)
         CFG_Node *focused_view = rd_cfg_from_view(uishell_regs()->view);
         B32 terminal_claims_keyboard_input = (!rd_state->popup_active &&
                                               !ws->query_is_active &&
-                                              !ws->menu_bar_focused &&
+                                              !rd_window_chrome_has_keys(ws) &&
                                               str8_match(focused_view->string, str8_lit("terminal"), 0) &&
                                               !(wm_event->modifiers & WM_Modifier_Super) &&
                                               (wm_event->kind == WM_EventKind_Press ||
@@ -1298,7 +1299,7 @@ uishell_dispatch_panel_command(String8 name)
       rd_panel_focus_mark(address);
       CFG_Node *window = rd_window_from_cfg(rd_cfg_from_panel_owner(address.owner));
       RD_WindowState *ws = rd_window_state_from_cfg(window);
-      ws->menu_bar_focused = 0;
+      ws->menu_bar_focused = ws->tool_strip_focused = 0;
       ws->active_panel = address;
     }
   }
@@ -1632,6 +1633,21 @@ uishell_dispatch_window_command(String8 name)
     for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
     { ws->window_layout_reset = 1; }
   }
+  else if(str8_match(name, str8_lit("toggle_wide_tool_strip"), 0))
+  {
+    // Every window's, as whether it shows is.
+    uishell_tool_strip_toggle_wide();
+    for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+    { ws->window_layout_reset = 1; }
+    rd_request_frame();
+  }
+  else if(str8_match(name, str8_lit("focus_tool_strip"), 0))
+  {
+    RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+    ws->tool_strip_focused = ws->tool_strip_shown && !ws->tool_strip_focused;
+    ws->menu_bar_focused = 0;
+    rd_request_frame();
+  }
   else if(str8_match(name, str8_lit("toggle_arrange"), 0))
   {
     RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
@@ -1714,7 +1730,7 @@ uishell_dispatch_query_command(String8 name)
       CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
       RD_WindowState *ws = rd_window_state_from_cfg(window);
       ui_ctx_menu_close();
-      ws->menu_bar_focused = 0;
+      ws->menu_bar_focused = ws->tool_strip_focused = 0;
     }
 
     // rjf: floating queries -> set up window to build immediate-mode top-level query

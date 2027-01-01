@@ -2173,6 +2173,12 @@ rd_window_from_cfg(CFG_Node *cfg)
   return result;
 }
 
+internal B32
+rd_window_chrome_has_keys(RD_WindowState *ws)
+{
+  return ws->menu_bar_focused || ws->tool_strip_focused;
+}
+
 internal RD_WindowState *
 rd_window_state_from_cfg__existing(CFG_Node *cfg)
 {
@@ -5102,14 +5108,10 @@ uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 re
   return result;
 }
 
-// The tool strip at the workspace's left edge (uishell_tool_strip.c): shown
-// when the core's rule says the window's visible workspace has a use for it,
-// unless the user's setting hides it in every window (rd_window_frame).
-internal F32
-uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size)
-{
-  return ws->tool_strip_shown ? ceil_f32(font_size*3.5f) : 0.f;
-}
+// uishell_tool_strip.c
+internal F32 uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size, F32 room);
+internal B32 uishell_tool_strip_edge_drag(RD_WindowState *ws, F32 font_size);
+internal B32 uishell_tool_strip_edge_ui(RD_WindowState *ws, Rng2F32 rect);
 
 // The strip, between the sidebar and the workspace; empty when it's hidden.
 internal Rng2F32
@@ -5118,7 +5120,7 @@ uishell_tool_strip_rect(UIShell_ControlledSplit *split, Rng2F32 rect)
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
   F32 x0 = rect.x0 + (control_width != 0 ? control_width + 1.f : 0.f);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
-  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size())), rect.y1);
+  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size(), rect.x1 - x0)), rect.y1);
 }
 
 internal Rng2F32
@@ -6054,7 +6056,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     else if(kind == RD_DockHostKind_WorkspaceRegion)
     {
       if(control_width != 0) { result.area.x0 += control_width+1.f; }
-      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size));
+      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size, dim_2f32(result.area).x));
     }
     // Any other host has no rendered body to measure. Zero-minimum Views
     // remain accepted; constrained Views require a rendered allocation.
@@ -6991,7 +6993,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
       {
         if(panel->first != &rd_nil_panel_node) {continue;}
         B32 panel_is_focused = (window_is_focused &&
-                                !ws->menu_bar_focused &&
+                                !rd_window_chrome_has_keys(ws) &&
                                 !query_is_open &&
                                 !ui_any_ctx_menu_is_open() &&
                                 panel_tree.focused == panel &&
@@ -8758,6 +8760,7 @@ rd_window_frame(void)
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_drag(ws, rd_font_size());
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
     B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
@@ -9270,7 +9273,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part build all floating views
     //
-    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || ws->menu_bar_focused;
+    ui_state->edit_menu_focus = ui_any_ctx_menu_is_open() || rd_window_chrome_has_keys(ws);
     ProfScope("build all floating views")
       RD_Font(RD_FontSlot_Code)
       UI_TagF("floating")
@@ -9979,6 +9982,7 @@ rd_window_frame(void)
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
     control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_tool_strip_edge_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect));
     UI_TagF(on_ground ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
@@ -12689,7 +12693,7 @@ uishell_route_content_activation(RD_WindowState *ws, WM_Event *event, B32 allow_
 {
   if(!ws || ws == &rd_nil_window_state ||
      (!wm_window_match(event->window, wm_window_zero()) && !wm_window_match(event->window, ws->os)) ||
-     rd_state->popup_active || ws->query_is_active || ws->menu_bar_focused) { return 0; }
+     rd_state->popup_active || ws->query_is_active || rd_window_chrome_has_keys(ws)) { return 0; }
   if(uishell_jackstay_release_event(uishell_regs()->view,event)) { return 1; }
   if(event->kind == WM_EventKind_Press && event->key > WM_Key_Null && event->key < WM_Key_COUNT)
   {
@@ -13227,7 +13231,7 @@ rd_frame_build(RD_Turn *turn)
                                        ws != &rd_nil_window_state &&
                                        !rd_state->popup_active &&
                                        !ws->query_is_active &&
-                                       !ws->menu_bar_focused &&
+                                       !rd_window_chrome_has_keys(ws) &&
                                        !ui_text_field_focus_in(ws->ui) &&
                                        str8_match(focused_view->string, str8_lit("terminal"), 0) &&
                                        !uishell_follow_page_has_keys(uishell_regs()->view));
@@ -13267,6 +13271,15 @@ rd_frame_build(RD_Turn *turn)
       {
         take = uishell_route_command_activation(scratch.arena, ws, event,
                                                 terminal_input_is_focused, allow_text_hotkeys);
+      }
+
+      // The tool strip gives the keys back with Escape, or a press anywhere else.
+      if(ws && ws != &rd_nil_window_state && ws->tool_strip_focused && event->kind == WM_EventKind_Press && !ws->ui->ctx_menu_open)
+      {
+        B32 escape = !take && event->key == WM_Key_Esc;
+        B32 elsewhere = event->key == WM_Key_LeftMouseButton && ws->sidebar && !contains_2f32(ws->sidebar->strip_rect, event->pos);
+        if(escape || elsewhere) { ws->tool_strip_focused = 0; rd_request_frame(); }
+        take = take || escape;
       }
 
       //- try menu bar operations

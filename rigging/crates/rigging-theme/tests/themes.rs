@@ -50,6 +50,7 @@ fn the_built_in_themes_read_without_a_fault() {
         row_padding: 0.3,
         section_padding: 0.5,
         controls: 0.5,
+        strip_wide: false,
         tabs: Tabs::Pill,
     };
     for (label, code) in expected {
@@ -139,7 +140,7 @@ fn a_theme_saved_with_a_persons_changes_draws_as_it_did() {
     let own = [("focus border", 0xff0000ff), ("good text", 0x00aa00ff)];
     for name in ["Default (Dark)", "Solarized (Light)", "Far Manager", "Mine (Dark)", "Mine (Light)"] {
         let was = themes.resolve(name, &own).unwrap();
-        let shape = Shape { gap: 0.1, tabs: Tabs::Line, ..was.shape };
+        let shape = Shape { strip_wide: true, gap: 0.1, tabs: Tabs::Line, ..was.shape };
         let text = themes.write("A \"new\" one", name, &own, &shape).unwrap();
         let saved = with(&text);
         assert_eq!(problems(&saved), [], "{text}");
@@ -175,7 +176,7 @@ fn a_line_that_cannot_be_read_is_reported_and_the_rest_used() {
         r##"theme "Mine" {
     palette "dark" { panel "#1c2128"; text "#e6edf3"; accent "orange"; }
     palette "light" { panel "#ffffff"; text "#1d1c1a"; accent "#a34c17"; }
-    shape corner=9 gap=0.2 wobble=1 ground="yes"
+    shape corner=9 gap=0.2 wobble=1 ground="yes" strip-wide=2
     tabs "fancy"
     fireworks "always"
 }
@@ -190,6 +191,7 @@ theme "Lost" based-on="Nothing"
             (4, "\"corner\" is a number from 0 to 2.".to_owned()),
             (4, "This version has no \"wobble\" in a shape.".to_owned()),
             (4, "\"ground\" is true or false.".to_owned()),
+            (4, "\"strip-wide\" is true or false.".to_owned()),
             (5, "\"fancy\" is no way to draw tabs: use one of body, line, segmented, pill.".to_owned()),
             (6, "This version has no \"fireworks\" in a theme.".to_owned()),
             (8, "\"Lost\" is based on \"Nothing\", which is no theme.".to_owned()),

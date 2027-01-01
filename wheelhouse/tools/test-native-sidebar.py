@@ -86,11 +86,17 @@ class Effect(C.Structure):
 
 
 class StripEntry(C.Structure):
-    _fields_ = [('section', U32), ('entity', Entity), ('status', Text), ('attention', U32), ('icon', Text)]
+    _fields_ = [(x, Text) for x in ['key', 'name', 'says', 'why', 'icon', 'status']] + [
+        ('flags', U32), ('count', U32), ('entity', Entity), ('opens', U32), ('slot', Text), ('document', Text)]
+
+
+class StripSection(C.Structure):
+    _fields_ = [('title', Text), ('entries', C.POINTER(StripEntry)), ('entry_count', Size)]
 
 
 class Strip(C.Structure):
-    _fields_ = [('entries', C.POINTER(StripEntry)), ('count', Size)]
+    _fields_ = [('sections', C.POINTER(StripSection)), ('section_count', Size), ('has_layout', U32),
+                ('layout_title', Text), ('layout_name', Text), ('layout_says', Text), ('shown', U32)]
 
 
 class Workspace(C.Structure):
@@ -123,14 +129,14 @@ def load(path):
         'effects_count': (Size, [Ptr]), 'effects_get': (U32, [Ptr, Size, C.POINTER(Effect)]),
         'effects_release': (None, [Ptr]), 'complete': (U32, [Ptr, U64, U32, WorkspaceId, Text, Ptr]),
         'observe': (U32, [Ptr, C.POINTER(Workspace), Size, Ptr, Size, Ptr]),
-        'strip_get': (C.POINTER(Strip), [Ptr, Entity, Ptr]), 'strip_free': (None, [C.POINTER(Strip)]),
+        'strip_get': (C.POINTER(Strip), [Ptr, WorkspaceId, Ptr, Size, Ptr]),
         'level_menu': (Size, [Ptr, Text, Ptr]), 'level_menu_item': (U32, [Ptr, Size, C.POINTER(LevelMenuItem)]),
         'level_menu_choose': (U32, [Ptr, Size, Ptr, Ptr]),
     }
     for name, (result, args) in signatures.items():
         fn = getattr(lib, 'wheelhouse_' + name)
         fn.restype, fn.argtypes = result, args
-    assert lib.wheelhouse_abi_version() == 28
+    assert lib.wheelhouse_abi_version() == 29
     # The tests' own forms: patches from PROVIDER, workspaces by number.
     apply_patch_json, complete = lib.wheelhouse_apply_patch_json, lib.wheelhouse_complete
     lib.wheelhouse_apply_patch_json = lambda core, now, json, error: apply_patch_json(core, now, PROVIDER, json, error)
@@ -367,13 +373,14 @@ int main(void) {
         self.assertEqual(given, [['Readiness: ' + r] for r in ['conflicting', 'draft', 'checks_pending', 'review_required',
                                                                'merged_not_landed', 'closed', 'unknown', 'unknown']])
         pr = cr('wheelhouse', 281)
+        self.open_workspace(BUILD, 7)
         for readiness in READINESS:
             # A producer's partial update: no identity or label.
             self.apply_fact(update('cr', pr, **{'change_request.readiness': readiness}))
             snapshot, nodes = self.snapshot()
             chip = next(n for n in self.children(nodes, BUILD) if n.entity_id.string() == pr)
             self.assertIn('Readiness: ' + readiness, self.values(snapshot, chip, detail=True))
-            self.assertIn(('linked', 'cr/' + pr, readiness), self.strip('convoy', BUILD, status=True))
+            self.assertIn(readiness, [status for _, _, status in self.strip(7)['Go to']])
 
     # A linked change request or issue has no URL: activating its chip
     # inspects it, and its hover gives what its rows observed.
@@ -819,42 +826,37 @@ int main(void) {
         self.assertEqual(keys[both][0], keys[sibling][0])
         self.assertNotEqual(keys[both][0], keys[both][1])
 
-    def strip(self, kind, identity, status=False):
-        strip = lib.wheelhouse_strip_get(self.core, Entity(PROVIDER, Text.of(kind), Text.of(identity)), None)
+    def strip(self, number):
+        """Each section of the workspace's strip: its entries' names, what
+        they say and their statuses."""
+        strip = lib.wheelhouse_strip_get(self.core, workspace_id(number), None, 0, None)
         self.assertTrue(strip)
-        try:
-            entries = [strip.contents.entries[i] for i in range(strip.contents.count)]
-            return [('related' if e.section == 0 else 'linked', e.entity.kind.string() + '/' + e.entity.id.string())
-                    + ((e.status.string(),) if status else ()) for e in entries]
-        finally:
-            lib.wheelhouse_strip_free(strip)
+        strip = strip.contents
+        return {section.title.string(): [(e.name.string(), e.says.string(), e.status.string()) for e in section.entries[:section.entry_count]]
+                for section in strip.sections[:strip.section_count]}
 
-    def test_shipped_strips_list_related_workspaces_and_linked_items(self):
+    def test_shipped_strips_list_agents_views_and_where_they_go(self):
         # A subject names its parents.
         reviewer = 'host:h/convoy:c/role:reviewer/session:s2'
         for item in [patch('session', reviewer, **{'display.label': 'a', 'subject.parent': parent('convoy', CONVOY),
-                                                   'subject.state': 'Live'}),
-                     update('session', SESSION, **{'display.label': 'b'}),
+                                                   'subject.state': 'Ended'}),
                      patch('convoy', 'project:p/convoy:landed', **{'subject.parent': parent('project', PROJECT),
                                                                    'subject.state': 'Landed'}),
-                     patch('cr', cr('wheelhouse', 12), **{'subject.parent': parent('convoy', CONVOY),
+                     patch('cr', cr('wheelhouse', 12), **{'display.label': 'c!12', 'subject.parent': parent('convoy', CONVOY),
                                                           'change_request.readiness': 'draft'}),
                      patch('issue', 'forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:3',
-                           **{'subject.parent': parent('convoy', OTHER_CONVOY)}),
-                     patch('session', 'host:h/session:orphan', **{'subject.state': 'Live'})]:
+                           **{'subject.parent': parent('convoy', OTHER_CONVOY)})]:
             self.apply_fact(item)
-        # A convoy: its project, its sessions by label, then its change
-        # requests and issues, each chip coloured as the sidebar colours it.
-        self.assertEqual(self.strip('convoy', CONVOY, status=True), [
-            ('related', 'project/' + PROJECT, 'Active'), ('related', 'session/' + reviewer, 'Live'),
-            ('related', 'session/' + SESSION, 'Live'),
-            ('linked', 'cr/' + cr('wheelhouse', 12), 'draft'), ('linked', 'issue/' + ISSUE, '')])
-        # A session: its convoy, never its siblings.
-        self.assertEqual(self.strip('session', SESSION), [('related', 'convoy/' + CONVOY)])
-        # A project: its convoys that haven't landed.
-        self.assertEqual(self.strip('project', PROJECT), [
-            ('related', 'convoy/' + CONVOY), ('related', 'convoy/' + OTHER_CONVOY)])
-        self.assertEqual(self.strip('session', 'host:h/session:orphan'), [])
+        # A convoy: its live agents, what it can show, then its project, its
+        # change requests and its issues, and no other convoy's.
+        self.open_workspace(CONVOY, 7)
+        strip = self.strip(7)
+        self.assertEqual(list(strip), ['Agents', 'Views', 'Go to'])
+        self.assertEqual([name for name, _, _ in strip['Agents']], ['coder'])
+        self.assertEqual([name for name, _, _ in strip['Views']][:2], ['Tasks', 'Checklist'])
+        self.assertEqual([(name, says) for name, says, _ in strip['Go to']],
+                         [('p', 'Active'), ('c!12', 'Draft'), ('flotilla-org/wheelhouse#1', 'Issue')])
+        self.assertEqual(self.strip(99), {}, 'a workspace nobody opened')
 
 
 if __name__ == '__main__':

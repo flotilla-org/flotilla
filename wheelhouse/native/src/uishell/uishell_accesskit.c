@@ -146,6 +146,15 @@ uishell_accesskit_activate_mark(const WheelhouseIngressAutomationId *mark)
   rd_request_frame();
 }
 
+internal void
+uishell_accesskit_choose_strip_entry(const WheelhouseIngressAutomationId *entry)
+{
+  UIShell_WindowId id = {0};
+  MemoryCopy(id.v, entry->view.id, sizeof(id.v));
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(uishell_window_from_id(id));
+  if(ws != &rd_nil_window_state) { uishell_tool_strip_request(ws, uishell_accesskit_string(entry->view.key)); }
+}
+
 // Runs inside wheelhouse_accesskit_drain, which refuses a call back into it.
 // What it does is only asked for, by commands and intents, for a later frame.
 internal void
@@ -181,6 +190,7 @@ uishell_accesskit_route(void *unused, const WheelhouseAccessKitAction *a)
     }break;
     case WHEELHOUSE_ACCESSKIT_RUN_ITEM: { uishell_accesskit_run_item(&a->node, uishell_accesskit_string(a->item)); }break;
     case WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK: { uishell_accesskit_activate_mark(&a->node); }break;
+    case WHEELHOUSE_ACCESSKIT_CHOOSE_STRIP_ENTRY: { uishell_accesskit_choose_strip_entry(&a->node); }break;
     case WHEELHOUSE_ACCESSKIT_OPEN_WORKSPACE: { uishell_accesskit_open_workspace(&a->node); }break;
   }
   rd_request_frame();

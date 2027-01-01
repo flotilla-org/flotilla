@@ -220,7 +220,7 @@ uishell_arrange_event(Arena *arena, RD_WindowState *ws, WM_Event *event, B32 all
 {
   if(!ws || ws == &rd_nil_window_state || !ws->arrange || !wheelhouse_arrange_state(ws->arrange).arranging) { return 0; }
   // A palette, a page over the workspace or a menu keeps its own keys.
-  if(rd_state->popup_active || ws->query_is_active || ws->menu_bar_focused || ws->ui->ctx_menu_open) { return 0; }
+  if(rd_state->popup_active || ws->query_is_active || rd_window_chrome_has_keys(ws) || ws->ui->ctx_menu_open) { return 0; }
   if(event->kind == WM_EventKind_Text) { return 1; }
   if(event->kind == WM_EventKind_MenuCommand)
   { return uishell_is_edit_command(cfg_command_from_menu_or_binding(arena, rd_state->key_map, event)); }

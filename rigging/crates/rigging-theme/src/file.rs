@@ -33,6 +33,7 @@ pub(crate) struct Theme {
     pub palettes: Vec<(Side, Palette)>,
     pub glass: Option<String>,
     ground: Option<bool>,
+    strip_wide: Option<bool>,
     tabs: Option<Tabs>,
     /// By MEASURES' order.
     measures: [Option<f32>; MEASURES.len()],
@@ -47,6 +48,7 @@ pub(crate) fn shape(line: &[&Theme]) -> Shape {
     let measure = |n: usize| line.iter().find_map(|theme| theme.measures[n]).unwrap_or(0.0);
     Shape {
         ground: line.iter().find_map(|theme| theme.ground).unwrap_or(false),
+        strip_wide: line.iter().find_map(|theme| theme.strip_wide).unwrap_or(false),
         corner: measure(0),
         gap: measure(1),
         border: measure(2),
@@ -62,7 +64,7 @@ pub(crate) fn shape(line: &[&Theme]) -> Shape {
 pub(crate) fn shape_line(shape: &Shape) -> String {
     let measures = [shape.corner, shape.gap, shape.border, shape.rounding, shape.row_padding, shape.section_padding, shape.controls];
     let measures = MEASURES.iter().zip(measures).map(|((name, most), value)| format!(" {name}={:?}", value.clamp(0.0, *most)));
-    format!("shape ground={}{}", shape.ground, measures.collect::<String>())
+    format!("shape ground={} strip-wide={}{}", shape.ground, shape.strip_wide, measures.collect::<String>())
 }
 
 /// `text` as KDL writes it.
@@ -133,6 +135,7 @@ impl Reader<'_> {
             palettes: Vec::new(),
             glass: None,
             ground: None,
+            strip_wide: None,
             tabs: None,
             measures: [None; MEASURES.len()],
         };
@@ -200,10 +203,15 @@ impl Reader<'_> {
     fn shape(&mut self, node: &KdlNode, theme: &mut Theme) {
         for entry in node.entries() {
             let name = entry.name().map(|name| name.value()).unwrap_or_default();
-            if name == "ground" {
-                theme.ground = entry.value().as_bool().or(theme.ground);
-                if entry.value().as_bool().is_none() {
-                    self.problem(entry.span().offset(), "\"ground\" is true or false.".to_owned());
+            let switch = match name {
+                "ground" => Some(&mut theme.ground),
+                "strip-wide" => Some(&mut theme.strip_wide),
+                _ => None,
+            };
+            if let Some(switch) = switch {
+                match entry.value().as_bool() {
+                    Some(on) => *switch = Some(on),
+                    None => self.problem(entry.span().offset(), format!("\"{name}\" is true or false.")),
                 }
                 continue;
             }

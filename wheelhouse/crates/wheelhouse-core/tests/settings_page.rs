@@ -302,10 +302,10 @@ fn a_theme_saved_from_what_is_seen_looks_the_same() {
     app.change("theme_color focus border", Change::To("#ff0000ff"));
     app.change("tab_style", Change::To("line"));
     fn held(key: &str) -> &'static str {
-        if key == "panel_gap" {
-            "0.125"
-        } else {
-            ""
+        match key {
+            "panel_gap" => "0.125",
+            "tool_strip_wide" => "1",
+            _ => "",
         }
     }
     let (file, text) = app.settings.save_theme(" My own ", held).unwrap();
@@ -322,6 +322,7 @@ fn a_theme_saved_from_what_is_seen_looks_the_same() {
     fresh.settings.themes_mut().follow("My own");
     assert_eq!(fresh.says("theme_color focus border"), says("#ff0000ff", "From the theme", None));
     assert_eq!(fresh.says("panel_gap"), says("0.125", "From the theme", None));
+    assert_eq!(fresh.says("tool_strip_wide"), says("true", "From the theme", None));
     assert_eq!(fresh.row("tab_style").0.value, "line");
 }
 

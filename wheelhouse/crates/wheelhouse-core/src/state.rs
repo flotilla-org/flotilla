@@ -158,6 +158,7 @@ use crate::template_config::{
     TemplateAddress, TemplateConfigCatalog, TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind,
     TemplateConfigOrigin, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot,
 };
+use crate::tool_strip::StripDefinition;
 use crate::variables::Variable;
 use crate::workspace_layout::template_variables;
 use crate::WorkspaceId;
@@ -2702,50 +2703,49 @@ impl ControllerState {
         cards
     }
 
-    /// What the tool strip of `subject`'s workspace lists: its kind's `strip`
-    /// loops matched over the catalog with the subject bound by its kind's
-    /// name, by the same rules as the sidebar's (visibility,
-    /// providers). Empty for an entity not in the catalog or a kind without a
-    /// strip.
-    /// Whether `subject`'s kind declares a strip, as the template its facts
-    /// pick (its kind's, before the catalog has it) says.
-    pub(crate) fn strip_declared_in(&self, evaluation: &RevisionEvaluation, subject: &EntityRef) -> bool {
+    /// The strip `subject`'s kind declares, as the template its facts pick
+    /// (its kind's, before the catalog has it) says; None for none.
+    pub(crate) fn strip_declared(&self, evaluation: &RevisionEvaluation, subject: &EntityRef) -> Option<&StripDefinition> {
         let facts = evaluation.catalog.entity(subject).map(|entity| entity_facts(&entity.entity, &entity.facts)).unwrap_or_default();
-        self.workspace_template(&subject.kind, &facts).is_some_and(|template| !template.strip.is_empty())
+        self.workspace_template(&subject.kind, &facts).map(|template| &template.strip).filter(|strip| !strip.is_empty())
     }
 
-    pub(crate) fn strip_in(&self, evaluation: &RevisionEvaluation, subject: &EntityRef) -> Vec<crate::tool_strip::StripEntry> {
+    /// The strip of a workspace whose kind declares none.
+    pub(crate) fn default_strip(&self) -> Option<&StripDefinition> {
+        self.template_catalog.as_ref()?.default_strip()
+    }
+
+    /// What each of `strip`'s loops matches over the catalog, in its own
+    /// order, by the sidebar's rules (visibility, providers) with the subject
+    /// bound by its kind's name: nothing for a subject not in the catalog.
+    pub(crate) fn strip_matches(
+        &self,
+        evaluation: &RevisionEvaluation,
+        subject: Option<&EntityRef>,
+        strip: &StripDefinition,
+    ) -> Vec<Vec<EntityRef>> {
         let catalog = &evaluation.catalog;
-        let Some(entity) = catalog.entity(subject) else {
-            return vec![];
-        };
-        let facts = entity_facts(&entity.entity, &entity.facts);
-        let Some(strip) = self.workspace_template(&subject.kind, &facts).map(|template| &template.strip) else {
-            return vec![];
-        };
+        let root = Scope::default();
+        let bound = subject.and_then(|subject| catalog.entity(subject));
+        if subject.is_some() && bound.is_none() {
+            return strip.loops().map(|_| vec![]).collect();
+        }
         // The snapshot reports visibility warnings; a strip only reads it.
         let (index, _) = self.refreshed_placement_index(&catalog.entities, catalog.generation);
-        let root = Scope::default();
-        let scope = root.within(&subject.kind, entity, true);
-        let mut entries = vec![];
-        // An entity two loops match is listed once, where it first appears.
-        let mut listed = HashSet::new();
-        for (section, loops) in strip.sections() {
-            for definition in loops {
-                let mut reads = LoopReads::default();
-                for position in self.placement_matches(definition, &catalog.entities, &index, &scope, &mut reads) {
-                    if listed.insert(position) {
-                        let entity = &catalog.entities[position];
-                        entries.push(crate::tool_strip::StripEntry {
-                            section,
-                            entity: entity.entity.clone(),
-                            presented: self.chip_presented(entity),
-                        });
-                    }
-                }
-            }
-        }
-        entries
+        let scope = bound.map(|entity| root.within(&entity.entity.kind, entity, true));
+        let scope = scope.as_ref().unwrap_or(&root);
+        strip
+            .loops()
+            .map(|definition| {
+                let matches = self.placement_matches(definition, &catalog.entities, &index, scope, &mut LoopReads::default());
+                matches.into_iter().map(|position| catalog.entities[position].entity.clone()).collect()
+            })
+            .collect()
+    }
+
+    /// What a chip of `entity` presents; None for one not in the catalog.
+    pub(crate) fn presented(&self, evaluation: &RevisionEvaluation, entity: &EntityRef) -> Option<crate::presentation::Presented> {
+        evaluation.catalog.entity(entity).map(|entity| self.chip_presented(entity))
     }
 
     /// What a chip of `entity` presents wherever the sidebar would place it:

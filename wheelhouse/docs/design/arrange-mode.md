@@ -9,7 +9,7 @@ and lets the sidebar's sections and shortcuts be arranged beside them.
 
 - A panel with one View has no tab strip and no `⋯`. Every pixel of it is the
   View's.
-- A right click on a View's icon in the Tool Strip opens its panel's menu.
+- A right click on a View in the Tool Strip opens its panel's menu.
   `panel_menu` opens the Active Panel's.
 - A collapsed View Dock has no width. `toggle_dock` opens and closes it. While
   a View is dragged, the right edge of a View with a collapsed dock takes it,
