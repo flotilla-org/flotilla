@@ -58,6 +58,18 @@ pub(crate) fn shape(line: &[&Theme]) -> Shape {
     }
 }
 
+/// `shape`'s line, as the measures are read.
+pub(crate) fn shape_line(shape: &Shape) -> String {
+    let measures = [shape.corner, shape.gap, shape.border, shape.rounding, shape.row_padding, shape.section_padding, shape.controls];
+    let measures = MEASURES.iter().zip(measures).map(|((name, most), value)| format!(" {name}={:?}", value.clamp(0.0, *most)));
+    format!("shape ground={}{}", shape.ground, measures.collect::<String>())
+}
+
+/// `text` as KDL writes it.
+pub(crate) fn quoted(text: &str) -> String {
+    KdlValue::String(text.to_owned()).to_string()
+}
+
 struct Reader<'a> {
     text: &'a str,
     problems: Vec<Problem>,

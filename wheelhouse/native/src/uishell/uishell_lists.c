@@ -559,12 +559,15 @@ uishell_list_save_edits(UIShell_List *list, UIShell_ListEditEnd end)
     {
       // What was typed may have been kept here alone, as a theme's file is.
       if(owner == rd_user_cfg() && !edit->differed) { rd_user_setting_differs(owner, uishell_list_string(row.id), 0); }
-      rd_cfg_setting_write(owner, uishell_list_string(row.id), edit->was);
+      rd_cfg_setting_change(owner, uishell_list_string(row.id), edit->saved ? WHEELHOUSE_CHANGE_ALONG : WHEELHOUSE_CHANGE_TO, edit->was);
     }
     else if(wheelhouse_list_typed(list->core, i, rd_setting_text(str8(edit->buffer, edit->size)), end == UIShell_ListEditEnd_Finish,
-                                  themes, list->edit_themes.count, &saves) &&
-            !rd_cfg_setting_write(owner, uishell_list_string(row.id), uishell_list_string(saves)) && end == UIShell_ListEditEnd_Finish)
-    { log_user_errorf("%S can't be \"%S\", so it is as it was.", uishell_list_string(row.label), uishell_list_string(saves)); }
+                                  themes, list->edit_themes.count, &saves))
+    {
+      B32 can = rd_cfg_setting_change(owner, uishell_list_string(row.id), edit->saved ? WHEELHOUSE_CHANGE_ALONG : WHEELHOUSE_CHANGE_TO, uishell_list_string(saves));
+      edit->saved = edit->saved || can;
+      if(!can && end == UIShell_ListEditEnd_Finish) { log_user_errorf("%S can't be \"%S\", so it is as it was.", uishell_list_string(row.label), uishell_list_string(saves)); }
+    }
   }
   if(end != UIShell_ListEditEnd_None)
   {
@@ -918,7 +921,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
       case RowAct_Move:
       {
         WheelhouseText saves = {0};
-        if(wheelhouse_list_moved(list->core, act_index, act_along, &saves)) { rd_cfg_setting_write(owner, id, uishell_list_string(saves)); }
+        if(wheelhouse_list_moved(list->core, act_index, act_along, &saves)) { rd_cfg_setting_change(owner, id, uishell_change_along(), uishell_list_string(saves)); }
       }break;
       case RowAct_Revert: { rd_cfg_setting_write(owner, id, str8_zero()); }break;
       case RowAct_Here: { rd_user_setting_differs(owner, id, act_row.here == WHEELHOUSE_LIST_HERE_CAN_DIFFER); }break;

@@ -65,7 +65,7 @@ pub struct WheelhouseListRow {
     /// What an editor of the value starts with.
     pub typed: Text,
     pub host: Text,
-    /// Where its value comes from: "This device", "You", "Default".
+    /// Where its value comes from: "Only on this device", "You", "From the theme", "Default".
     pub from: Text,
     /// WHEELHOUSE_LIST_HERE_NOTHING to _DIFFERS.
     pub here: u32,

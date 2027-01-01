@@ -45,6 +45,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `muster-sqlite` | Muster's changes kept in one SQLite table, `change`, through `rigging-sqlite` |
 | `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
 | `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
+| `rigging-question` | Something a person answers, a setting or an option of a start: name, help, kind, value, choices, where the value comes from and what undo returns to; no dependencies, builds for wasm32 |
 | `rigging-theme` | Themes: how an interface looks, read from KDL files and worked out into finished colors and measures; draws nothing, builds for wasm32 |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |

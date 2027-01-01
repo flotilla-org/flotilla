@@ -460,6 +460,7 @@ rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
 rigging-mcp = {path = "rigging/crates/rigging-mcp"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-process = {path = "rigging/crates/rigging-process"}
+rigging-question = {path = "rigging/crates/rigging-question"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}
 rigging-replay-testkit = {path = "rigging/crates/rigging-replay-testkit"}
 rigging-service = {path = "rigging/crates/rigging-service"}

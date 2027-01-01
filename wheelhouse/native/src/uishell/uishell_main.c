@@ -165,6 +165,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_parts_diagnostics.c"
 #include "uishell/uishell_picker_page_diagnostics.c"
 #include "uishell/uishell_connect_diagnostics.c"
+#include "uishell/uishell_settings_page_diagnostics.c"
 #include "uishell/uishell_text_view_diagnostics.c"
 
 ////////////////////////////////
@@ -391,6 +392,14 @@ entry_point(CmdLine *cmd_line)
       rd_state->preview_render_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_render_budget"));
       rd_state->preview_surface_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_surface_budget"));
       rd_state->preview_refresh_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_refresh_budget"));
+      if(cmd_line_has_flag(cmd_line, str8_lit("overview_clock_speed")))
+      {
+        uishell_overview_clock_speed = (F32)f64_from_str8(cmd_line_string(cmd_line, str8_lit("overview_clock_speed")));
+      }
+      if(cmd_line_has_flag(cmd_line, str8_lit("overview_readable_width")))
+      {
+        uishell_overview_readable_width = f64_from_str8(cmd_line_string(cmd_line, str8_lit("overview_readable_width")));
+      }
       uishell_hover_cards_outside = cmd_line_has_flag(cmd_line, str8_lit("hover_cards_outside"));
       uishell_sidebar_fixture = cmd_line_has_flag(cmd_line, str8_lit("sidebar_fixture")) ||
         cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
@@ -545,6 +554,11 @@ entry_point(CmdLine *cmd_line)
       {
         rd_state->frame_diagnostic = uishell_picker_page_diagnostics;
         uishell_picker_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("picker_page_screenshots"));
+      }
+      if(cmd_line_has_flag(cmd_line, str8_lit("settings_page_diagnostics")))
+      {
+        rd_state->frame_diagnostic = uishell_settings_page_diagnostics;
+        uishell_settings_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("settings_page_screenshots"));
       }
       if(cmd_line_has_flag(cmd_line, str8_lit("connect_page_diagnostics")))
       {
@@ -737,6 +751,7 @@ entry_point(CmdLine *cmd_line)
                                     "--notices_diagnostics [--notices_screenshots:DIR]\nCheck the notices' count and list and the sidebar's footer, write each state into DIR, and exit.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
+                                    "--settings_page_diagnostics [--settings_page_screenshots:DIR]\nCheck each of Settings' pages, light and dark at a narrow and a wide pane, write some of them into DIR, and exit.\n\n"
                                     "--connect_page_diagnostics [--connect_page_screenshots:DIR]\nCheck the connecting screen in each state, write each light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
                                     "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"
@@ -744,6 +759,8 @@ entry_point(CmdLine *cmd_line)
                                     "--no_preview_render_budget\nDisable background provider and workspace render admission limits.\n\n"
                                     "--no_preview_surface_budget\nDisable demand-sized workspace preview surfaces.\n\n"
                                     "--no_preview_refresh_budget\nRebuild terminal previews on every content change, not at render admission's rate.\n\n"
+                                    "--overview_clock_speed:N\nRun the overview's flights at N times their speed.\n\n"
+                                    "--overview_readable_width:N\nZoom the overview's grid in on tiles narrower than N points (160).\n\n"
                                     "--tooltip_diagnostics\nCheck tooltip sizing and window-edge placement and exit.\n\n"
                                     "--sidebar_fixture\nOpen the daily-driver sidebar with the fixture's subjects instead of the local workspace sidebar.\n\n"
                                     "--sidebar_diagnostics [--sidebar_screenshots:DIR]\n"

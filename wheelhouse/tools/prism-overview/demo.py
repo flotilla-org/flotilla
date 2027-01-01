@@ -17,7 +17,7 @@ if '--peer' in sys.argv:
     window += 'window:\n{\n pos: 105 100\n size: 1540 980\n}\n'
 (root / 'presentation/benchmark.wheelhouse').write_text(window)
 (root / 'project').write_text('')
-(root / 'user').write_text('overview_view_mode: grid\noverview_grid_packing: shelves\noverview_readable_tile_width: 0\n')
+(root / 'user').write_text('overview_view_mode: grid\noverview_grid_packing: shelves\n')
 if '--restore-user' in sys.argv:
     # Seed a fresh sandbox without changing the previous run's settings.
     (root / 'user').write_bytes(Path(sys.argv[sys.argv.index('--restore-user')+1]).read_bytes())
@@ -107,7 +107,7 @@ with (root/'rows').open('w') as output:
         facts[subject][field] = value
         emit(at, subject)
 cmd=['build/wheelhouse',f'--user:{root}/user',f'--project:{root}/project',f'--dashboard:{root}/dashboard',
-     f'--overview_benchmark:{root}',f'--overview_benchmark_rows:{root}/rows','--overview_benchmark_count:111','--overview_benchmark_phase_frames:90']
+     f'--overview_benchmark:{root}',f'--overview_benchmark_rows:{root}/rows','--overview_benchmark_count:111','--overview_readable_width:0','--overview_benchmark_phase_frames:90']
 if "--phase-frames" in sys.argv:
     frames = int(sys.argv[sys.argv.index("--phase-frames")+1])
     if not 30 <= frames <= 600:

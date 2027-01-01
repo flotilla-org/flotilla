@@ -142,7 +142,7 @@ uishell_setting_typing_diagnostics(void)
     {str8_lit("theme"), str8_prefix(preset, 3), 1, 1, 0},
     {str8_lit("theme"), preset, 1, 1, 1},
     {str8_lit("theme"), str8_lit("zzqqxx"), 1, 0, 0},
-    {str8_lit("tab_width"), str8_lit("1"), 0, 1, 1},
+    {str8_lit("tab_height"), str8_lit("2"), 0, 1, 1},
   };
   B32 ok = 1;
   uishell_list_fill(&list, push_str8f(scratch.arena, "query:config.$%I64x", user->id), str8_zero());
