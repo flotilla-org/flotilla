@@ -274,18 +274,23 @@ async fn a_session_that_works_for_nobody_leaves_its_questions_to_the_projects_op
     }
 }
 
-// Behaviour (#5459): a session on one host starts a convoy in a project homed at another. Its wait,
-// on its own host, is answered the convoy's question, no person hears it as the session was
-// listening, its answer reaches the crew, and its wait is then answered the end with the report.
-#[tokio::test(start_paused = true)]
-async fn a_session_hears_a_convoy_held_on_another_host() {
+/// The host sessions are on, and the one their project is homed at.
+async fn two_hosts() -> (Fleet, TestDaemon) {
     let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
     tokio::time::advance(Duration::from_secs(1)).await;
     let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
     TestDaemon::trust(&here, &there).await;
     here.at_least(&there.written()).await;
     there.at_least(&here.written()).await;
-    let here = Fleet::of(here).await;
+    (Fleet::of(here).await, there)
+}
+
+// Behaviour (#5459): a session on one host starts a convoy in a project homed at another. Its wait,
+// on its own host, is answered the convoy's question, no person hears it as the session was
+// listening, its answer reaches the crew, and its wait is then answered the end with the report.
+#[tokio::test(start_paused = true)]
+async fn a_session_hears_a_convoy_held_on_another_host() {
+    let (here, there) = two_hosts().await;
     let session = Session::of(&here, "one", None);
     session.start("asking", "reporter ask=Which-file?").await;
     assert_eq!(text(&here.convoy("asking").await, "resource.home"), there.home(), "homed at its project's home");
@@ -296,6 +301,23 @@ async fn a_session_hears_a_convoy_held_on_another_host() {
     assert!(said(&ended).contains("Look in main.rs."), "{ended}");
     assert_eq!(heard.len(), 2, "{heard:#?}");
     assert_eq!(messages(&there, OPERATOR).await, Vec::<Row>::new(), "the session was listening");
+}
+
+// Behaviour (#6138): the home of a convoy asks the home of the session that started it whether the session was
+// handed the convoy's question. It was, so a person hears the question only once the session has not taken it up
+// for two minutes, as where both have one home.
+#[tokio::test(start_paused = true)]
+async fn a_question_handed_to_a_session_on_another_host_is_left_to_it_as_long() {
+    let (here, there) = two_hosts().await;
+    let session = Session::of(&here, "one", Some("robert"));
+    session.start("asking", "reporter ask=Which-file?").await;
+    session.hear("Which file?", &mut Vec::new()).await;
+    let handed = tokio::time::Instant::now();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(messages(&there, OPERATOR).await, Vec::<Row>::new(), "the session is given time to take it");
+    person_told(&there, OPERATOR, "Which file?").await;
+    let later = handed.elapsed();
+    assert!((Duration::from_secs(110)..Duration::from_secs(150)).contains(&later), "about two minutes: {later:?}");
 }
 
 // Behaviour (#5459): a session's own message is answered to it: the reply is an event of its next
