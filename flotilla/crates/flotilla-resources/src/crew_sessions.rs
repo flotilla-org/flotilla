@@ -372,6 +372,11 @@ impl CrewSession {
         self.holder.as_ref().map(|holder| holder.convoy.as_str())
     }
 
+    /// Whether it is `convoy`'s crew, and not that of another home's convoy of the same name.
+    pub fn of(&self, convoy: &ConvoyRead) -> bool {
+        self.holder.as_ref().is_some_and(|holder| holder.convoy == convoy.name() && holder.convoy_home == convoy.launch.home)
+    }
+
     /// The work of that convoy it serves.
     pub fn work(&self) -> Option<&str> {
         self.holder.as_ref().map(VesselRecord::work)
@@ -731,7 +736,7 @@ pub fn seats(reads: &dyn LifecycleReads, vessel: &str) -> Result<BTreeMap<String
 /// The sessions of `convoy`'s crews among `sessions`, one of each name: the one on the host its
 /// placement chose, else this home's, else another's. Each is judged where its vessel runs.
 pub fn crew<'a>(convoy: &ConvoyRead, sessions: impl IntoIterator<Item = &'a CrewSession>) -> BTreeMap<String, CrewSession> {
-    let of_convoy = sessions.into_iter().filter(|session| session.convoy() == Some(convoy.name()));
+    let of_convoy = sessions.into_iter().filter(|session| session.of(convoy));
     chosen(convoy, of_convoy, |session| (session.name(), session.holder(), session.here))
 }
 

@@ -87,7 +87,7 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
                 .is_main(false)
                 .build(),
         ),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(convoy.clone())),
     );
     // The work's launch, ready in its environment; the planner reads it as the old store's view.
     let engine = engine(&daemon);

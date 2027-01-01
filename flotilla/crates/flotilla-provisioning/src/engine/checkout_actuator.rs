@@ -43,7 +43,7 @@ use flotilla_resources::{
     CheckoutSpec, CloneCredentials, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, ReadError as Unread, Text};
+use flotilla_schema::{read::EngineRead, reads::carry, ChangeItem, Identity, Kind, KindCode, ReadError as Unread, Text};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
@@ -56,7 +56,7 @@ use flotilla_vcs::vcs::{CheckoutMaterialisationError, LocalCloneIntent, LocalClo
 use tracing::warn;
 
 use super::{
-    checkouts::spec_of,
+    checkouts::{checkout_holder, spec_of},
     clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{cause_told, Actuator, Backing, Holding, ProviderFailure, Told, Usability},
     environment_actuator::{environment_realised, has_ended, live},
@@ -245,7 +245,7 @@ pub struct NamedHolderInputs;
 #[async_trait]
 impl HolderInputs for NamedHolderInputs {
     async fn inputs(&self, holder: Option<&CheckoutHolder>, _: &CheckoutSpec) -> Result<CheckoutInputs, String> {
-        let owner = holder.map(|CheckoutHolder::Convoy(launch)| launched(launch).to_owned());
+        let owner = holder.map(|CheckoutHolder::Convoy { name, .. }| launched(name).to_owned());
         Ok(CheckoutInputs { owner, ..CheckoutInputs::default() })
     }
 }
@@ -265,13 +265,7 @@ const PAGE: u32 = 64;
 /// ended at the first entry after the version read that delivers or abandons it. A launch
 /// created under no Convoy is never ended here.
 pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding, ReadError> {
-    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
-    let created = read.history(&checkout, |log| match log.entries(0, 1)?.into_iter().next() {
-        Some(created) => log.change(created.change),
-        None => Ok(None),
-    })?;
-    let Some(change) = created else { return Ok(Holding::open()) };
-    let Some(item) = change.items.into_iter().find(|item| item.record.kind == CONVOY) else { return Ok(Holding::open()) };
+    let Some(item) = created_under(read, name, home)? else { return Ok(Holding::open()) };
     let record = item.record;
     let Some(read_at) = item.revision.as_deref().and_then(|version| version.parse::<u64>().ok()) else {
         warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
@@ -280,6 +274,52 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
     let held = held_convoy(read, &record)?;
     let ended = read.history(&record, |log| ended_since(log, &held, read_at))?;
     Ok(Holding::followed(ended, record))
+}
+
+/// The engine Convoy checkout launch `name` at `home` was created under, at the version its requester
+/// read. None where it was created under none, or its creation is not in the log held here: another
+/// home's may have arrived as a whole copy.
+pub fn created_under(read: &Reading, name: &str, home: &str) -> Result<Option<ChangeItem>, ReadError> {
+    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
+    let created = read.history(&checkout, |log| match log.entries(0, 1)?.into_iter().next() {
+        Some(created) => log.change(created.change),
+        None => Ok(None),
+    })?;
+    Ok(created.and_then(|change| change.items.into_iter().find(|item| item.record.kind == CONVOY)))
+}
+
+/// The home of the convoy checkout launch `name` at `home`, requested as `request`, is held for.
+/// Shim `checkout-unstored-convoy-home`: one requested before its convoy's home was stored is read
+/// from its creation. None where neither says: it may be any home's convoy of the name.
+pub(super) fn convoy_home(read: &Reading, name: &str, home: &str, request: &CheckoutRequest) -> Result<Option<String>, ReadError> {
+    match &request.convoy_home {
+        Some(home) => Ok(Some(home.to_string())),
+        None => Ok(created_under(read, name, home)?.map(|item| item.record.home)),
+    }
+}
+
+/// The live checkouts, at every home, that hold engine Convoy `convoy`: those held for it, and those
+/// held for one of its name whose home is not known.
+pub(super) fn held_live(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
+    let holder = Holder::convoy(&convoy.name);
+    let mut held = Vec::new();
+    for checkout in live::<CheckoutKind>(&read.in_place(), CheckoutRequest::by_holder(&holder))? {
+        let Some(found) = read.get::<Resource<Lifecycle<CheckoutKind>>>(&checkout.name, &checkout.home)? else { continue };
+        if convoy_home(read, &checkout.name, &checkout.home, found.value.spec())?.is_none_or(|home| home == convoy.home) {
+            held.push(checkout);
+        }
+    }
+    Ok(held)
+}
+
+/// Whether checkouts `one` and `other`, each a launch, its home and its request, are held for one
+/// convoy, so far as their holders' homes are known.
+fn held_alike(read: &Reading, one: (&str, &str, &CheckoutRequest), other: (&str, &str, &CheckoutRequest)) -> Result<bool, ReadError> {
+    if one.2.holder != other.2.holder {
+        return Ok(false);
+    }
+    let home = |(name, home, request): (&str, &str, &CheckoutRequest)| convoy_home(read, name, home, request);
+    Ok(home(one)?.zip(home(other)?).is_none_or(|(one, other)| one == other))
 }
 
 /// The live terminal sessions held for engine Convoy `convoy`'s vessels, each at its vessel's home:
@@ -404,12 +444,12 @@ fn supersedes(
     if request.holder.is_none()
         || request.source != Source::Worktree
         || other_request.source != Source::Worktree
-        || other_request.holder != request.holder
         || other_home != home
         || other_request.environment != request.environment
         || other_request.repository != request.repository
         || other_request.branch != request.branch
         || launched(other) == launched(name)
+        || !held_alike(read, (name, home, request), (other, other_home, other_request))?
     {
         return Ok(false);
     }
@@ -449,9 +489,15 @@ fn beside(read: &Reading, request: &CheckoutRequest) -> Result<Vec<View<Checkout
     checkouts.iter().filter_map(|checkout| keyed(read, &checkout.name, &checkout.home).transpose()).collect()
 }
 
-/// Whether a realised launch other than `name`, held for `holder`, has the branch `request` names in a
-/// local clone.
-pub(super) fn cloned_already(read: &impl EngineRead, holder: &Holder, name: &str, request: &CheckoutRequest) -> Result<bool, Unread> {
+/// The realised launches other than `name`, held for `holder`, that have the branch `request` names in a
+/// local clone: each by its name and home.
+pub(super) fn cloned_already(
+    read: &impl EngineRead,
+    holder: &Holder,
+    name: &str,
+    request: &CheckoutRequest,
+) -> Result<Vec<(String, String)>, Unread> {
+    let mut cloned = Vec::new();
     for other in read.walk(CheckoutRequest::by_holder(holder))? {
         let other = other?;
         if other.name() != name
@@ -461,10 +507,10 @@ pub(super) fn cloned_already(read: &impl EngineRead, holder: &Holder, name: &str
             && other.get(CheckoutRequest::SOURCE)? == Source::FRESHCLONE
             && other.get(CheckoutRequest::CLONE)?.is_some()
         {
-            return Ok(true);
+            cloned.push((other.name().to_owned(), other.home().to_owned()));
         }
     }
-    Ok(false)
+    Ok(cloned)
 }
 
 /// The live checkout that supersedes checkout `name` at `home`, requested as `request`, if one does.
@@ -630,7 +676,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     async fn make(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
         let environment = &request.environment.name;
         let spec = spec_of(request);
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let holder = checkout_holder(request);
         let inputs =
             self.inputs.inputs(holder.as_ref(), &spec).await.map_err(|error| transient(format!("read checkout inputs: {error}")))?;
         let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
@@ -765,7 +811,15 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             return Ok(false);
         }
         self.reads
-            .read(|read| Ok(cloned_already(&read.in_place(), holder, name, request)?))
+            .read(|read| {
+                for (other, home) in cloned_already(&read.in_place(), holder, name, request)? {
+                    let Some(held) = keyed::<CheckoutKind>(read, &other, &home)? else { continue };
+                    if held_alike(read, (name, &self.home, request), (&other, &home, &held.request))? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
             .map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))
     }
 
@@ -785,7 +839,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                 for other in others {
                     if launched(&other.name) == launched(name)
                         || !(continuing || other.request.environment == request.environment)
-                        || (local(request) && local(&other.request) && other.request.holder == request.holder)
+                        || (local(request)
+                            && local(&other.request)
+                            && held_alike(read, (name, &home, request), (&other.name, &other.home, &other.request))?)
                     {
                         continue;
                     }
@@ -902,7 +958,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             return Ok(());
         }
         let Some(clone_path) = self.clone_path(request).map_err(|failure| failure.cause.detail)? else { return Ok(()) };
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let holder = checkout_holder(request);
         let inputs = self.inputs.inputs(holder.as_ref(), &spec_of(request)).await?;
         let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
         self.provider.protect(&request.environment.name, &clone_path, &request.path, &reason).await
@@ -918,7 +974,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             .read(|read| super::reads::latest::<CheckoutKind>(read, checkout, &home))
             .map_err(|error| format!("read checkout {checkout}: {error}"))?;
         let Some(view) = view.filter(|view| matches!(view.state, LifecycleState::Realised { .. })) else { return Ok(None) };
-        let holder = view.request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let holder = checkout_holder(&view.request);
         let inputs = self.inputs.inputs(holder.as_ref(), &spec_of(&view.request)).await?;
         self.record_inspection(&view.name, &view.request, &inputs, remote).await?;
         Ok(Some(view.name))
@@ -986,9 +1042,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     /// stopped: that is kept, and who keeps it tells of it.
     async fn tell_lost(&self, name: &str, request: &CheckoutRequest) -> Result<(), String> {
         let Some(told) = &self.told else { return Ok(()) };
-        let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
-            return Ok(());
-        };
+        let Some(CheckoutHolder::Convoy { name: convoy, .. }) = checkout_holder(request) else { return Ok(()) };
         let left = self.left.found(name);
         if left == Some(Left::Nothing) {
             return Ok(());
@@ -1034,13 +1088,13 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     /// names its convoy; with no change request known, the removal judges commits against the
     /// remote alone, and so saves more rather than less.
     async fn removal_owner(&self, request: &CheckoutRequest) -> RemovalOwner {
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let holder = checkout_holder(request);
         let inputs = match self.inputs.inputs(holder.as_ref(), &spec_of(request)).await {
             Ok(inputs) => inputs,
             Err(error) => {
                 warn!(checkout = %request.launch_of, %error, "a released checkout's holder inputs could not be read");
                 CheckoutInputs {
-                    owner: holder.map(|CheckoutHolder::Convoy(launch)| launched(&launch).to_owned()),
+                    owner: holder.map(|CheckoutHolder::Convoy { name, .. }| launched(&name).to_owned()),
                     ..CheckoutInputs::default()
                 }
             }
@@ -1200,9 +1254,7 @@ where
 
     /// A checkout is told of by its record name at this home, through the convoy it was held for.
     fn told_about(&self, _: &Reading, name: &str, request: &CheckoutRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
-        let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
-            return Ok(None);
-        };
+        let Some(CheckoutHolder::Convoy { name: convoy, .. }) = checkout_holder(request) else { return Ok(None) };
         Ok(Some((convoy, Reclaiming::Checkout { host: self.home.clone(), checkout: launched(name).to_owned() })))
     }
 

@@ -497,7 +497,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
                 .is_main(false)
                 .build(),
         ),
-        Some(&CheckoutHolder::Convoy(case.work.clone())),
+        Some(&CheckoutHolder::named(case.work.clone())),
     );
     let inspection =
         |head: &str| flotilla_resources::checkout_records::Inspection { head_revision: Some(head.into()), ..Default::default() };
@@ -988,7 +988,7 @@ async fn clone_controller_rows_stand_while_a_clone_retries() {
             // Named by its clone, the checkout reads the clone's latest launch.
             clone_ref: clone.clone(),
         }),
-        Some(&CheckoutHolder::Convoy(launch.clone())),
+        Some(&CheckoutHolder::named(launch.clone())),
     );
     let clones = &home.fixture().clones;
     let first = clones.request(&repository, &clone_spec, false);

@@ -446,6 +446,7 @@ impl ReadProjections<'_> {
         let observed = || -> Result<_, String> {
             let environments = self.lifecycles.environments()?;
             let mut launches = self.lifecycles.vessels()?.of_convoy(convoy.name())?;
+            launches.retain(|launch| launch.convoy_home == convoy.launch.home);
             launches.sort_by_key(|launch| std::cmp::Reverse((launch.requested_at, launch.launch_number())));
             let mut observed = BTreeMap::new();
             for launch in launches {
@@ -454,7 +455,10 @@ impl ReadProjections<'_> {
                 }
                 let held = match launch.environment() {
                     Some(environment) => vec![environment.to_owned()],
-                    None => environments.held(&launch.name)?.into_iter().map(|environment| environment.name).collect(),
+                    None => {
+                        let held = environments.held(&launch.name)?.into_iter().filter(|environment| environment.home == launch.home);
+                        held.map(|environment| environment.name).collect()
+                    }
                 };
                 if let Some(observation) = held.iter().find_map(|environment| environments.observations().get(environment)) {
                     observed.insert(launch.work().to_owned(), observation);
@@ -1418,7 +1422,8 @@ impl ReadProjections<'_> {
         let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy);
         let selected_checkouts = self.lifecycles.checkouts()?.held(&holder).map(latest_launches)?;
         // Its vessel launches, ended or not: their ends discharge an unread checkout.
-        let launch_vessels = self.lifecycles.vessels()?.of_convoy(convoy.name())?;
+        let mut launch_vessels = self.lifecycles.vessels()?.of_convoy(convoy.name())?;
+        launch_vessels.retain(|launch| launch.convoy_home == convoy.launch.home);
         let vessels = vessel_reads::of_convoy(self.lifecycles, convoy.name(), [&convoy])?;
         let selected_vessels = vessel_reads::crewed(&convoy, &vessels);
         let expected = expected_checkout_refs(&convoy, selected_checkouts.keys().map(String::as_str));

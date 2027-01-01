@@ -81,7 +81,7 @@ pub fn recorded_changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, Cr
         sources.push(records(checkouts.changes(), Arc::clone(&reads), |reads, name| {
             let holder = reads.checkouts()?.launches(Launches::Named { name, home: None })?.pop().and_then(|launch| launch.holder);
             Ok(match holder {
-                Some(CheckoutHolder::Convoy(convoy)) => vec![CrewChange::Convoy(convoy)],
+                Some(CheckoutHolder::Convoy { name, .. }) => vec![CrewChange::Convoy(name)],
                 _ => Vec::new(),
             })
         }));

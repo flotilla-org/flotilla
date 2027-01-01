@@ -120,6 +120,7 @@ fn checkout(n: usize, which: &str, home: &str) -> CheckoutRequest {
         source: Source::Worktree,
         clone: Some(StoredRef::new(format!("clone-{n}"), home)),
         holder: Some(Holder::convoy(&format!("convoy-{n}"))),
+        convoy_home: None,
     }
 }
 
