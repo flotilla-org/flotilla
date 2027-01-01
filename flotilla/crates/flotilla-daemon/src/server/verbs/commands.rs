@@ -244,11 +244,11 @@ impl Homes for HomeCalls {
         request: Invocation,
     ) -> Result<Invoked, NotRun> {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
-        let action = CommandAction::InvokeVerb { namespace: namespace.to_owned(), verb: verb.to_owned(), invocation: request };
+        let action = CommandAction::InvokeVerb { namespace: namespace.to_owned(), verb: verb.to_owned(), invocation: request.into() };
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: caller.clone().forwarded() };
         match calls.call(home, call, &mut |_| {}).await {
             Called::Answered(value, _) => match *value {
-                CommandValue::VerbInvoked { invoked } => Ok(invoked),
+                CommandValue::VerbInvoked { invoked } => Ok(invoked.into()),
                 CommandValue::Error { message } => Err(NotRun::Refused(message)),
                 value => Err(NotRun::Refused(format!("the home answered with no outcome: {value:?}"))),
             },

@@ -4908,6 +4908,7 @@ dependencies = [
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
+ "flotilla-cbor",
  "flotilla-connector-claude-code",
  "flotilla-connector-codex",
  "flotilla-connector-dummy",
@@ -4923,6 +4924,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -5237,12 +5239,14 @@ dependencies = [
  "rigging-alloc",
  "rigging-condition",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2",
  "smallvec",
  "thiserror 2.0.21",
  "tracing",
  "trybuild",
+ "uuid",
 ]
 
 [[package]]

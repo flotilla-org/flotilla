@@ -20,6 +20,7 @@ mod fields;
 mod index;
 mod serde_names;
 mod shape;
+mod shaped;
 mod structs;
 
 use proc_macro::TokenStream;
@@ -61,6 +62,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStrea
 pub fn derive_describe(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
     describe::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// A type's description as data; see `flotilla_schema::shape`.
+#[proc_macro_derive(Shaped, attributes(shape, serde))]
+pub fn derive_shaped(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as DeriveInput);
+    shaped::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 #[cfg(test)]
