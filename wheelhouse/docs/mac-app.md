@@ -97,7 +97,8 @@ Two steps are not on the page yet (flotilla-org/flotilla#5371):
 - **The new computer is added to the fleet's people.** Approving lets it reach the home
   and no more. A charter with a `people` list takes the fingerprint both pages give. A
   fleet with a `roster` takes [`flotilla people`](../../flotilla/docs/configuration.md#people-in-muster):
-  `offer` on the new computer, then `add` on one already in the fleet.
+  `begin` and `offer` on the new computer, then `add` on one already in the fleet. Someone
+  who already has a device uses `device offer` and `device add` instead.
 
 The same from a terminal is `tender join '<invite>' --name "Grace's Studio" --part person=grace`
 and `tender approve '<reply>'`.
