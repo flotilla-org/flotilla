@@ -778,6 +778,7 @@ pub(super) async fn mark_lost_environment(
     match wanted(state, env_id).await? {
         Wanted::No => {
             debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
+            logs_end(state, env_id);
             return Ok(Judged::Ended);
         }
         Wanted::ForEndedCrew if ended == Ended::Stopped => {
@@ -790,6 +791,7 @@ pub(super) async fn mark_lost_environment(
     state.daemon.remove_provisioned_environment(env_id);
     state.provisioned_environments.lock().await.retain(|_, active| active.handle.id() != env_id);
     state.forget_agent(env_id);
+    logs_end(state, env_id);
     if let Some(container_id) = registered_container {
         state.provisioned_environments.lock().await.remove(&container_id);
     }
@@ -819,6 +821,13 @@ pub(super) async fn mark_lost_environment(
     state.observe_environment_backing(env_id.as_str(), Backing::Absent { reason: Some(cause.to_string()) }).await;
     warn!(environment = %env_id, %message, "provisioned environment backing is unavailable");
     Ok(Judged::Ended)
+}
+
+/// What ships the logs of environment `env_id`'s crews waits for nothing more of it.
+fn logs_end(state: &ControllerRuntimeState, env_id: &EnvironmentId) {
+    if let Some(logs) = state.session_logs.get() {
+        logs.gone(env_id.as_str());
+    }
 }
 
 /// Who still needs an environment.

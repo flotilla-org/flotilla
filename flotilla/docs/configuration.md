@@ -1756,6 +1756,10 @@ vessel's files from the host's disk. Docker, SSH-host and cloud-sandbox vessels
 have that agent. A host-direct vessel is the daemon's own host: its agent lists
 and reads the transcript there, in the daemon's process, the same way.
 
+A vessel that does not answer delays only its own crews' logs. What they wrote is
+shipped once it answers again. Once the vessel is known to be gone, nothing of it
+is waited for: its crews' logs end where the stores have them.
+
 A crew whose launch stops closes its generation with a close marker. So does its
 vessel's teardown: before the vessel and its agent go, it ships the
 transcript's last lines and closes each of its crews' generations, waiting at
@@ -1770,6 +1774,11 @@ files its harness keeps between sessions in its home: Claude Code's
 `<prefix>/memory/<harness>/<convoy id>/<role>/<file path>/<version>`, and older
 versions are kept. The convoy id is the convoy's name and home, so memory
 belongs to a role in a convoy whichever thread or vessel it runs.
+
+A crew run as a feeder that is launched again continues its conversation. Where its harness
+fails to take it up, as when its load is cut off, the launch is tried again on that
+conversation, three times in all, as any launch is. Then it fails and its convoy says
+why. A new conversation is started only when there is none to continue.
 
 A crew relaunched away from the vessel it last ran in gets its harness home back
 from the stores before its harness starts: the thread it resumes, checked whole
