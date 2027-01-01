@@ -524,10 +524,13 @@ fn published_timestamps_never_go_backwards_under_rapid_repaints() {
 fn a_d3d11_capture_mirrors_into_cpu_only_while_a_cpu_consumer_is_served() {
     use jackstay::handshake::{Form, video::Format};
     let window = TestWindow::open(160, 40, RED);
+    // The watcher's interval is far longer than the primed frame may take:
+    // a new CPU consumer wakes it.
     let capture = start(
         &window,
         CapturePolicy {
             cursor: false,
+            watch_interval: Duration::from_secs(60),
             ..CapturePolicy::default()
         },
     );
@@ -552,7 +555,7 @@ fn a_d3d11_capture_mirrors_into_cpu_only_while_a_cpu_consumer_is_served() {
     // The window does not repaint: the newest frame is copied for the new
     // consumer, then every frame while it is served.
     let until = |consumer: &mut ArenaConsumer, rgb: [u8; 3], what: &str| {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + Duration::from_secs(5).min(TIMEOUT);
         loop {
             assert!(Instant::now() < deadline, "no {what} mirror frame");
             match consumer.acquire_latest(0).unwrap() {

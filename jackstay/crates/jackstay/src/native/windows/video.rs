@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use super::{
     AdapterInfo,
-    publisher::D3d11Publisher,
+    publisher::{D3d11Publisher, lock},
     setup::{D3d11Producer, SetupError, serve_d3d11_with_doorbell},
 };
 use crate::{
@@ -54,12 +54,6 @@ impl VideoPublication {
         Self { d3d11: None, cpu }
     }
 
-    /// The D3D11 arena and its adapter, if frames are D3D11 textures.
-    #[must_use]
-    pub fn d3d11_producer(&self) -> Option<(&D3d11Producer, &AdapterInfo)> {
-        self.d3d11.as_ref().map(|(producer, adapter)| (producer, adapter))
-    }
-
     /// The CPU arena: the mirror, or the only arena.
     #[must_use]
     pub fn cpu(&self) -> &CpuMirror {
@@ -96,16 +90,6 @@ impl VideoPublication {
     }
 }
 
-impl Video for VideoPublication {
-    fn descriptor(&self) -> Descriptor {
-        VideoPublication::descriptor(self)
-    }
-
-    fn serve(&self, media: Stream, form: Form, bell: Option<VideoBell>) -> Result<(), ServeError> {
-        Ok(VideoPublication::serve(self, media, form, bell)?)
-    }
-}
-
 /// A borrowed-publish source's video track. Serving takes the lock only to
 /// clone the publication.
 impl Video for Mutex<D3d11Publisher> {
@@ -121,8 +105,4 @@ impl Video for Mutex<D3d11Publisher> {
     fn prime(&self) -> Result<(), ServeError> {
         Ok(lock(self).prime()?)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

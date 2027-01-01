@@ -479,12 +479,6 @@ impl D3d11Publisher {
         })
     }
 
-    /// The device frames must belong to.
-    #[must_use]
-    pub fn device(&self) -> &Arc<D3d11Device> {
-        &self.device
-    }
-
     /// Where frames are published, and why CPU if so.
     #[must_use]
     pub fn mode(&self) -> &PublicationMode {
@@ -497,19 +491,7 @@ impl D3d11Publisher {
         self.publisher.video()
     }
 
-    /// The arena frames are published into.
-    #[must_use]
-    pub fn publication(&self) -> Publication {
-        self.publisher.publication()
-    }
-
-    /// The installed frame size.
-    #[must_use]
-    pub fn size(&self) -> (u32, u32) {
-        self.publisher.size()
-    }
-
-    /// Publish `frame`, a texture on [`Self::device`] borrowed only until
+    /// Publish `frame`, a texture on the publisher's device borrowed only until
     /// this returns. Its region is copied into a free slot, the fence is
     /// signalled and the doorbell rung; while CPU consumers are served (or
     /// on a CPU-only publisher) the region is also read back and published

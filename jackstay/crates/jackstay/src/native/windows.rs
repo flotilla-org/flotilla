@@ -114,11 +114,6 @@ impl AdapterLuid {
     }
 
     #[must_use]
-    pub fn from_bytes(bytes: [u8; 8]) -> Self {
-        Self(u64::from_le_bytes(bytes))
-    }
-
-    #[must_use]
     pub fn to_luid(self) -> LUID {
         LUID {
             LowPart: self.0 as u32,
