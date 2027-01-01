@@ -14,7 +14,9 @@ use std::{
 use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, SESSION_LOG_STORE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, table::Row, AgentHookTerminalRef, CommandAction, PersonInboxItem, SessionLogListing, SessionLogUnsaved};
+use flotilla_protocol::{
+    commands::CommandValue, table::Row, AgentHookTerminalRef, CommandAction, PersonInboxItem, SessionLogListing, SessionLogUnsaved,
+};
 use futures::stream::BoxStream;
 use object_store::{
     memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
@@ -576,7 +578,8 @@ async fn a_vessel_that_never_answers_holds_up_no_other_crews_saving() {
     const SOON: Duration = Duration::from_secs(15);
     let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
     let silent = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let others = [daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await, daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await];
+    let others =
+        [daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await, daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await];
     for convoy in others.iter().chain([&silent]) {
         thread_of(&daemon, convoy).await;
         shipped(&daemon, convoy).await;

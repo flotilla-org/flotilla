@@ -33,8 +33,8 @@
 
 use rigging_alloc::held::{Figure, HeapBytes, Tree};
 use std::{
-    future::Future,
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     io,
     path::{Path, PathBuf},
     sync::{
