@@ -137,9 +137,9 @@ async fn one_terminals_change_costs_the_same_however_many_crews_run() {
     let [few, many] = &costs[..] else { unreachable!("two fleets") };
     assert!(few.iter().all(|reads| !reads.is_empty()), "each change is read for: {few:?}");
     let total = |reads: &BTreeMap<String, BTreeMap<String, u64>>| reads.values().flat_map(BTreeMap::values).sum::<u64>();
-    // A commit may be read for once or twice, as it falls with the one before; one crew more judged
-    // is over 20 reads.
-    for (few, many) in few.iter().zip(many) {
-        assert!(total(many).abs_diff(total(few)) <= 10, "the reads grow with the crews: {few:#?}\n{many:#?}");
+    // How commits fall together moves a count a little, at either size: a pass reads for one or for
+    // several, and a rename makes several. Judging each of the 27 crews more is over 1,000 reads.
+    for ((few, many), may_grow) in few.iter().zip(many).zip([10, 10, 300]) {
+        assert!(total(many) <= total(few) + may_grow, "the reads grow with the crews: {few:#?}\n{many:#?}");
     }
 }
