@@ -41,7 +41,7 @@ use flotilla_resources::{
     crew_changes::{self, CrewChange},
     host_direct_environment_name, is_prepared_snapshot, relaunches, Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts,
     FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff,
-    WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, PLACEMENT_SNAPSHOT_KIND,
+    WorkflowTemplate, LOCAL_RETRY_BACKOFF, PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_store::load_metrics::{attributed, caller, inherit};
@@ -1177,7 +1177,7 @@ pub(super) async fn apply_host_heartbeat(
 }
 
 /// Makes a `pass` now and after each of `changes`, until they end. A failed pass is retried on
-/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change.
+/// [`LOCAL_RETRY_BACKOFF`] until one succeeds: the change it is made for is told only once.
 pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>>(
     what: &str,
     mut changes: impl futures::Stream<Item = T> + Unpin,
@@ -1185,24 +1185,20 @@ pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>
 ) {
     let mut failures = 0;
     loop {
-        let retry = match pass().await {
-            Ok(()) => {
-                failures = 0;
-                None
-            }
+        match pass().await {
+            Ok(()) => failures = 0,
             Err(error) => {
                 failures += 1;
                 warn!(%error, failures, "{what} failed");
-                (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
             }
-        };
+        }
         tokio::select! {
             change = changes.next() => {
                 if change.is_none() {
                     return;
                 }
             }
-            () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
+            () = tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)), if failures > 0 => {}
         }
     }
 }
