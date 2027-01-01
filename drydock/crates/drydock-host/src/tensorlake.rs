@@ -262,7 +262,9 @@ fn classify(f: &Failure) -> ProtocolError {
         serde_json::from_slice::<Refusal>(f.body).map_or_else(|_| f.message(), |r| kit::api::cut(&r.error, kit::api::EXPLANATION_CHARS));
     let lower = text.to_ascii_lowercase();
     match f.status {
-        400 if lower.contains("quota") || lower.contains("capacity") => ProtocolError::QuotaExhausted { reason: f.reason(&text) },
+        400 if lower.contains("quota") || lower.contains("capacity") => {
+            ProtocolError::QuotaExhausted { reason: f.reason(&text), refusals: vec![] }
+        }
         _ => f.standard(f.reason(&text)),
     }
 }

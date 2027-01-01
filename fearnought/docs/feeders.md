@@ -17,7 +17,7 @@ fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
 | Socket | Serves | For |
 |---|---|---|
 | `--socket` | conversations: `/threads` and what is under it | whoever reads or joins them; it may be published, as Flotilla does through Tender |
-| `--control-socket` | feeders: `GET` and `POST /feeders`, `DELETE /feeders/{id}` | the program that runs the server; never published |
+| `--control-socket` | feeders: `GET` and `POST /feeders`, `GET` and `DELETE /feeders/{id}` | the program that runs the server; never published |
 
 Each route is served on its own socket and is unknown (404) on the other. A
 server given no control socket has no feeder control: its feeders are those
@@ -43,7 +43,10 @@ thread, or for its exit (its entry then says why), so a caller can give that
 thread a run as soon as the reply comes: a thread takes no run before its
 feeder declares it, and a feeder may load its harness for a while first.
 `GET /feeders/<id>` gives one feeder's entry, and with `?until=declared` waits
-the same way: for a caller that lost the reply to its `POST`.
+the same way: for a caller that lost the reply to its `POST`. With
+`?until=exited` it waits for the feeder's exit, however long the feeder runs:
+its entry then says why it exited. A server told to stop refuses the wait
+(503), and a reply that breaks off says that the server may have ended.
 
 ## stdout
 
@@ -256,6 +259,16 @@ ACP harnesses, so the feeder holds the queue itself.
   closed and resumed, where the harness can do both, after those of its running subagents.
 - **Prompt ids.** A history names its prompts by the harness's ids. The feeder keeps the ids they were given
   under, with a hash of each text, in `fearnought-prompts` in `--home`, and tells the history with them.
+- **Conversation log.** A harness whose entry names a `log`, and that has a `--home`, has its conversation
+  written to `conversations/THREAD.jsonl` there, for flotilla to ship, read back and restore from. OpenCode's
+  comes from a plugin, added to the configuration in its environment beside any the user has: each
+  finished message is written once, in the shape OpenCode imports, with its subagents' among them. The turn
+  under way is ended and the last of it written before the feeder exits. On a resume the saved messages are
+  read once, through a server of OpenCode's own that then ends, and the file is given what it lacks; a
+  message that was cut off is marked `cutOff`; a turn that ended before its reply began, and messages that
+  could not be read, are marked `missing`. A session that the home does not have, or has only the start of,
+  is imported from the file, and one OpenCode will not take is said on stderr. The
+  account's key is written `[key]`.
 - `--approval never` answers each permission with the harness's own allow option.
 
 `ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in

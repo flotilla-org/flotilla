@@ -102,6 +102,37 @@ async fn launch_reaches_an_agent_and_the_vessel_lives_through_its_lifecycle() {
     assert!(!dir.path().join("vessels").join(&vessel.id).exists());
 }
 
+// A change of what a provider declares, here the credential it was missing, is
+// told on the event stream once, naming the provider; one that stays as it was
+// tells nothing, however often drydockd looks at its host.
+#[tokio::test]
+async fn a_change_of_what_a_provider_declares_is_told() {
+    use futures::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path()).await;
+    assert!(ProviderApi::hello(&*daemon).await.unwrap().tells_declarations);
+    let mut events = ProviderApi::observe(&*daemon, None).await.unwrap();
+    let mut told = async |within: Duration| {
+        tokio::time::timeout(within, async {
+            loop {
+                if let ObserveRecord::Event { event } = events.next().await.unwrap().unwrap()
+                    && event.event == EventKind::Declared
+                {
+                    return event.provider;
+                }
+            }
+        })
+        .await
+        .ok()
+    };
+    // Three passes over the host.
+    assert_eq!(told(Duration::from_secs(3)).await, None);
+    ProviderApi::credential(&*daemon, "guarded", Secret::new("token")).await.unwrap();
+    assert_eq!(told(Duration::from_secs(5)).await.as_deref(), Some("guarded"));
+    assert_eq!(ProviderApi::provider(&*daemon, "guarded").await.unwrap().readiness, Readiness::Ready);
+    assert_eq!(told(Duration::from_secs(2)).await, None);
+}
+
 // A provision whose agent cannot start fails, and names the vessel it left,
 // which stays listed under its label until the client destroys it.
 #[tokio::test]

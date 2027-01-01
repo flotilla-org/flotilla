@@ -10,10 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -38,7 +35,7 @@ pub(crate) struct Agent {
     directories: Mutex<BTreeMap<PathBuf, Option<flotilla_resources::EnvironmentUser>>>,
     /// The host's directory for its container's [`RUN`].
     run: Option<PathBuf>,
-    stopped: AtomicBool,
+    stopped: tokio::sync::watch::Sender<bool>,
     /// The `HOME` its image gives the vessel's user; this process's own where unset.
     home: Mutex<Option<PathBuf>>,
 }
@@ -60,13 +57,13 @@ impl MemoryAgent {
     }
     /// The agent stops answering, as a dead one does.
     pub(crate) fn stop(&self) {
-        self.0.stopped.store(true, Ordering::SeqCst);
+        self.0.stopped.send_replace(true);
     }
     /// The agent restarts: it answers again, without its configuration.
     pub(crate) fn restart(&self) {
         let mut configuration = self.0.configuration.lock().expect("configuration");
         *configuration = (Configuration::default(), configuration.1 + 1);
-        self.0.stopped.store(false, Ordering::SeqCst);
+        self.0.stopped.send_replace(false);
     }
     /// A connection to the agent, whether or not it answers.
     pub(crate) fn client(&self) -> Arc<dyn AgentClient> {
@@ -84,7 +81,7 @@ impl MemoryAgent {
 
 impl Agent {
     fn live(&self) -> io::Result<()> {
-        match self.stopped.load(Ordering::SeqCst) {
+        match *self.stopped.borrow() {
             true => Err(io::Error::new(io::ErrorKind::ConnectionRefused, VesselError::Unanswered("memory agent stopped".into()))),
             false => Ok(()),
         }
@@ -169,6 +166,9 @@ async fn parents(path: &Path, options: &FileOptions) -> io::Result<()> {
 
 #[async_trait]
 impl AgentClient for Agent {
+    async fn closed(&self) {
+        let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
+    }
     fn platform(&self) -> Option<Platform> {
         Some(Platform::current())
     }

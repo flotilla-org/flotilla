@@ -43,7 +43,7 @@ fn is_segment_char(c: char) -> bool {
 }
 
 /// What `{thread}` matches in a file's name: not `_`, which ends the thread in the name of a
-/// Codex rollout after a revert. No harness that puts `_` in its ids keeps a log file a thread.
+/// Codex rollout after a revert.
 fn is_file_thread_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-'
 }
@@ -121,7 +121,7 @@ pub enum LogRole {
 
 /// One kind of file in threads' logs: a path under the harness home whose `/`-separated
 /// segments may use `*` for any run of characters within the segment, `?` for one character,
-/// and `{thread}`, exactly once, for the thread's id, which holds no `_` there.
+/// and once the thread's id: as `{thread}`, which holds no `_`, or as `{thread_id}`, which may.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogFilePattern {
     pub role: LogRole,
@@ -151,13 +151,16 @@ impl LogFilePattern {
 }
 
 const THREAD: &str = "{thread}";
+const THREAD_ID: &str = "{thread_id}";
 
-/// Matches one segment, returning what `{thread}` captured, if the segment has one: the longest
+/// Matches one segment, returning the thread's id as captured, if the segment has one: the longest
 /// run of thread-id characters that lets the rest of the segment match.
 fn glob<'a>(pattern: &str, segment: &'a str) -> Option<Option<&'a str>> {
-    if let Some(rest) = pattern.strip_prefix(THREAD) {
+    let whole = pattern.strip_prefix(THREAD_ID);
+    if let Some(rest) = whole.or_else(|| pattern.strip_prefix(THREAD)) {
+        let held = if whole.is_some() { is_segment_char } else { is_file_thread_char };
         // Thread-id characters are ASCII, so each is one byte.
-        let run = segment.chars().take_while(|c| is_file_thread_char(*c)).count();
+        let run = segment.chars().take_while(|c| held(*c)).count();
         return (1..=run).rev().find_map(|take| glob(rest, &segment[take..])?.is_none().then(|| Some(&segment[..take])));
     }
     let mut left = pattern.chars();
@@ -373,6 +376,11 @@ pub trait SessionLog: Send + Sync {
     /// for a harness whose transcript holds its thread's whole history.
     fn missing_history(&self, _thread: &ThreadId, _home: &dyn HomeFiles) -> BTreeSet<String> {
         BTreeSet::new()
+    }
+    /// The file under the harness home that the harness keeps its sessions in, where the log is one
+    /// its feeder writes beside that: a resume writes what the log lacks of them.
+    fn sessions(&self) -> Option<&'static str> {
+        None
     }
     /// Where this version keeps its memory files under the harness home.
     fn memory(&self) -> &'static [MemoryTree] {

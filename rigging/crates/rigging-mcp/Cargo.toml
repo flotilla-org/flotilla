@@ -1,0 +1,24 @@
+[package]
+name = "rigging-mcp"
+version = "0.1.0"
+publish = false
+description = "A service's verbs and tables as MCP tools: the stdio JSON-RPC server, a verb's tool and call, and table_read"
+
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+async-trait = {workspace = true}
+rigging-address = {workspace = true}
+rigging-verbs = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "macros", "rt"]}
+uuid = {workspace = true, features = ["v4"]}
+
+[dev-dependencies]
+rigging-verbs-serve = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "macros", "rt"]}
+
+[lints.clippy]
+absolute_paths = "warn"

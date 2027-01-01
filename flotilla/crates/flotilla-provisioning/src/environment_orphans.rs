@@ -13,20 +13,26 @@
 //! archived, is reclaimed: the record is written before the backing is made.
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
+//! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
+//! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
+//! such look that finds it stopped. Once its record is archived nothing says how it ended, and it is
+//! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
 
-use flotilla_environment::environment::{EnvironmentBacking, EnvironmentProvider};
+use flotilla_environment::environment::{EnvironmentBacking, EnvironmentProvider, ObservationState};
+use flotilla_protocol::LifecycleReading;
 use flotilla_resources::environment_records::EnvironmentRecords;
 use tokio::time::Instant;
 
 use crate::reconcilers::EnvironmentRuntime;
 
-pub const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-const ORPHAN_GRACE: Duration = Duration::from_secs(600);
+/// How long a backing is without a live environment before it is reclaimed. One made late, by a
+/// call its environment did not outlive, is made within it.
+pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 
 /// Whether an environment, by name, was replaced and holds nothing its crew still needs.
 pub type Replaced<'a> = &'a (dyn Fn(&str) -> Result<bool, String> + Send + Sync);
@@ -49,6 +55,25 @@ pub struct EnvironmentOrphanSweep {
     archived: BTreeMap<EnvironmentBacking, bool>,
 }
 
+/// Whether the lost vessel behind `backing` runs again. One whose record says it was released, or that
+/// has none left, is not asked about: a teardown that did not finish left it.
+async fn runs_again(
+    environments: &dyn EnvironmentRecords,
+    provider: &dyn EnvironmentProvider,
+    backing: &EnvironmentBacking,
+) -> Result<bool, String> {
+    let record = environments.get(backing.environment_id.as_str(), None)?;
+    if !record.is_some_and(|record| matches!(record.reading, LifecycleReading::Lost { .. })) {
+        return Ok(false);
+    }
+    let Some(handle) = provider.inspect(&backing.environment_id).await? else { return Ok(false) };
+    match handle.observe().await.state {
+        ObservationState::Running => Ok(true),
+        ObservationState::Stopped { .. } | ObservationState::Gone { .. } => Ok(false),
+        ObservationState::Unknown { reason } => Err(format!("its provider does not say: {reason:?}")),
+    }
+}
+
 /// The environments this home holds live: their backings are the controller's.
 fn protected_environments(environments: &dyn EnvironmentRecords) -> Result<BTreeSet<String>, String> {
     Ok(environments.live()?.into_iter().map(|record| record.name).collect())
@@ -57,6 +82,17 @@ fn protected_environments(environments: &dyn EnvironmentRecords) -> Result<BTree
 impl EnvironmentOrphanSweep {
     pub fn mark_ready(&mut self) {
         self.readiness = StoreReadiness::Ready;
+    }
+
+    /// When the first backing found without a live environment has been so for the grace.
+    pub fn due(&self) -> Option<Instant> {
+        self.absent_since.values().min().map(|since| *since + ORPHAN_GRACE)
+    }
+
+    /// The environments whose backings wait out their grace: a change to one's record, or its
+    /// replacement, may end that.
+    pub fn waiting(&self) -> impl Iterator<Item = &str> {
+        self.absent_since.keys().map(|backing| backing.environment_id.as_str())
     }
 
     /// Those of a shared inventory's `backings` whose environments this home made.
@@ -148,6 +184,20 @@ impl EnvironmentOrphanSweep {
                 continue;
             }
             retried.insert(backing.clone());
+            if backings.contains(&backing) {
+                match runs_again(environments, provider, &backing).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        self.pending_cleanup.remove(&backing);
+                        self.absent_since.insert(backing, now);
+                        continue;
+                    }
+                    Err(error) => {
+                        errors.push(format!("whether orphan {environment} runs again: {error}"));
+                        continue;
+                    }
+                }
+            }
             let result = if backings.contains(&backing) {
                 runtime.destroy(environment, &backing.backing_id).await
             } else {
@@ -174,6 +224,20 @@ impl EnvironmentOrphanSweep {
                     Ok(false) => continue,
                     Err(error) => {
                         errors.push(format!("whether orphan {environment} was replaced: {error}"));
+                        continue;
+                    }
+                }
+            } else {
+                match runs_again(environments, provider, &backing).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        tracing::info!(%environment, container = %backing.backing_id, "a lost vessel runs again; it is left alone until it stops");
+                        // Nothing tells of its stopping: it is looked at again as this grace ends.
+                        self.absent_since.insert(backing, now);
+                        continue;
+                    }
+                    Err(error) => {
+                        errors.push(format!("whether orphan {environment} runs again: {error}"));
                         continue;
                     }
                 }
@@ -253,6 +317,7 @@ mod tests {
 
         fn record(name: &str) -> EnvironmentRecord {
             EnvironmentRecord {
+                room_wait: None,
                 name: name.to_owned(),
                 home: "home".into(),
                 spec: EnvironmentSpec::default(),

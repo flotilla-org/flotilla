@@ -15,6 +15,7 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 async-trait.workspace = true
 bon.workspace = true
+futures.workspace = true
 tracing.workspace = true
 tracing.default-features = true
 tokio.workspace = true
@@ -29,10 +30,15 @@ uuid = {workspace = true, features = ["v4"]}
 chrono = {workspace = true, features = ["clock"]}
 rigging-tls = {workspace = true}
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = {workspace = true, features = ["fs"]}
+
+[target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
+notify = {workspace = true, features = ["macos_kqueue"]}
+
 [target.'cfg(unix)'.dependencies]
 clap = {workspace = true, features = ["derive", "string"]}
 flotilla-build-features-logging = {workspace = true}
-futures.workspace = true
 rigging-stream.workspace = true
 http.workspace = true
 tempfile.workspace = true

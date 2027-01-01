@@ -102,12 +102,12 @@ use self::ports::{
 use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_resources};
 use self::state::ControllerRuntimeState;
 use self::tasks::{
-    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
-    spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task, spawn_heartbeat_task_with_credentials,
-    spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
-    spawn_periodic_task, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
-    spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep,
-    PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
+    run_artifact_gc, run_checkout_archive_gc, spawn_agent_link_attentions, spawn_aggregator_task, spawn_charter_directory_watch_task,
+    spawn_charter_head_observer_task, spawn_charter_reconciliation_task, spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task,
+    spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task, spawn_local_fulfilment_probe_task,
+    spawn_manifest_reconciler_task, spawn_named_controller, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task,
+    spawn_ssh_fulfilment_probe_task, spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests,
+    spawn_vessel_resource_samples, CheckoutArchiveRoot, CheckoutArchiveSweep,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
@@ -128,10 +128,6 @@ pub struct RuntimeOptions {
     pub namespace: String,
     pub heartbeat_interval: Duration,
     pub controller_resync_interval: Duration,
-    /// How often the local host's fulfilment facts are re-probed. Harnesses
-    /// shorten it so a kind seeded after startup is observed promptly.
-    #[builder(default = tasks::FULFILMENT_CHANGE_CHECK_INTERVAL)]
-    pub fulfilment_probe_interval: Duration,
     pub controller_supervision: ControllerSupervision,
     pub start_controllers: bool,
     /// Socket servers release restoration once their accept loop is ready.
@@ -174,7 +170,6 @@ impl Default for RuntimeOptions {
             namespace: flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE.to_string(),
             heartbeat_interval: Duration::from_secs(30),
             controller_resync_interval: Duration::from_secs(60),
-            fulfilment_probe_interval: tasks::FULFILMENT_CHANGE_CHECK_INTERVAL,
             controller_supervision: ControllerSupervision::default(),
             start_controllers: true,
             startup_ready: None,
@@ -481,6 +476,7 @@ impl DaemonRuntime {
 
         let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images);
         let local_host_reads = local_host.subscribe();
+        daemon.install_served_providers(Arc::new(local_host::Served(local_host_reads.clone())));
         daemon.install_adapter_acceptance(Arc::new(
             OwnAdapters::builder()
                 .daemon(Arc::downgrade(&daemon))
@@ -513,7 +509,6 @@ impl DaemonRuntime {
                 Some(Arc::clone(&credential_store)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
-                options.fulfilment_probe_interval,
             ),
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
@@ -601,6 +596,7 @@ impl DaemonRuntime {
                 Arc::clone(&ssh_hosts),
             ));
             tasks.push(Arc::clone(&ssh_keeper).spawn_heartbeat(Arc::clone(ssh), options.heartbeat_interval));
+            tasks.extend(Arc::clone(&ssh_keeper).spawn_vessel_retirement(Arc::clone(ssh)));
         }
         let desired_manifest_root = manifests
             .as_ref()
@@ -620,6 +616,7 @@ impl DaemonRuntime {
         }
         tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
         tasks.push(spawn_charter_head_observer_task(Arc::clone(&daemon)));
+        tasks.push(spawn_charter_directory_watch_task(&daemon));
         tasks.push(tokio::spawn(attributed(caller("inbox table"), inbox.follow())));
         if let Some(manifests) = manifests.clone() {
             if manifest_reconciler_enabled(&manifests.reconciler_root, &profile.host_id) {
@@ -631,7 +628,6 @@ impl DaemonRuntime {
                         fleet: named_fleet.clone(),
                         follow_cache: crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
                     },
-                    MANIFEST_RECONCILE_INTERVAL,
                     options.controller_supervision.clone(),
                     runtime_health.clone(),
                 ));
@@ -815,8 +811,11 @@ impl StartupRestoration {
             controller_tasks.push(AbortOnDropHandle::new(spawn_provisioned_environment_reconciliation_task(
                 Arc::clone(state),
                 options.namespace.clone(),
-                options.controller_resync_interval,
             )));
+            let samples = spawn_vessel_resource_samples(Arc::clone(state), options.controller_resync_interval);
+            controller_tasks.push(AbortOnDropHandle::new(samples));
+            let attentions = spawn_agent_link_attentions(Arc::clone(state), options.namespace.clone());
+            controller_tasks.push(AbortOnDropHandle::new(attentions));
             self.restore_credentials(state).await;
         }
         let observation_daemon = Arc::clone(daemon);
@@ -842,7 +841,6 @@ impl StartupRestoration {
             let metrics = state.controller_metrics.for_kind("CredentialDelivery");
             controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(attributed(Arc::clone(&metrics.reads), delivery.run(metrics)))));
         }
-        controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         controller_tasks.push(AbortOnDropHandle::new(remotes::spawn_remote_probe_task(Arc::clone(state), remotes::REMOTE_PROBE_INTERVAL)));
         if let Some(runtime) = &options.tender_runtime {
             let publisher = Arc::new(cleat_publications::CleatPublisher::new(
@@ -895,6 +893,8 @@ impl StartupRestoration {
             .into_iter()
             .map(AbortOnDropHandle::new),
         );
+        // Once the controllers have set where session logs ship to, which says what a vessel may still hold.
+        controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         // The guards abort all owned controllers when shutdown cancels restoration.
         futures::future::pending::<Result<(), ResourceError>>().await
     }
@@ -1112,19 +1112,19 @@ fn spawn_controller_loops(
     // #3964: each access's delivery status, removed with its place or convoy.
     controllers.extend(spawn_access_delivery_controller(&state));
     let sweeping = Arc::clone(&state);
-    controllers.push(spawn_periodic_task(
-        "requester orphan sweep",
-        access_layer::status::REQUESTER_ORPHAN_SWEEP_INTERVAL,
-        PeriodicTaskStart::AfterInterval,
-        move || {
+    // An access's release removes its requester state, and is tried until it does, but only on an
+    // SSH host that is taken up: what a host held then is looked for as it is taken up, and at the
+    // start.
+    controllers.push(tokio::spawn(attributed(caller("requester orphan sweep"), async move {
+        tasks::pass_on_changes("requester orphan sweep", sweeping.ssh_host.changes(), || {
             let state = Arc::clone(&sweeping);
             async move {
-                for error in access_layer::status::sweep_requester_orphans(&state).await {
-                    warn!(%error, "requester orphan sweep failed; will retry");
-                }
+                let errors = access_layer::status::sweep_requester_orphans(&state).await;
+                errors.is_empty().then_some(()).ok_or_else(|| errors.join("; "))
             }
-        },
-    ));
+        })
+        .await;
+    })));
     controllers
 }
 
@@ -1267,7 +1267,7 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         service,
         &state.door_changes,
     )
-    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()).hearing_room(hear_room(state)))
     {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run_with(backings, rechecks))))),
         Err(error) => {
@@ -1275,6 +1275,28 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
             None
         }
     }
+}
+
+/// One message for each report from this host's environment providers that room may have opened
+/// (#6089). Reports still unread are one: the controller tries again once for them all.
+fn hear_room(state: &Arc<ControllerRuntimeState>) -> tokio::sync::mpsc::Receiver<()> {
+    let (heard, room) = tokio::sync::mpsc::channel(1);
+    for (_, provider) in state.current_local_registry().environment_providers.iter() {
+        let Some(mut reports) = provider.room_reports() else { continue };
+        let heard = heard.clone();
+        tokio::spawn(async move {
+            loop {
+                match reports.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(())) = heard.try_send(()) {
+                    break;
+                }
+            }
+        });
+    }
+    room
 }
 
 /// The Clone controller (#3108): the single writer of this home's clone launches, cloning each
@@ -1315,6 +1337,7 @@ fn spawn_clone_controller(state: &Arc<ControllerRuntimeState>, engine: &Provisio
 fn spawn_image_inventory(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("image inventory"), async move {
         let images = state.images_once(|images| Some(images.clone())).await;
+        let store = Arc::clone(&images.cache);
         let distributor = flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
             .io(Arc::new(ports::HostImageIo::builder().cache(images.cache).build()))
             .hosts(state.daemon.resource_reads().keyed())
@@ -1324,17 +1347,24 @@ fn spawn_image_inventory(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
             .provider_instance(images.instance)
             .build();
         let reads = state.daemon.lifecycle_reads();
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        loop {
-            interval.tick().await;
-            match distributor.refresh().await {
-                Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
-                    tracing::debug!(%reason, "this host's record does not read; its images are not published");
+        let distributor = Arc::new(distributor);
+        let publish = || {
+            let (distributor, reads) = (Arc::clone(&distributor), Arc::clone(&reads));
+            async move {
+                match distributor.refresh().await {
+                    Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
+                        tracing::debug!(%reason, "this host's record does not read; its images are not published");
+                        Ok(())
+                    }
+                    published => published,
                 }
-                Err(reason) => tracing::warn!(%reason, "image availability refresh failed"),
-                Ok(_) => {}
             }
-        }
+        };
+        let follow = || {
+            let store = Arc::clone(&store);
+            async move { Ok(futures::StreamExt::ready_chunks(store.changes().await?, 64)) }
+        };
+        tasks::pass_on_followed("image availability refresh", follow, publish).await;
     }))
 }
 
@@ -1424,7 +1454,7 @@ fn spawn_terminal_controller(
         reads::StoreReads,
         terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalFollower},
     };
-    use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
+    use flotilla_provisioning::terminal_orphans::reclaim_terminal_orphans;
     use flotilla_resources::unreadable::refused_by;
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
@@ -1464,25 +1494,17 @@ fn spawn_terminal_controller(
                 caller("terminal adoption waits"),
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks),
             )));
-            let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
             let reads = state.daemon.lifecycle_reads();
-            tasks.push(spawn_periodic_task(
-                "terminal orphan sweep",
-                TERMINAL_ORPHAN_SWEEP_INTERVAL,
-                PeriodicTaskStart::AfterInterval,
-                move || {
-                    let (provider, records, reads) = (Arc::clone(&orphans), Arc::clone(&orphan_records), Arc::clone(&reads));
-                    async move {
-                        for error in sweep_terminal_orphans(&*records, &provider).await {
-                            if refused_by(reads.as_ref(), &records.codes(), &error).is_some() {
-                                debug!(%error, "terminal orphans are not swept while a launch does not read");
-                                continue;
-                            }
-                            warn!(%error, "terminal orphan sweep failed; will retry");
-                        }
-                    }
-                },
-            ));
+            let codes = records.codes();
+            let failed = move |error: &str| match refused_by(reads.as_ref(), &codes, error) {
+                Some(_) => debug!(%error, "terminal orphans are not swept while a launch does not read"),
+                None => warn!(%error, "terminal orphan sweep failed; will retry"),
+            };
+            let taken_up = tasks::environments_named([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]);
+            tasks.push(tokio::spawn(attributed(
+                caller("terminal orphan sweep"),
+                reclaim_terminal_orphans(Arc::clone(&records), Arc::clone(&provider), taken_up, failed),
+            )));
             let follower = TerminalFollower::new(Arc::clone(&provider), records, backings).with_progress(state.daemon.crew_progress());
             let following = terminal_following::follow_terminals(provider, Arc::new(follower));
             tasks.push(tokio::spawn(attributed(caller("terminal following"), following)));
@@ -1505,7 +1527,7 @@ fn spawn_feeder_controller(
 ) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{
         controller::Controller,
-        feeder_actuator::{FeederActuator, FeederProbe, FEEDER_PROBE_EVERY},
+        feeder_actuator::{FeederActuator, FeederExits},
     };
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
@@ -1527,8 +1549,8 @@ fn spawn_feeder_controller(
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
             tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), provider.retry_on_take_up(rechecks))));
-            let probe = FeederProbe::new(provider, records, backings);
-            tasks.push(tokio::spawn(attributed(caller("FeederProbe"), probe.run(FEEDER_PROBE_EVERY))));
+            let exits = FeederExits::new(provider, records, backings);
+            tasks.push(tokio::spawn(attributed(caller("FeederExits"), exits.run())));
             Some(tokio::spawn(counted(state, "engine Process", reported(controller.run_with(backing_events, recheck_events)))))
         }
         Err(error) => {
@@ -1572,7 +1594,8 @@ fn spawn_checkout_controller(
         home,
         engine.checkout_facts.clone(),
     )
-    .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }));
+    .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }))
+    .telling(state.daemon.attentions(), state.namespace.clone());
     let actuator = Arc::new(actuator);
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.

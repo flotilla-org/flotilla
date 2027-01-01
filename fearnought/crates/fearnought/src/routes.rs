@@ -18,6 +18,7 @@ use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::{Encoding, Wire};
 use serde::Deserialize;
 use serde_json::{from_value, json, to_value, Value};
+use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -352,6 +353,8 @@ enum Until {
     /// The feeder's first thread, or its exit: a caller can then give that
     /// thread a run.
     Declared,
+    /// The feeder's exit.
+    Exited,
 }
 
 async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeeder>) -> Response {
@@ -364,15 +367,20 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
         _ => return refuse(StatusCode::BAD_REQUEST, "name the feeder by argv or command, one of them"),
     };
     match Feeder::spawn(&server, argv, asked.cwd, asked.env).await {
-        Ok(feeder) => (StatusCode::CREATED, entry_once(&feeder, asked.until).await).into_response(),
+        Ok(feeder) => (StatusCode::CREATED, entry_once(&server, &feeder, asked.until).await).into_response(),
         Err(error) => refuse(StatusCode::BAD_REQUEST, format!("the feeder didn't start: {error}")),
     }
 }
 
 /// `feeder`'s entry once it is `until`.
-async fn entry_once(feeder: &Feeder, until: Option<Until>) -> Response {
+async fn entry_once(server: &Server, feeder: &Feeder, until: Option<Until>) -> Response {
     match until {
         Some(Until::Declared) => feeder.until_declared().await,
+        // The server stops its feeders only once its requests are answered.
+        Some(Until::Exited) => select! {
+            () = feeder.until_exited() => {}
+            () = server.until_closed() => return refuse(StatusCode::SERVICE_UNAVAILABLE, "the server is stopping"),
+        },
         None => {}
     }
     Json(feeder.entry()).into_response()
@@ -385,7 +393,7 @@ struct ReadFeeder {
 
 async fn feeder(State(server): State<Arc<Server>>, Path(id): Path<u64>, Query(asked): Query<ReadFeeder>) -> Response {
     match server.feeders().into_iter().find(|feeder| feeder.id == id) {
-        Some(feeder) => entry_once(&feeder, asked.until).await,
+        Some(feeder) => entry_once(&server, &feeder, asked.until).await,
         None => refuse(StatusCode::NOT_FOUND, format!("no feeder {id}")),
     }
 }

@@ -496,6 +496,12 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.vanish(environment))
     }
 
+    /// Each vendor's machine holds at most `backings` at once: see
+    /// [`DummyEnvironmentFactory::limit_room`].
+    pub fn limit_room(&self, backings: Option<u64>) {
+        self.each().for_each(|vendor| vendor.limit_room(backings));
+    }
+
     /// The cloud vendor makes a backing labelled `label` for another of its clients: this daemon is
     /// told nothing of it.
     pub fn make_untold(&self, label: &str) {
@@ -516,6 +522,11 @@ impl DummyVendor {
     /// Stop `environment`'s backing. False when no vendor holds it running.
     pub fn stop(&self, environment: &str) -> bool {
         self.each().any(|vendor| vendor.stop(environment))
+    }
+
+    /// Start `environment`'s stopped backing again. False when no vendor holds it stopped.
+    pub fn start(&self, environment: &str) -> bool {
+        self.each().any(|vendor| vendor.start(environment))
     }
 
     /// Kill `environment`'s processes for memory, as its engine's kernel does, so its backing

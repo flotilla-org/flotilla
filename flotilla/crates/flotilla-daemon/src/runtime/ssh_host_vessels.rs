@@ -727,9 +727,9 @@ impl SshHostVessels {
     }
 
     /// Remove a vessel: its forwards, its agent and its directories. An agent
-    /// that is stopped or unreachable is logged and does not block teardown;
-    /// a later [`SshHostVessels::retire_absent`] retries the host cleanup.
-    pub(super) async fn retire(&self, profile: &SshHostProfile, vessel: &str) {
+    /// that is stopped or unreachable is logged and does not block teardown:
+    /// refused, it is left to a later [`SshHostVessels::retire_absent`].
+    pub(super) async fn retire(&self, profile: &SshHostProfile, vessel: &str) -> Result<(), String> {
         let key = VesselKey::new(&profile.environment_id, vessel);
         let slot = {
             let mut vessels = self.vessels.lock().await;
@@ -741,27 +741,32 @@ impl SshHostVessels {
                 access.handle.close().await;
             }
         }
-        match VesselPaths::new(&profile.env_bag, &key) {
+        let cleaned = match VesselPaths::new(&profile.env_bag, &key) {
             Ok(paths) => {
                 let store = SharedStore::new(paths.store.clone());
-                if let Err(error) =
-                    retire_host_agent(profile.runner.as_ref(), &paths.agent, std::slice::from_ref(&paths.state), Some(&store)).await
-                {
-                    warn!(environment = %key.environment, %vessel, %error, "vessel agent cleanup failed; continuing teardown");
-                }
+                retire_host_agent(profile.runner.as_ref(), &paths.agent, std::slice::from_ref(&paths.state), Some(&store)).await
             }
-            Err(error) => warn!(environment = %key.environment, %vessel, %error, "vessel paths unavailable; continuing teardown"),
+            Err(error) => Err(format!("vessel paths unavailable: {error}")),
+        };
+        if let Err(error) = &cleaned {
+            warn!(environment = %key.environment, %vessel, %error, "vessel agent cleanup failed; continuing teardown");
         }
         if let Err(error) = self.sockets.remove_vessel(&profile.environment_id, vessel).await {
             warn!(environment = %key.environment, %vessel, %error, "vessel daemon socket removal failed");
         }
         let _ = std::fs::remove_dir_all(self.local_root.join(key.directory()));
         info!(environment = %key.environment, %vessel, "vessel agent retired");
+        cleaned
+    }
+
+    /// Whether `vessel` was retired on `environment` and is not admitted again.
+    pub(super) async fn is_retired(&self, environment: &str, vessel: &str) -> bool {
+        self.retired.lock().await.iter().any(|key| key.environment == environment && key.vessel == vessel)
     }
 
     /// Retire every vessel of `profile`'s host that `live` does not hold live: those this
     /// controller prepared, and those it finds marked on the host, which a restarted controller
-    /// never prepared. Vessels live again are admitted.
+    /// never prepared. Vessels live again are admitted. Refused while any is still marked there.
     pub(super) async fn retire_absent(&self, profile: &SshHostProfile, live: &dyn LiveVessels) -> Result<(), String> {
         let environment = profile.environment_id.to_string();
         let retired = self.retired.lock().await.iter().filter(|key| key.environment == environment).map(|key| key.vessel.clone()).collect();
@@ -773,8 +778,9 @@ impl SshHostVessels {
         let known = prepared.difference(&held).cloned().collect::<BTreeSet<_>>();
         // Vessels this controller prepared are retired even when the host's
         // markers cannot be listed; the next pass retries the listing.
+        let mut cleaned = Ok(());
         for vessel in &known {
-            self.retire(profile, vessel).await;
+            cleaned = cleaned.and(self.retire(profile, vessel).await);
         }
         let marked = self
             .marked(profile)
@@ -785,9 +791,9 @@ impl SshHostVessels {
             .collect::<BTreeSet<_>>();
         let held = live.live(&marked).await?;
         for vessel in marked.difference(&held) {
-            self.retire(profile, vessel).await;
+            cleaned = cleaned.and(self.retire(profile, vessel).await);
         }
-        Ok(())
+        cleaned
     }
 
     /// Environment teardown: retire every vessel this controller knows on it.
@@ -796,7 +802,8 @@ impl SshHostVessels {
         let known =
             self.vessels.lock().await.keys().filter(|key| key.environment == environment).map(|key| key.vessel.clone()).collect::<Vec<_>>();
         for vessel in known {
-            self.retire(profile, &vessel).await;
+            // Told there, and its marker found again by [`Self::retire_absent`].
+            let _ = self.retire(profile, &vessel).await;
         }
     }
 

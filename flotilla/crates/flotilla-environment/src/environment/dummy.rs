@@ -189,6 +189,8 @@ pub enum DummyVendorChange {
     Stopped { id: String },
     /// Its processes were killed for memory, and it stopped.
     KilledForMemory { id: String },
+    /// The vendor started it again.
+    Started { id: String },
     /// A command inside it changed its files.
     Files { id: String, change: DummyFileChange },
     /// Counts carried over from backings no longer held, added to those the other changes make.
@@ -238,6 +240,9 @@ pub struct DummyEnvironmentProvider {
     /// does the rest, as a drydockd does.
     making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
+    /// The backings the vendor's machine holds at once; any number while none.
+    room: Mutex<Option<u64>>,
+    room_reports: tokio::sync::broadcast::Sender<()>,
     exiting: Mutex<Option<String>>,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     losing_answer: Arc<Mutex<Option<LaunchAnswer>>>,
@@ -246,6 +251,7 @@ pub struct DummyEnvironmentProvider {
     destroyed_counter: Arc<AtomicU64>,
     observed_counter: Arc<AtomicU64>,
     vanished: AtomicU64,
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 }
 
 impl DummyEnvironmentProvider {
@@ -259,6 +265,8 @@ impl DummyEnvironmentProvider {
             handles: Mutex::new(HashMap::new()),
             making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
+            room: Mutex::default(),
+            room_reports: tokio::sync::broadcast::channel(8).0,
             exiting: Mutex::default(),
             holding_directories: Arc::default(),
             losing_answer: Arc::default(),
@@ -267,6 +275,7 @@ impl DummyEnvironmentProvider {
             destroyed_counter: Arc::default(),
             observed_counter: Arc::default(),
             vanished: AtomicU64::new(0),
+            changes: tokio::sync::broadcast::Sender::new(64),
         }
     }
 
@@ -310,7 +319,7 @@ impl DummyEnvironmentProvider {
         let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
         let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
         let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
-        let breaks = Arc::<AtomicU64>::default();
+        let breaks = Arc::<tokio::sync::watch::Sender<u64>>::default();
         let losing =
             Arc::new(LostAnswers { losing: Arc::clone(&self.losing_answer), link: Arc::clone(&link), breaks: Arc::clone(&breaks) });
         let runner = Arc::new_cyclic(|this| DummyCommandRunner {
@@ -378,12 +387,17 @@ impl DummyEnvironmentProvider {
             }
             DummyVendorChange::Stopped { id } => {
                 if let Some(handle) = held(&id) {
-                    handle.vendor.store(STOPPED, Ordering::Release);
+                    handle.set(STOPPED);
                 }
             }
             DummyVendorChange::KilledForMemory { id } => {
                 if let Some(handle) = held(&id) {
-                    handle.vendor.store(KILLED_FOR_MEMORY, Ordering::Release);
+                    handle.set(KILLED_FOR_MEMORY);
+                }
+            }
+            DummyVendorChange::Started { id } => {
+                if let Some(handle) = held(&id) {
+                    handle.set(RUNNING);
                 }
             }
             DummyVendorChange::Files { id, change } => {
@@ -477,6 +491,7 @@ impl DummyEnvironmentProvider {
             return false;
         }
         handle.agent.link.send_replace(Link::Gone);
+        handle.agent.end_connection();
         self.vanished.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
         {
@@ -488,7 +503,37 @@ impl DummyEnvironmentProvider {
         if let Some(cleanup) = &self.cleanup {
             cleanup(handle.id.as_str());
         }
+        self.changed(&handle.id);
+        let _ = self.room_reports.send(());
         true
+    }
+
+    fn changed(&self, id: &EnvironmentId) {
+        // No receiver is no one to tell.
+        let _ = self.changes.send(Some(id.clone()));
+    }
+
+    /// The vendor's machine holds at most `backings` at once; none for any number. A machine of
+    /// none holds no environment, however long it is waited for. Room made by raising it is
+    /// reported, as a backing that vanishes is; what the daemon destroys itself is not.
+    pub fn limit_room(&self, backings: Option<u64>) {
+        *self.room.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = backings;
+        let _ = self.room_reports.send(());
+    }
+
+    /// Refuses a new backing the vendor's machine has no room for.
+    fn refused_for_room(&self) -> Result<(), super::EnvironmentProvisionError> {
+        let Some(limit) = *self.room.lock().unwrap_or_else(std::sync::PoisonError::into_inner) else { return Ok(()) };
+        if limit == 0 {
+            return Err("this environment asks for more memory than the dummy machine has".to_owned().into());
+        }
+        let held = self.handles().values().filter(|handle| handle.held()).count() as u64;
+        if held < limit {
+            return Ok(());
+        }
+        Err(super::EnvironmentProvisionError::Held(format!(
+            "the dummy machine is full: this environment asks for 1 backing's room and {held} of {limit} are taken"
+        )))
     }
 
     /// The devices `environment`'s backing was given; empty when the vendor holds no such backing.
@@ -515,9 +560,24 @@ impl DummyEnvironmentProvider {
         let Some(handle) = self.backing(environment) else { return false };
         let ended = handle.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
         if ended {
+            handle.set(state);
             self.record(change(handle.id.to_string()));
+            self.changed(&handle.id);
         }
         ended
+    }
+
+    /// The vendor starts `environment`'s stopped backing again, with the files it held. False when it
+    /// holds no such backing, or one that runs.
+    pub fn start(&self, environment: &str) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        if handle.vendor.load(Ordering::Acquire) == RUNNING {
+            return false;
+        }
+        handle.set(RUNNING);
+        self.record(DummyVendorChange::Started { id: handle.id.to_string() });
+        self.changed(&handle.id);
+        true
     }
 
     /// The daemon's next `times` commands in `environment`'s backing that contain `naming` do not
@@ -544,7 +604,10 @@ impl DummyEnvironmentProvider {
     /// there to ask anything of. False when the vendor holds no such backing.
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        handle.agent.silent.send_replace(silent);
+        // An agent that answers no ping has its connection ended.
+        if !handle.agent.silent.send_replace(silent) && silent {
+            handle.agent.end_connection();
+        }
         true
     }
 
@@ -566,7 +629,7 @@ impl DummyEnvironmentProvider {
         let Some(handle) = self.backing(environment) else { return false };
         let link = if dropped { Link::Dropped } else { Link::Up };
         if handle.agent.link.send_replace(link) == Link::Up && dropped {
-            handle.agent.breaks.fetch_add(1, Ordering::Relaxed);
+            handle.agent.end_connection();
         }
         true
     }
@@ -596,6 +659,13 @@ impl DummyEnvironmentProvider {
     /// vendor keeps the backing, stopped, and says so in its answer, as a drydock does.
     pub fn exit_agents(&self, saying: Option<&str>) {
         *self.exiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = saying.map(str::to_owned);
+    }
+
+    /// Which backing has any of `devices`, each given to one at a time.
+    fn device_holder(&self, devices: &[String]) -> Option<String> {
+        let handles = self.handles();
+        let holder = handles.values().find(|held| held.held() && devices.iter().any(|device| held.devices().contains(device)))?;
+        Some(format!("{} holds {}", holder.id, devices.join(" ")))
     }
 
     /// While set, the vendor refuses to realise any new backing.
@@ -662,11 +732,23 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     async fn detect_readiness(&self) -> super::ProviderReadiness {
         super::ProviderReadiness::Ready
     }
+    fn changes(&self) -> Option<super::EnvironmentChanges> {
+        Some(self.changes.subscribe())
+    }
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
     }
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        Some(self.room_reports.subscribe())
+    }
     fn offered_devices(&self) -> Option<Vec<String>> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.behaviour.devices.clone())
+    }
+    async fn room(&self, ask: &super::RoomAsk) -> super::Room {
+        match self.device_holder(&ask.vessel.devices) {
+            Some(holder) => super::Room::No { reason: holder, lasting: false },
+            None => super::Room::Yes,
+        }
     }
     fn inventory_is_shared(&self) -> bool {
         self.class == DummyEnvironmentClass::CloudSandbox
@@ -736,12 +818,12 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
         environment.insert("HOME".into(), DUMMY_HOME.into());
         if self.class == DummyEnvironmentClass::CloudSandbox && !opts.devices.is_empty() {
-            let holder = self.handles().values().find(|held| opts.devices.iter().any(|device| held.devices().contains(device))).cloned();
-            if let Some(holder) = holder {
-                return Err(super::EnvironmentProvisionError::Held(format!("{} holds {}", holder.id, opts.devices.join(" "))));
+            if let Some(holder) = self.device_holder(&opts.devices) {
+                return Err(super::EnvironmentProvisionError::Held(holder));
             }
             environment.insert(DUMMY_DEVICES_ENV.into(), opts.devices.join(" "));
         }
+        self.refused_for_room()?;
         let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         if !self.behaviour.realise_delay.is_zero() {
             self.making().insert(id.clone(), Arc::clone(&handle));
@@ -884,6 +966,10 @@ impl LocalImageCache for DummyImageCache {
         Ok(BTreeSet::new())
     }
 
+    async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
+        Ok(Box::pin(futures::stream::pending()))
+    }
+
     async fn remove(&self, _digest: &str) -> Result<(), String> {
         Ok(())
     }
@@ -934,6 +1020,8 @@ enum Link {
     Up,
     /// Its vendor [dropped](DummyEnvironmentProvider::drop_link) it.
     Dropped,
+    /// The backing stopped: it holds its files, and runs nothing.
+    Stopped,
     /// The backing vanished.
     Gone,
 }
@@ -943,6 +1031,7 @@ impl Link {
         match self {
             Link::Up => Ok(()),
             Link::Dropped => Err("operation was canceled".into()),
+            Link::Stopped => Err("the vessel is stopped: connection refused".into()),
             Link::Gone => Err("the vessel is gone: connection refused".into()),
         }
     }
@@ -963,7 +1052,7 @@ pub enum LaunchAnswer {
 struct LostAnswers {
     losing: Arc<Mutex<Option<LaunchAnswer>>>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
-    breaks: Arc<AtomicU64>,
+    breaks: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl LostAnswers {
@@ -971,7 +1060,7 @@ impl LostAnswers {
         let lost = self.losing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_if(|losing| *losing == answer).is_some();
         if lost {
             self.link.send_replace(Link::Dropped);
-            self.breaks.fetch_add(1, Ordering::Relaxed);
+            self.breaks.send_modify(|breaks| *breaks += 1);
         }
         lost
     }
@@ -1052,7 +1141,7 @@ struct DummyAgentState {
     silent: tokio::sync::watch::Sender<bool>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
     /// How often the link broke, each time ending the connection it carried.
-    breaks: Arc<AtomicU64>,
+    breaks: Arc<tokio::sync::watch::Sender<u64>>,
     losing: Arc<LostAnswers>,
     /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
@@ -1068,6 +1157,11 @@ impl DummyAgentState {
             Ok(()) => self.reach(),
             Err(_) => Err(format!("no hello from the vessel agent within {AGENT_HELLO:?}")),
         }
+    }
+
+    /// The connection it is reached by ends.
+    fn end_connection(&self) {
+        self.breaks.send_modify(|breaks| *breaks += 1);
     }
 
     /// Refuses an operation while the link does not carry it.
@@ -1090,7 +1184,10 @@ struct DummyVesselAgent {
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
     fn connection(&self) -> u64 {
-        self.state.breaks.load(Ordering::Relaxed)
+        *self.state.breaks.borrow()
+    }
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.state.breaks.subscribe())
     }
     async fn ready(&self) -> Result<(), VesselError> {
         Ok(self.state.hello().await?)
@@ -1310,6 +1407,12 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// Runs or stops it, and its link with it: nothing in a stopped backing answers the daemon.
+    fn set(&self, vendor: u8) {
+        self.vendor.store(vendor, Ordering::Release);
+        self.agent.link.send_replace(if vendor == RUNNING { Link::Up } else { Link::Stopped });
+    }
+
     /// The devices it was given, while the vendor holds it.
     fn devices(&self) -> Vec<String> {
         let given = self.environment.get(DUMMY_DEVICES_ENV).filter(|_| self.held());
@@ -1319,7 +1422,7 @@ impl DummyEnvironment {
     /// What the vendor reports of the backing's memory, in the vendor's own form: a Docker engine
     /// states both limits and a full account of an exit; a drydockd states what its engine does,
     /// here no swap limit, and a memory kill beside the exit code.
-    fn resources(&self, vendor: u8) -> flotilla_protocol::EnvironmentRuntimeObservation {
+    fn used(&self, vendor: u8) -> flotilla_protocol::EnvironmentRuntimeObservation {
         use flotilla_protocol::{EnvironmentExitCause, EnvironmentMemoryLimits, EnvironmentTermination};
         let killed = vendor == KILLED_FOR_MEMORY;
         let running = vendor == RUNNING;
@@ -1392,6 +1495,9 @@ impl ProvisionedEnvironment for DummyEnvironment {
     fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
         self.mounts.clone()
     }
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        self.held().then(|| self.used(self.vendor.load(Ordering::Acquire)))
+    }
     async fn observe(&self) -> super::ProviderObservation {
         self.observed_count.fetch_add(1, Ordering::Relaxed);
         let vendor = self.vendor.load(Ordering::Acquire);
@@ -1415,7 +1521,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
                 _ => super::ObservationState::Running,
             }
         };
-        super::ProviderObservation { runtime: self.held().then(|| self.resources(vendor)), ..super::ProviderObservation::new(state) }
+        super::ProviderObservation { runtime: self.held().then(|| self.used(vendor)), ..super::ProviderObservation::new(state) }
     }
 
     async fn detect_readiness(&self) -> super::ProviderReadiness {

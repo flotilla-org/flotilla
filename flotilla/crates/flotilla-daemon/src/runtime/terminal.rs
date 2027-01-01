@@ -51,7 +51,7 @@ use super::agent_exit::{exited_at_every_launch, gave_up};
 use super::crew_launch::{
     added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
 };
-use super::environments::backing_gone_now;
+use super::environments::{backing_gone_now, not_removed};
 use super::last_output::last_output;
 use super::launch_asks::{after_failure, connection, SessionAsk};
 use super::restore::{rebuild_home, Launching};
@@ -1091,15 +1091,24 @@ impl TerminalProvider for TerminalControllerRuntime {
     }
 
     async fn kill(&self, launch: &TerminalRecord, session_id: &str) -> Result<(), String> {
-        self.kill_session(session_id, launch).await
+        match self.kill_session(session_id, launch).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String> {
-        TerminalControllerRuntime::remove_exit_receipt(self, launch).await
+        match TerminalControllerRuntime::remove_exit_receipt(self, launch).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
-        self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await
+        match self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(not_removed(&self.state, &launch.environment, error).await),
+        }
     }
 
     fn forget(&self, name: &str) {

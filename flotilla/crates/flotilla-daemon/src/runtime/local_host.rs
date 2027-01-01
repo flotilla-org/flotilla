@@ -32,6 +32,16 @@ pub(super) struct LocalHost {
 /// The current [`LocalHost`], read by each pass that needs it.
 pub(super) type LocalHostReads = watch::Receiver<Arc<LocalHost>>;
 
+/// The providers of the host as it is now.
+pub(super) struct Served(pub(super) LocalHostReads);
+
+impl flotilla_core::in_process::ServedProviders for Served {
+    fn provider(&self, instance: &str) -> Option<Arc<dyn flotilla_environment::environment::EnvironmentProvider>> {
+        let host = self.0.borrow();
+        host.registry.environment_providers.select(instance).map(|(_, provider)| Arc::clone(provider))
+    }
+}
+
 impl LocalHost {
     /// The host as startup found it, with the end its follower publishes changes through.
     pub(super) fn published(

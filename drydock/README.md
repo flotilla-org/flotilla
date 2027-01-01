@@ -308,6 +308,14 @@ machine, for any caller, through any instance:
  "reason": "b3-engine's machine has 4 GiB of memory free and this environment asks for 8 GiB: 3 environments hold 48 GiB of its 52 GiB"}
 ```
 
+`quota_exhausted` also says what there was no room for, dimension by dimension,
+where drydockd counts it (memory and devices), beside `reason`:
+
+```json
+"refusals": [{"provider": "b3-engine", "dimension": "memory", "asked": 8589934592, "free": 4294967296,
+  "reason": "memory: 4 GiB free, 8 GiB asked"}]
+```
+
 - **The machine** is what the `parent` keys lead to: an `ssh_host` instance and the
   engines whose parent it is are one machine. drydockd learns it from nothing
   else, so give an engine on an `ssh_host` machine that parent, even when it could
@@ -323,6 +331,9 @@ machine, for any caller, through any instance:
 - **A machine that cannot enforce limits** grants a vessel the whole of itself. The
   vessel is placed only when drydock has nothing there, and nothing is placed
   beside it.
+- **A size the machine could never hold**, more than its ceiling (times the
+  most it may be overcommitted), is `refused` rather than `quota_exhausted`, as is
+  a device's memory asked beyond the device's own: waiting will not help.
 - **Memory that cannot be read** is never counted as none. An environment with no
   limit drydock can read, or an instance on the machine that does not answer,
   refuses the provision, saying which.
@@ -356,6 +367,46 @@ instance's own environments were granted, and leave it out when a size cannot be
 read. `machine_memory` states the ceiling. No other module is refused this way: a
 vendor's capacity is the vendor's, and an environment in a
 [carried instance](#carried-instances) takes memory its parent environment holds.
+
+### Asking for room
+
+`POST /v1/providers/{provider}/can-take` says whether a provision would be taken now, without
+making or holding anything. Its body is the `size`, `devices` and `overcommit` of a provision
+request (a whole provision request is one too), and in `beside` the sizes and devices of any
+others the client means to put on the instance, which must fit together. With the `label` of an
+environment the client has there already, the answer is `yes` however full the instance is, as a
+provision of it is:
+
+```json
+{"size": {"cpus": 2, "memory_bytes": 6442450944}, "beside": [{"size": {"cpus": 1, "memory_bytes": 1073741824}}]}
+{"answer": "no",
+ "reason": "box's machine has 4 GiB of memory free and this environment asks for 6 GiB: 2 environments hold 10 GiB of its 14 GiB",
+ "refusals": [{"provider": "box", "dimension": "memory", "asked": 6442450944, "free": 4294967296,
+  "reason": "memory: 4 GiB free, 6 GiB asked"}]}
+```
+
+`refusals` has an item for each thing refused. Its `dimension` is `memory`, `cpu`, `disk`,
+`environments` or a device's name, and others may be added. `asked` and `free` are bytes or a count,
+each left out where there is no such number. The answer is `no` when anything is refused, else
+`unknown` when anything is not known, else `yes`.
+
+- **`yes` and `no`** for a machine's memory and for devices come from the accounting that admits
+  a provision, and a `no` has the reason the provision would be refused with. `lasting` marks a
+  `no` that no environment's end would change. A `yes` holds nothing, so another provision may
+  take the room first.
+- **At a vendor**, which admits for itself, the answer compares the request with the limits and
+  use its quota reports.
+- **`unknown`** is for what drydockd can't know: a vendor that reports no limits, one that did
+  not answer, a carried instance. A provision may be taken or refused.
+
+An older drydockd has no such route and answers 404.
+
+**Waiting for room.** `GET /v1/room` is a stream, one JSON record a line, such as
+`{"provider": "b3-engine"}`, sent each time room may have opened on a machine: an
+environment of any caller is gone, or a provision failed and gave back what it had
+set aside. It names a provider of that machine which the caller may use, and
+nothing about whose room it was. A caller answered `quota_exhausted` asks again
+on a record, and after reconnecting, since records are not kept.
 
 ### Devices
 
@@ -895,6 +946,11 @@ Wire conventions chosen for this first protocol version:
   stated for the first time, or differs from the one stated before, emits
   `size_changed` with that size, not another running event; a size no longer
   stated emits nothing.
+- A `declared` event says that what its provider declares in `GET /v1/providers`
+  changed: its readiness, say, or the devices it lends. It names no environment
+  (`id` is empty) and is live only: read the provider once the stream is open, and
+  again at each such event. A server that sends them says `tells_declarations` in
+  `/v1/hello`; nothing has to poll it.
 - Retry hints are whole seconds. Modules do not retry. Capability flags govern
   optional suspend/resume, pause, export, exec, usage and quota operations.
   Pause stops an environment with its memory held where it runs, beside a
@@ -917,7 +973,7 @@ suspend/resume/pause/exec/export (POST) append their operation after `/{id}`.
 Provider-level prepare, credential, usage and quota stay directly under
 `/v1/providers/{provider}`. IDs such as `usage` and `quota` therefore remain opaque
 without colliding with provider-level operations. There are no route aliases.
-Hosts serve every route except the server-only credential and event extensions.
+Hosts serve every route except the server-only credential, can-take and event extensions.
 
 Absent optional fields are omitted from JSON; readers accept both a missing field
 and `null` as absent. Unknown object fields are ignored for additive compatibility. Unknown

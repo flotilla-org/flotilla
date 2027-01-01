@@ -231,12 +231,17 @@ fn in_a_drydock(name: &str, needs: &[&str]) -> CommandAction {
     start
 }
 
-/// Why a preview rules the drydock's kind out for weaving; empty where it does not.
-async fn ruled_out(daemon: &TestDaemon) -> String {
+/// The preview of a start weaving in the drydock.
+async fn previewed(daemon: &TestDaemon) -> ConvoyPreview {
     let CommandAction::ConvoyStart { intent } = in_a_drydock("weaver", &[WEAVE]) else { panic!("a start") };
     let previewed = daemon.execute(CommandAction::ConvoyPreview { intent }).await;
     let CommandValue::ConvoyPreviewed { preview } = previewed else { panic!("a preview: {previewed:?}") };
-    let preview: ConvoyPreview = serde_json::from_value(preview).expect("a preview");
+    serde_json::from_value(preview).expect("a preview")
+}
+
+/// Why a preview rules the drydock's kind out for weaving; empty where it does not.
+async fn ruled_out(daemon: &TestDaemon) -> String {
+    let preview = previewed(daemon).await;
     assert_eq!(preview.ready, preview.refusals.is_empty(), "{preview:?}");
     preview.refusals.into_iter().map(|refusal| refusal.reason).collect()
 }
@@ -292,6 +297,11 @@ async fn a_drydocks_device_goes_to_the_crew_that_holds_its_unit() {
     tokio::time::sleep(Duration::from_secs(300)).await;
     let waiting = explain(&daemon, &second).await.waiting_vessels;
     assert!(waiting.values().any(|reason| reason.contains(LOOM)), "{waiting:?}");
+    // #6076: a preview says what the drydock said of its room.
+    let preview = previewed(&daemon).await;
+    let placement = preview.fields.iter().find(|field| field.name == "placement").expect("a placement");
+    let full = format!("no room: {holder} holds example/loom=0");
+    assert!(preview.ready && placement.notes.iter().any(|note| note.ends_with(&full)), "{full}: {preview:?}");
     daemon.execute(CommandAction::ConvoyAbandon { namespace: None, name: names[1].clone(), reason: "done".into() }).await;
     wait_running(&daemon, &second).await;
 }

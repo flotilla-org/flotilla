@@ -1125,7 +1125,8 @@ impl fmt::Display for WorkPhase {
 }
 
 /// One row of the [`QueryId::Convoys`] result set.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[derive(flotilla_schema::Describe)]
 pub enum SurfaceState {
@@ -1173,7 +1174,8 @@ impl SurfaceState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(rename_all = "snake_case")]
 #[derive(flotilla_schema::Describe)]
 pub enum HandledRung {
@@ -1281,7 +1283,8 @@ pub struct ConvoyIssueRow {
     pub state: IssueState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Describe, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct ConvoySubjectRow {
     pub subject: crate::Subject,
     pub relationship: crate::Relationship,

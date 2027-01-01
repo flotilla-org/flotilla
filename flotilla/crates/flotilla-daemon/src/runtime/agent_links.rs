@@ -16,7 +16,7 @@ use flotilla_resources::{
 };
 
 /// How long a vessel's agent goes without answering before a person is told. A link that drops is
-/// usually back within a minute or two: the supervisor and the next pass both reconnect.
+/// usually back within a minute or two: its supervisor and the retried look both reconnect.
 pub(super) const TOLD_AFTER: chrono::Duration = chrono::Duration::minutes(10);
 
 /// The agent of an environment, or of one vessel in an SSH host's, whose vessels each have one.
@@ -39,16 +39,26 @@ enum Link {
 
 /// How each vessel agent last looked at answered: what this process saw, so a restart counts anew.
 #[derive(Default)]
-pub(super) struct AgentLinks(Mutex<BTreeMap<AgentOf, Link>>);
+pub(super) struct AgentLinks {
+    links: Mutex<BTreeMap<AgentOf, Link>>,
+    /// Marked at each look that failed, and as a link comes back up or is forgotten: what
+    /// [`tell`](Self::tell) tells may have changed.
+    changed: tokio::sync::Notify,
+}
 
 impl AgentLinks {
     fn links(&self) -> MutexGuard<'_, BTreeMap<AgentOf, Link>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.links.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The agent answers: whether it was last seen not to.
     pub(super) fn up(&self, environment: &str, vessel: Option<&str>) -> bool {
-        matches!(self.links().insert(agent_of(environment, vessel), Link::Up), Some(Link::Down { .. }))
+        let known = self.links().insert(agent_of(environment, vessel), Link::Up);
+        // One not seen before may have been told of by an earlier daemon.
+        if !matches!(known, Some(Link::Up)) {
+            self.changed.notify_one();
+        }
+        matches!(known, Some(Link::Down { .. }))
     }
 
     pub(super) fn down(&self, environment: &str, vessel: Option<&str>, reason: &str) {
@@ -60,11 +70,22 @@ impl AgentLinks {
             Link::Up => now,
         };
         *link = Link::Down { since, last: now, reason: reason.to_owned() };
+        self.changed.notify_one();
     }
 
     /// Forgets the agent of an environment, or of a vessel, that is gone.
     pub(super) fn forget(&self, environment: &str, vessel: Option<&str>) {
         self.links().remove(&agent_of(environment, vessel));
+        self.changed.notify_one();
+    }
+
+    pub(super) fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.changed.notified()
+    }
+
+    /// Whether `vessel` has an agent of its own that was last seen not to answer.
+    pub(super) fn is_down(&self, vessel: &str) -> bool {
+        self.links().iter().any(|(agent, link)| agent.vessel.as_deref() == Some(vessel) && matches!(link, Link::Down { .. }))
     }
 
     /// Why `environment`'s agent did not answer when it was last looked at, if it did not.

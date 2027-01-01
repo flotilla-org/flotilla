@@ -69,10 +69,10 @@ async fn direct_admission_contract_success_and_duplicate() {
             adopted_checkout: Some(Box::new(temp.path().to_path_buf())),
         })
         .build();
-    let ada = By::person("ada");
+    let (ada, bob) = (By::person("ada"), By::person("bob"));
     let (first, duplicate) = tokio::join!(
         asking(ada.clone(), actions.execute_action_convoy_create(1, &command)),
-        asking(By::person("bob"), actions.execute_action_convoy_create(2, &command))
+        asking(bob.clone(), actions.execute_action_convoy_create(2, &command))
     );
     assert_eq!(first.unwrap(), 1);
     assert_eq!(duplicate.unwrap(), 2);
@@ -83,14 +83,24 @@ async fn direct_admission_contract_success_and_duplicate() {
             matches!(own.as_slice(), [DaemonEvent::CommandStarted { node_id, .. }, DaemonEvent::CommandFinished { .. }] if node_id == &node)
         );
     }
-    assert_eq!(
-        events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::ConvoyCreated { .. }, .. })).count(),
-        1
-    );
-    assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
+    let finished = |wanted: fn(&CommandValue) -> bool| -> Vec<u64> {
+        let finished = events.iter().filter_map(|e| match e {
+            DaemonEvent::CommandFinished { command_id, result, .. } if wanted(result) => Some(*command_id),
+            _ => None,
+        });
+        finished.collect()
+    };
+    let created = finished(|result| matches!(result, CommandValue::ConvoyCreated { .. }));
+    let refused = finished(|result| matches!(result, CommandValue::Error { message } if message.contains("already exists")));
+    // Either of the two may be admitted first (#6091). The convoy is made by whoever asked for that one.
+    let maker = match (created.as_slice(), refused.as_slice()) {
+        ([1], [2]) => ada,
+        ([2], [1]) => bob,
+        other => panic!("one is created and the other refused, not {other:?}"),
+    };
     let convoys = engine.convoys.listed();
     assert_eq!(convoys.len(), 1);
-    assert_eq!(convoys[0].launch.made_by, ada);
+    assert_eq!(convoys[0].launch.made_by, maker);
     assert_eq!(
         convoys[0].launch.admission.as_ref().expect("started").inputs["task"],
         flotilla_resources::InputValue::String("preserve me".into())

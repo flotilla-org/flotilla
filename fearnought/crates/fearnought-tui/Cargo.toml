@@ -1,0 +1,22 @@
+[package]
+name = "fearnought-tui"
+version = "0.1.0"
+description = "A terminal front end to Agent View conversations: a ratatui component, and the program round it"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+base64.workspace = true
+conversation-events.workspace = true
+crossterm.workspace = true
+fearnought-client.workspace = true
+ratatui = {workspace = true, features = ["crossterm"]}
+rich-text.workspace = true
+serde_json.workspace = true
+surface.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+uuid = {workspace = true, features = ["v4"]}
+
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true

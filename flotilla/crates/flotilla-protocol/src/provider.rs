@@ -59,7 +59,7 @@ pub enum EgressEnforcement {
 /// What a provider reports it chose to reach a vessel's agent: the provider,
 /// the connection mode and where the vessel lives. Flotilla records and shows
 /// it, and never branches on it (#3980 contract 9).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct AgentConnectionReport {
     /// The provider instance.
     pub provider: String,
@@ -143,6 +143,59 @@ pub struct PublicationId {
 impl std::fmt::Display for PublicationId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}:{}", self.scope, self.name)
+    }
+}
+
+/// What a vessel asks of the drydock instance that would make it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
+pub struct VesselAsk {
+    pub cpus: u32,
+    pub memory_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<u64>,
+    /// The devices its work takes, by the names the instance offers them under.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+}
+
+/// Asks a drydock instance whether it has room for `vessel`, with those of `beside` made there too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
+pub struct RoomAsk {
+    pub vessel: VesselAsk,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<VesselAsk>,
+}
+
+/// Whether a drydock instance would take a vessel, as its drydockd said when it was asked. Nothing
+/// is held for the asker, so the provision may still come to another answer.
+#[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
+#[shape(serde)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum Room {
+    Yes,
+    No {
+        /// drydockd's own words.
+        reason: String,
+        /// No vessel's end would change it: the instance has less than is asked, or forbids it.
+        #[serde(default)]
+        lasting: bool,
+    },
+    /// Neither: drydockd cannot know, did not answer, or is older than the question.
+    Unknown {
+        reason: String,
+    },
+}
+
+impl Room {
+    /// Why it is not a plain yes, for a person choosing a machine.
+    pub fn why_not(&self) -> Option<String> {
+        match self {
+            Self::Yes => None,
+            Self::No { reason, .. } => Some(format!("no room: {reason}")),
+            Self::Unknown { reason } => Some(format!("not known to have room: {reason}")),
+        }
     }
 }
 

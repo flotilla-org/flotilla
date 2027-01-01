@@ -792,6 +792,23 @@ path, and runs its processes as the worktree's owner; otherwise it clones in the
 vessel. The id is what the `host-id` file under that host's state directory holds,
 not the host's name. The vessel's status records which, as `storage`.
 
+Admission asks the drydockd of each drydock kind it could choose whether it has room
+([Asking for room](../../drydock/README.md#asking-for-room)), through the host driving it, and waits
+at most 10 seconds for the answer:
+
+- **Yes**: the kind is ranked with the others, by image, cost class and free slots.
+- **No, for now**: it is ranked last, as a capped host with no free slot is, and chosen only when
+  nothing else would do or a start pins it.
+- **No, for good** (the instance has less than the kind's `size`, or forbids what is asked): the kind
+  is refused, pinned or not.
+- **Not known** (the vendor states no limits, nothing answered, or the drydockd or its host is older
+  than the question): it stays a candidate, after those of the same cost that said yes. The
+  provision then decides.
+
+A preview of a start gives drydockd's reason for each. The answer holds nothing, so the vessel can
+still be refused when it is provisioned. `max_vessels` does not enter this choice for a drydock
+kind, though its host still counts the vessels' leases against it.
+
 A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
 that is between turns, waiting for a delivery with no message on its way, and
 whose vessel has run nothing beyond flotilla's own vessel daemons for that long,
@@ -881,12 +898,16 @@ spec:
 box user's memory limit, or the box's own memory where that is less
 ([Machine memory](../../drydock/README.md#machine-memory)): with 14 GiB, two of these fit. CPUs are ceilings and are not counted.
 
-drydockd refuses a vessel that does not fit, and flotillad does not ask again when room comes: that
-vessel fails, with drydockd's reason. `max_vessels` in `harbour`'s `daemon.toml` makes vessels over a
-count wait for a lease instead ([Docker vessel cap](#docker-vessel-cap)). It counts vessels, not memory,
-and is one cap for all the drydock and Docker vessels `harbour` places, on every box. So it keeps
-vessels from being refused only where it is no more than the box holds of the largest size, and nothing
-else, such as another home's crews, takes memory there.
+A vessel that does not fit waits for room (#6089). It is not failed: `flotilla convoy explain` and the crew's list say
+`no room on host …` with the machine, what was asked and what is held, and the convoy carries a capacity
+stall. flotillad asks drydockd again when room appears, never on a timer: when a vessel it placed
+through that drydockd is released, or when drydockd reports room
+([`/v1/room`](../../drydock/README.md#machine-memory)), as it does when any caller's environment ends. A
+drydockd from before that route reports none, so a vessel waiting on it is woken only by the daemon's
+own releases. A size the machine could never hold fails the vessel at once, with drydockd's reason.
+
+Waiting vessels have no order among themselves, and a waiting vessel keeps its lease, so it counts
+towards `max_vessels` ([Docker vessel cap](#docker-vessel-cap)) while it waits.
 
 **What the box needs.** Docker, and an account that accepts the SSH key, may open the engine's socket
 and keeps its systemd user manager without a login (`loginctl enable-linger crews`); without
@@ -1166,6 +1187,8 @@ counted the same way. Host-direct placements on the daemon's host are not
 capped, though their vessels count in the free-slot figure. Without a cap
 placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
+Placement does not rank a drydock kind by these slots: it asks
+[its drydockd](#drydock-kinds) whether it has room.
 
 #### Units of what a host has few of
 
@@ -1692,7 +1715,9 @@ Access application lists. Set it once the application exists (the flotilla.work 
 When a blob store is configured, the daemon ships each identified crew's
 harness transcript to every store as it grows. A feeder's AgentSession is
 identified with the thread its feeder declares; a terminal crew's with the
-session id its harness's hooks report (Claude Code's and Codex's). A thread the
+session id its harness's hooks report (Claude Code's and Codex's). OpenCode keeps its
+sessions in a database, so its feeder writes the transcript, `conversations/<thread>.jsonl`
+in the crew's home ([The ACP feeder](../../fearnought/docs/feeders.md#the-acp-feeder)). A thread the
 harness moves to within the session, as a clear does, is another stream, and
 the one before it is closed. A thread's log is a stream of
 write-once objects under `<prefix>/sessions/<harness>/<thread>/<generation>/<seq>`.
@@ -1745,8 +1770,7 @@ records it, is told that it was restarted instead of being given the brief again
 It is also told its capabilities now, why its last vessel was lost, and which
 promises its role has kept. It is given the whole brief when it starts a new
 thread, when its transcript does not show that it took up this brief, and when
-that cannot be known: OpenCode's transcripts are not read for prompts, and a brief
-over 64 KiB is given as the path of its file.
+that cannot be known: a brief over 64 KiB is given as the path of its file.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.

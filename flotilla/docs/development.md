@@ -281,8 +281,9 @@ development or test daemons must use a separate Docker endpoint; different
 Flotilla config directories alone do not isolate container ownership.
 
 After startup restoration, the daemon inventories all containers labelled
-`flotilla.environment` every 60 seconds. This includes legacy containers without
-an owner label. A container absent from the local authoritative Environment store
+`flotilla.environment`: at once, as an Environment ends, 10 minutes after that
+(for a container made late), and as a found container's 10 minutes end. This
+includes legacy containers without an owner label. A container absent from the local authoritative Environment store
 for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
@@ -292,10 +293,24 @@ next pass once the replacement runs, if its crew worked in its host's checkouts
 and any session-log store the host ships to has their conversation. One that held
 a checkout of its own, or conversation lines no store is known to have, is left
 for the 10 minutes, since neither can be saved while it is stopped: start the
-container by hand in that time to recover them. On a host that ships session
-logs nowhere, a crew's conversation goes with its container, as at any teardown. When a vessel's provider says it has stopped or gone, the
-checkouts made in it end with it; a vessel that only does not answer keeps its
-checkouts, and its convoy's teardown waits for it.
+container by hand in that time to recover them. It is then left alone, and
+looked at every 10 minutes: the first look that finds it stopped reclaims it, as
+does any once its record is archived, a week after it ended. On a host that ships session
+logs nowhere, a crew's conversation goes with its container, as at any teardown.
+
+Whether a vessel stopped, is gone, or cannot be asked are told apart:
+
+- **Stopped**: its files are still there. While its crew runs, the vessel is replaced
+  as above, and the checkouts made in it end with it. Once its convoy has ended,
+  a vessel holding a checkout is kept however long it is stopped. A person is told
+  what could not be removed, and that the work in it is not known where nobody
+  has looked. Start the container, and the checkout is released as at any
+  teardown: its unpushed work is saved where a clone on the host can hold it, or
+  the vessel stays and the person is still asked.
+- **Gone**: its provider no longer holds it. Its checkouts end with it. A person is
+  told once of each that an ended convoy held, with what was last found there.
+- **Not known**, as where the vessel does not answer: it keeps its checkouts, and
+  its convoy's teardown waits for it.
 
 The short-lived containers the daemon starts to ask an image for its tools'
 versions (`flotilla-observation-<uuid>`) are labelled with the host's ID
@@ -315,7 +330,7 @@ alone. A home whose store was lost, or restored from another home's snapshot,
 no longer knows what it archived before, and leaves those environments: remove
 them with `drydock`.
 
-Inventory failures appear every retry in the canonical structured log with
+A failed inventory is retried with backoff until it succeeds. Failures appear every retry in the canonical structured log with
 `orphan environment sweep failed; will retry`, the host identity, and the error.
 A malformed inventory line stops the entire pass and resets the grace period;
 inspect those warnings when reclamation does not progress.
@@ -428,6 +443,17 @@ what is left of its nudges. An
 observer that stops is raised as its own stall meanwhile. A crew whose harness needs input, or was stopped by its usage limit, is
 raised whatever its checks do.
 
+An idle crew also waits for the runs it left in the background (#6114): shells, watchers and
+helper agents, as Claude Code's `Stop` lists them in `background_tasks`. `flotilla crew list`
+says how many, of what kind, and since when the turn ended. While its process lives Claude
+Code starts a turn as soon as one ends, a killed one included, so the list stands until the
+next turn, and is dropped once the agent has gone. It does not show that a run gets
+anywhere: once a list has stood for the fifteen minutes that bound a silent turn (below),
+and the crew waits for nothing else, it is nudged to look at its runs, and then supervised
+as an idle crew is, in words that say what it waits for and that the rest is not known. The
+list is in memory: after a daemon restart the crew is idle until its next turn ends. So is a
+crew whose harness lists nothing, as Codex does not.
+
 Claude Code tells of a permission prompt with `PermissionRequest`, which names the helper
 agent that asks and its call (#6005). The daemon holds each open prompt in memory with
 its terminal: while one is open the crew needs input, whatever its main agent or its
@@ -437,6 +463,11 @@ message is typed there. Only what shows that prompt answered ends it: its call's
 agent's `Stop` or `Interrupt` for its own, and a `Stop` whose `background_tasks` no longer
 lists the helper. The `permission_prompt` notification names no agent; alone, as for a
 sandboxed network request, it raises the crew until the next hook.
+
+No message answers a prompt (#6051). A resume leaves the crew's stall and its inbox entry as they
+are, and an answer to the entry has the prompt told again; an acknowledgement sets it aside. The
+prompts in memory do not outlast the daemon: after a restart the entry says what is asked, and the
+crew's session, which still needs input for its `PermissionRequest`, holds its messages back.
 
 A terminal that refuses ten turns in a row raises its crew too, whatever holds the
 screen: message delivery tells a person, and the stall judge lists the seat with the same

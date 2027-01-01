@@ -19,11 +19,21 @@ pub trait ProviderApi: Send + Sync {
     async fn provider(&self, provider: &str) -> ApiResult<ProviderDeclaration>;
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> ApiResult<Prepared>;
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError>;
+    /// Whether a provision asking for this would be taken now; nothing is made or held. Not found at
+    /// a drydockd older than the question.
+    async fn can_take(&self, _provider: &str, _request: &CanTakeRequest) -> ApiResult<CanTake> {
+        Err(ApiError::not_found("unknown route"))
+    }
     async fn list(&self, provider: &str) -> ApiResult<Vec<Environment>>;
     async fn inspect(&self, provider: &str, id: &str) -> ApiResult<Environment>;
     async fn destroy(&self, provider: &str, id: &str) -> ApiResult<()>;
     /// Every provider's events after `since`, starting with a snapshot.
     async fn observe(&self, since: Option<&str>) -> ApiResult<ObservationStream>;
+    /// A record each time room may have opened on a machine. A host that
+    /// reports none answers that it has no such route.
+    async fn room(&self) -> ApiResult<BoxStream<'static, ApiResult<RoomFreed>>> {
+        Err(ApiError::not_found("unknown route"))
+    }
     async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &InwardRequest) -> ApiResult<Inward>;
     async fn inward(&self, provider: &str, id: &str, name: &str) -> ApiResult<Inward>;
     async fn put_outward(&self, provider: &str, id: &str, name: &str, request: &OutwardRequest) -> ApiResult<Outward>;
@@ -153,6 +163,8 @@ pub struct Hello {
     pub compatible: bool,
     pub host_version: String,
     pub loadable_modules: Vec<LoadableModule>,
+    /// Whether its event stream tells of a change in what an instance declares.
+    pub tells_declarations: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadableModule {
@@ -370,6 +382,39 @@ pub struct ProvisionRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceRequest>,
 }
+/// What a provision would ask for, as far as drydockd weighs it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanTakeRequest {
+    pub size: Size,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRequest>,
+    /// Vessels to come on the same instance, for which there must be room as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Beside>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Beside {
+    pub size: Size,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRequest>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Yes,
+    No,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanTake {
+    pub answer: Answer,
+    /// Why, unless it is yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A no that no environment's end would change.
+    #[serde(default)]
+    pub lasting: bool,
+}
 /// A provision's environment: created by it, or one its label already named.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Provisioned {
@@ -526,10 +571,18 @@ pub enum EventKind {
     Exposure {
         name: String,
     },
+    /// What the event's provider declares changed; the event is about no vessel.
+    Declared,
     /// One this client does not read, such as `egress` and `disk_space`: the
     /// stream goes on past it.
     #[serde(other)]
     Other,
+}
+
+/// Room may have opened on the machine `provider`'s environments run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomFreed {
+    pub provider: String,
 }
 
 /// The kind of a vessel's reach. Its endpoint and secret stay with drydock.

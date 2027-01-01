@@ -50,6 +50,35 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
     }
 }
 
+// Shim `drydock-declaration-untold`: a drydockd that tells of no change in a declaration is asked
+// again every five seconds, however often its stream tells of something else.
+#[tokio::test(start_paused = true)]
+async fn a_busy_stream_puts_off_no_asking_again_of_a_drydockd_that_does_not_tell() {
+    for (tells, expected) in [(false, 12), (true, 0)] {
+        let (api, streams) = MemoryApi::new("memory", "/agent.sock".into());
+        api.tells_declarations.store(tells, std::sync::atomic::Ordering::Relaxed);
+        let records = futures::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let record =
+                wire::ObserveRecord::Snapshot { cursor: "c".into(), environments: Vec::new(), unavailable_providers: Default::default() };
+            Some((Ok(record), ()))
+        });
+        assert!(streams.send(Box::pin(records)).await.is_ok());
+        let hub = observations::Hub::start(api, "memory".into());
+        let mut declarations = hub.declarations();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        declarations.borrow_and_update();
+        let mut ticks = 0;
+        let _ = tokio::time::timeout(Duration::from_secs(60), async {
+            while declarations.changed().await.is_ok() {
+                ticks += 1;
+            }
+        })
+        .await;
+        assert_eq!(ticks, expected, "tells: {tells}");
+    }
+}
+
 // The declared capabilities are reported only as far as this adapter
 // implements them, its checkout its own choice rather than drydock's; an
 // instance drydock does not serve is not ready.
@@ -85,6 +114,13 @@ async fn an_inventory_handle_describes_what_drydock_declares() {
     assert_eq!((descriptor.host_version.as_str(), descriptor.module_version.as_deref()), ("memory-1", Some("module-1")));
     assert_eq!(Some(descriptor.capabilities), fresh.capabilities());
     assert_eq!(fresh.capabilities().unwrap().workspace_root, fixture.workspace);
+}
+
+// #6076: a drydockd older than the question does not know the route: neither a yes nor a no.
+#[tokio::test]
+async fn an_older_drydockd_does_not_say_whether_it_has_room() {
+    let room = Fixture::new().provider().room(&RoomAsk::default()).await;
+    assert!(matches!(&room, Room::Unknown { reason } if reason.contains("unknown route")), "{room:?}");
 }
 
 // Prepare asks drydock directly, with no readiness read first, and reports drydock's refusal.

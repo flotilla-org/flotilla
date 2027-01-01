@@ -41,6 +41,8 @@ pub struct ParsedHookEvent {
     pub tool_call: Option<HookToolCall>,
     /// What still runs in the background as a turn ends (#6005): Claude Code's `Stop`.
     pub background: Option<Vec<String>>,
+    /// What kind of run each of `background` is (#6114), where the harness says.
+    pub background_kinds: Vec<String>,
 }
 
 // ---------- Claude Code parser ----------
@@ -93,6 +95,7 @@ impl HarnessHookParser for CodexParser {
             helper: None,
             tool_call: None,
             background: None,
+            background_kinds: Vec::new(),
         })
     }
 }
@@ -176,6 +179,7 @@ impl ParsedHookEvent {
             helper: common.agent_id.map(|id| HelperAgent { id, kind }),
             tool_call: None,
             background: None,
+            background_kinds: Vec::new(),
         }
     }
 }
@@ -237,6 +241,9 @@ struct ClaudeStopPayload {
 #[derive(Deserialize)]
 struct ClaudeBackgroundTask {
     id: String,
+    /// `shell`, `monitor` (a watcher) or `subagent` (CLAUDE_CODE_VERIFIED 2.1.354).
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 impl HarnessHookParser for ClaudeCodeParser {
@@ -269,8 +276,10 @@ impl HarnessHookParser for ClaudeCodeParser {
             "interrupt" => Ok(ParsedHookEvent::claude(AgentEventType::Interrupted, claude_payload("Interrupt", payload)?)),
             "stop" => {
                 let parsed: ClaudeStopPayload = claude_payload("Stop", payload)?;
-                let background = parsed.background_tasks.map(|tasks| tasks.into_iter().map(|task| task.id).collect());
-                Ok(ParsedHookEvent { background, ..ParsedHookEvent::claude(AgentEventType::Idle, parsed.common) })
+                let tasks = parsed.background_tasks.as_deref();
+                let background = tasks.map(|tasks| tasks.iter().map(|task| task.id.clone()).collect());
+                let background_kinds = tasks.unwrap_or_default().iter().filter_map(|task| task.kind.clone()).collect();
+                Ok(ParsedHookEvent { background, background_kinds, ..ParsedHookEvent::claude(AgentEventType::Idle, parsed.common) })
             }
             "stop-failure" => {
                 // Claude Code fires StopFailure in place of Stop when a turn ends on an API error
@@ -498,6 +507,7 @@ pub fn hook_event(
         .maybe_helper(parsed.helper)
         .maybe_tool_call(parsed.tool_call)
         .maybe_background(parsed.background)
+        .background_kinds(parsed.background_kinds)
         .maybe_terminal(terminal)
         .build())
 }

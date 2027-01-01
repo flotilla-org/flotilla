@@ -504,7 +504,7 @@ async fn retiring_a_vessel_mid_preparation_closes_what_the_preparation_leaves() 
     assert!(!retire.is_finished(), "the retire waits for the preparation");
 
     gate.open();
-    tokio::time::timeout(Duration::from_secs(10), retire).await.expect("the retire finishes").expect("retire");
+    tokio::time::timeout(Duration::from_secs(10), retire).await.expect("the retire finishes").expect("retire").expect("cleaned up");
     assert_eq!(agents.upgrades.load(Ordering::SeqCst), 1, "the preparation finished before the retire");
     let handles = agents.handles.lock().unwrap().clone();
     assert_eq!(handles.len(), 1);
@@ -596,7 +596,7 @@ async fn an_unreachable_host_does_not_block_teardown() {
     let vessels = Arc::new(SshHostVessels::new(agents, sockets, host.state.path().join("vessels")));
     let vessel = access(&vessels, &host, "convoy-1-work").await.expect("vessel");
     host.profile.runner = Arc::new(Unreachable);
-    vessels.retire(&host.profile, "convoy-1-work").await;
+    vessels.retire(&host.profile, "convoy-1-work").await.expect_err("an unreachable host");
     // The host stayed unreachable, so its agent lives on holding the connection unclaimed.
     // A served forward answers within milliseconds; one second of silence shows it is gone.
     assert!(

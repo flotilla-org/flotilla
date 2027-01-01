@@ -11,6 +11,11 @@ use std::{
 };
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_protocol::{
+    commands::CommandValue,
+    provider::{Room, RoomAsk, VesselAsk},
+    CommandAction,
+};
 use flotilla_resources::{ConditionValue, Host, ResourceObject, ENVIRONMENT_PROVIDERS_CAPABILITY};
 
 /// drydockd and its Rust host, built from this tree: those Buck built for the test, or under
@@ -57,8 +62,11 @@ fn binaries() -> &'static (PathBuf, PathBuf) {
     })
 }
 
-/// A drydockd started on a socket handed to it, as its socket unit hands it one, serving one
-/// reference instance named `sandbox`; it ends with the value.
+/// The configuration of a drydockd serving one reference instance named `sandbox`.
+const SANDBOX: &str = "[providers.sandbox]\nmodule = \"reference\"\ncredential = { env = \"PATH\" }\n";
+
+/// A drydockd started on a socket handed to it, as its socket unit hands it one; it ends with the
+/// value.
 struct Drydockd {
     dir: tempfile::TempDir,
     process: tokio::process::Child,
@@ -66,10 +74,15 @@ struct Drydockd {
 
 impl Drydockd {
     async fn start() -> Self {
+        Self::serving(SANDBOX).await
+    }
+
+    /// One configured by `config`.
+    async fn serving(config_text: &str) -> Self {
         let (drydockd, host) = binaries();
         let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("drydockd directory");
         let config = dir.path().join("drydock.toml");
-        std::fs::write(&config, "[providers.sandbox]\nmodule = \"reference\"\ncredential = { env = \"PATH\" }\n").expect("drydock.toml");
+        std::fs::write(&config, config_text).expect("drydock.toml");
         let run = dir.path().join("run");
         std::fs::create_dir(&run).expect("run directory");
         std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("private run directory");
@@ -188,4 +201,51 @@ async fn an_absent_drydockd_is_a_condition_of_the_host() {
     assert!(condition.message.contains(&socket.display().to_string()), "{}", condition.message);
     assert!(!condition.blocks_readiness);
     assert!(advertised(&host, "sandbox").is_none());
+}
+
+/// Reference instances, one of each answer drydockd has for a vessel of 1 GiB: `full` for now,
+/// `small` for good, `free`, and `silent`, whose vendor states no limit.
+fn rooms() -> String {
+    let instance = |name: &str, settings: &str| {
+        format!("[providers.{name}]\nmodule = \"reference\"\ncredential = {{ env = \"PATH\" }}\nsettings = {{ {settings} }}\n")
+    };
+    [
+        instance("full", "quota = { concurrency_in_use = 20, concurrency_limit = 20 }"),
+        instance("small", "machine_memory = { limit_bytes = 536870912 }"),
+        instance("free", "machine_memory = { limit_bytes = 8589934592 }"),
+        instance("silent", ""),
+    ]
+    .concat()
+}
+
+/// What `home` is told of the room `instance` has for a vessel of 1 GiB, asked of it by `daemon`.
+async fn room(daemon: &TestDaemon, home: &str, instance: &str) -> Room {
+    let vessel = VesselAsk { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None, devices: vec![] };
+    let action = CommandAction::QueryDrydockRoom { provider: instance.into(), ask: RoomAsk { vessel, beside: vec![] } };
+    let answer = daemon.execute_at(home, None, action).await;
+    let CommandValue::DrydockRoom { room } = answer else { panic!("{instance}'s room: {answer:?}") };
+    room
+}
+
+// #6076: a host answers, for itself and for the other homes that admit convoys, whether an instance
+// of the drydockd it drives has room, in that drydockd's words.
+#[tokio::test(start_paused = true)]
+async fn a_host_says_what_room_its_drydockd_has() {
+    let drydockd = Drydockd::serving(&rooms()).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    let settings = format!("host_name = \"there\"\n{}", naming(&drydockd.socket()));
+    let there = TestDaemon::builder().settings(&settings).tender(true).start().await;
+    there.wait("the drydockd's instances advertised", |host: &ResourceObject<Host>| advertised(host, "silent").is_some()).await;
+    TestDaemon::trust(&here, &there).await;
+    for asking in [&there, &here] {
+        let asked = async |instance| room(asking, &there.home(), instance).await;
+        assert_eq!(asked("free").await, Room::Yes);
+        let full = "full reports 20 of its 20 environments in use".to_owned();
+        assert_eq!(asked("full").await, Room::No { reason: full, lasting: false });
+        let small = asked("small").await;
+        let Room::No { reason, lasting: true } = &small else { panic!("never room: {small:?}") };
+        assert!(reason.contains("0.50 GiB") && reason.contains("asks for 1 GiB"), "{reason}");
+        let silent = asked("silent").await;
+        assert!(matches!(&silent, Room::Unknown { reason } if reason.contains("reports no quota")), "{silent:?}");
+    }
 }

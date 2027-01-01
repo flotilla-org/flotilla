@@ -32,6 +32,7 @@ flotilla-presentation-bake = {workspace = true}
 
 [dev-dependencies]
 flotilla-daemon-testkit = {workspace = true}
+libc = {workspace = true}
 ratatui = {workspace = true, default-features = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 

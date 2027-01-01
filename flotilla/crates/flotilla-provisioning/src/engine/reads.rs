@@ -828,6 +828,12 @@ pub(crate) fn ready_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &s
     })
 }
 
+/// Whether the `K` resource `name` at `home` is there and has ended.
+pub(crate) fn ended_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<bool, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(false) };
+    Ok(matches!(held.get(K::STATE)?, LifecycleLabel::Gone | LifecycleLabel::GaveUp))
+}
+
 /// The counted failures of the `K` resource `name` at `home`, while it is Requested.
 pub(crate) fn failures_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<u32, Unread> {
     let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(0) };

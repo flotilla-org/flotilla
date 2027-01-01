@@ -38,7 +38,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_protocol::{DaemonHostPath, EnvironmentId, ExecutionEnvironmentPath, ImageId};
+use flotilla_protocol::{
+    provider::{Room, RoomAsk},
+    DaemonHostPath, EnvironmentId, ExecutionEnvironmentPath, ImageId,
+};
 use serde::{Deserialize, Serialize};
 
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -343,6 +346,11 @@ pub trait VesselAgent: Send + Sync {
     fn connection(&self) -> u64 {
         0
     }
+    /// Counts the connections to the agent that have ended: each may mean the agent stopped. None
+    /// for an agent reached without one that lasts.
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     async fn ready(&self) -> Result<(), VesselError>;
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError>;
     /// A standing local socket reaching the Cleat daemon `daemon` (its name, not a generation) at `guest`,
@@ -578,6 +586,10 @@ impl From<&str> for EnvironmentProvisionError {
     }
 }
 
+/// Environments that changed, by name; none where any may have. A lagged receiver missed some, as
+/// though any had.
+pub type EnvironmentChanges = tokio::sync::broadcast::Receiver<Option<EnvironmentId>>;
+
 /// Makes an environment spec real, without exposing runtime-specific inputs.
 #[async_trait]
 pub trait EnvironmentProvider: Send + Sync {
@@ -603,6 +615,11 @@ pub trait EnvironmentProvider: Send + Sync {
     async fn detect_readiness(&self) -> ProviderReadiness {
         ProviderReadiness::default()
     }
+    /// Whether this instance would make the vessel asked about now. Nothing is made or held, so the
+    /// provision may still come to another answer.
+    async fn room(&self, _ask: &RoomAsk) -> Room {
+        Room::Unknown { reason: "this provider does not say what it has room for".into() }
+    }
 
     /// Compatibility with unlabelled preceding-generation stored inputs only.
     /// New providers need no legacy input discriminator.
@@ -620,10 +637,20 @@ pub trait EnvironmentProvider: Send + Sync {
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         None
     }
-    /// Each environment whose resident agent this instance's supervision has just restored, so its
-    /// host tools and daemon forward can be delivered; `None` for an instance that supervises no
-    /// agents. A lagged receiver missed some and must look at every environment.
-    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
+    /// Each environment here whose backing has changed (stopped, gone, resumed), or whose resident
+    /// agent this instance's supervision has just restored, so that its host tools and daemon forward
+    /// can be delivered; `None` for an instance that tells of none.
+    fn changes(&self) -> Option<EnvironmentChanges> {
+        None
+    }
+    /// An item each time what this instance declares, or whether it is ready, may have changed,
+    /// from now; `None` for an instance whose answers stand for the daemon's life.
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        None
+    }
+    /// Each message says this provider may have room for an environment it had none for; none for
+    /// a provider that reports no room.
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
         None
     }
     async fn prepare(
@@ -688,6 +715,11 @@ pub trait ProvisionedEnvironment: Send + Sync {
     /// Opaque identity interpreted only by this provider, independent of transport.
     fn backing_id(&self) -> &str;
     async fn observe(&self) -> ProviderObservation;
+    /// What it uses of its resources now, as [`observe`](Self::observe) states it, asking nothing
+    /// else; none where its provider states none.
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        None
+    }
     fn capabilities(&self) -> ProviderCapabilities;
     /// Current local readiness. Cloud providers must verify their credential on
     /// this controlling host before returning Ready. Unknown fails closed.

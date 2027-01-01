@@ -1,0 +1,201 @@
+{
+  "harness": "opencode",
+  "version": "2.7.0",
+  "steps": [
+    {
+      "kind": "start",
+      "thread": "ses_d313adb3affeHg23Zw5hyvnsQw",
+      "home": {
+        "conversations/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 4295,
+          "sha256": "c6d1a0a5c44376a9739da2e24228c4e4d0d9808227007251b85d1bd31f82f68d",
+          "ends_with_newline": true,
+          "first_line": "{\"session\":{\"id\":\"ses_d313adb3affeHg23Zw5hyvnsQw\",\"projectID\":\"aacfc99bb6bf89fdd347a5dac8cf43013811445c\",\"cost\":0,\"tokens\":{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"time\":{\"created\":1798765356233,\"updated\":1798765356233},\"location\":{\"directory\":\"/tmp/flotilla-session-log-opencode/work\"}}}"
+        },
+        "data/opencode/log/opencode.log": {
+          "size": 5699,
+          "sha256": "1ef1beeae1b0c120f9706ab343aeaa7a956bd778e4d3ca5c0dde3c2af2ffa923",
+          "ends_with_newline": true
+        },
+        "data/opencode/opencode.db": {
+          "size": 4096,
+          "sha256": "97e8d54f8a7255106f66cf1b213c4a4d7b558d21310b1c2bfedc3d0d526dddda",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-shm": {
+          "size": 32768,
+          "sha256": "a5ed3d56b701b9e021709b725cd52e686a3d79e1a6eeb08bcf680df9ba63a2c1",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-wal": {
+          "size": 2204232,
+          "sha256": "951257fa03fba1d417f617de758b1e838cd562387017404a637ac2dcc5a6beea",
+          "ends_with_newline": false
+        },
+        "data/opencode/shell/aacfc99bb6bf89fdd347a5dac8cf43013811445c/sh_2cec525e3001is3FhMGyPW3mF5.out": {
+          "size": 4,
+          "sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "ends_with_newline": true
+        },
+        "fearnought-prompts/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 170,
+          "sha256": "18c7278b484f55c13654afa1c8e04042e14ca6cd6152898f6cbcfbcac8b14738",
+          "ends_with_newline": true,
+          "first_line": "{\"id\":\"m\",\"text\":\"14dc43358c64ab8646cefc0ff6b5e6557b3a3b3c856a456b16d2dacb45f49fe7\"}"
+        }
+      }
+    },
+    {
+      "kind": "resume",
+      "thread": "ses_d313adb3affeHg23Zw5hyvnsQw",
+      "home": {
+        "conversations/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 8849,
+          "sha256": "a1ab210171df0868c4b9c93df757a9fb337e8de905022070228c52be581d7190",
+          "kept_sha256": "c6d1a0a5c44376a9739da2e24228c4e4d0d9808227007251b85d1bd31f82f68d",
+          "ends_with_newline": true
+        },
+        "data/opencode/log/opencode.log": {
+          "size": 14766,
+          "sha256": "469e89b7041b356327969c02b2f53972d1086633e395228d2b45c6de975af7fc",
+          "kept_sha256": "1ef1beeae1b0c120f9706ab343aeaa7a956bd778e4d3ca5c0dde3c2af2ffa923",
+          "ends_with_newline": true
+        },
+        "data/opencode/opencode.db": {
+          "size": 1388544,
+          "sha256": "e0d09660728e2a4def1d4d9cb675a268811020cdabaf2394dbccfa9c2de86703",
+          "kept_sha256": "407dd3422fcce34e765e4f628c394c02e985eb3cdb9ea6d0be647bf01a09b085",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-shm": {
+          "size": 32768,
+          "sha256": "7031aaaa9129fb5ace443e8e9ed648bef900b0a3551efa781b3f6a2f9b4d7176",
+          "kept_sha256": "7031aaaa9129fb5ace443e8e9ed648bef900b0a3551efa781b3f6a2f9b4d7176",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-wal": {
+          "size": 271952,
+          "sha256": "1156fdeb048a81f6d87db30f539de2a00f3472df92bac10ef9469cd73f57f6ed",
+          "ends_with_newline": false
+        },
+        "data/opencode/shell/aacfc99bb6bf89fdd347a5dac8cf43013811445c/sh_2cec525e3001is3FhMGyPW3mF5.out": {
+          "size": 4,
+          "sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "kept_sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "ends_with_newline": true
+        },
+        "fearnought-prompts/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 425,
+          "sha256": "ad323cb55bd783c3db74d1951d324524c1d23b46f835806c89421b0213018238",
+          "kept_sha256": "18c7278b484f55c13654afa1c8e04042e14ca6cd6152898f6cbcfbcac8b14738",
+          "ends_with_newline": true
+        }
+      }
+    },
+    {
+      "kind": "subagent",
+      "thread": "ses_d313adb3affeHg23Zw5hyvnsQw",
+      "home": {
+        "conversations/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 14917,
+          "sha256": "bca7022c199d013b65817c979f5ad8fe4307e72691a721c1e1bf8afc43b6297a",
+          "kept_sha256": "a1ab210171df0868c4b9c93df757a9fb337e8de905022070228c52be581d7190",
+          "ends_with_newline": true
+        },
+        "data/opencode/log/opencode.log": {
+          "size": 14766,
+          "sha256": "469e89b7041b356327969c02b2f53972d1086633e395228d2b45c6de975af7fc",
+          "kept_sha256": "469e89b7041b356327969c02b2f53972d1086633e395228d2b45c6de975af7fc",
+          "ends_with_newline": true
+        },
+        "data/opencode/opencode.db": {
+          "size": 1388544,
+          "sha256": "e0d09660728e2a4def1d4d9cb675a268811020cdabaf2394dbccfa9c2de86703",
+          "kept_sha256": "e0d09660728e2a4def1d4d9cb675a268811020cdabaf2394dbccfa9c2de86703",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-shm": {
+          "size": 32768,
+          "sha256": "90766f1406ea90399fc4af1baa4b955c2cb57df3e9f7b1cdf5f54bdc41105540",
+          "kept_sha256": "90766f1406ea90399fc4af1baa4b955c2cb57df3e9f7b1cdf5f54bdc41105540",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-wal": {
+          "size": 1178352,
+          "sha256": "f27cfd465c3924b5b77bc1afca09b49fa28049c59d324c5a2e30f11b6645f08a",
+          "kept_sha256": "1156fdeb048a81f6d87db30f539de2a00f3472df92bac10ef9469cd73f57f6ed",
+          "ends_with_newline": false
+        },
+        "data/opencode/shell/aacfc99bb6bf89fdd347a5dac8cf43013811445c/sh_2cec525e3001is3FhMGyPW3mF5.out": {
+          "size": 4,
+          "sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "kept_sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "ends_with_newline": true
+        },
+        "fearnought-prompts/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 510,
+          "sha256": "48caa7efce30dafc065590a911a413a52404bf4045ab78f07760fb1ae8a0f1e6",
+          "kept_sha256": "ad323cb55bd783c3db74d1951d324524c1d23b46f835806c89421b0213018238",
+          "ends_with_newline": true
+        }
+      }
+    },
+    {
+      "kind": "compact",
+      "thread": "ses_d313adb3affeHg23Zw5hyvnsQw",
+      "home": {
+        "conversations/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 16944,
+          "sha256": "5fcdc9f81b0608e1ba4c8ba87d1792959eb4749b2bee093cd55ff98c66d66b8b",
+          "kept_sha256": "bca7022c199d013b65817c979f5ad8fe4307e72691a721c1e1bf8afc43b6297a",
+          "ends_with_newline": true
+        },
+        "data/opencode/log/opencode.log": {
+          "size": 14766,
+          "sha256": "469e89b7041b356327969c02b2f53972d1086633e395228d2b45c6de975af7fc",
+          "kept_sha256": "469e89b7041b356327969c02b2f53972d1086633e395228d2b45c6de975af7fc",
+          "ends_with_newline": true
+        },
+        "data/opencode/opencode.db": {
+          "size": 1388544,
+          "sha256": "e0d09660728e2a4def1d4d9cb675a268811020cdabaf2394dbccfa9c2de86703",
+          "kept_sha256": "e0d09660728e2a4def1d4d9cb675a268811020cdabaf2394dbccfa9c2de86703",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-shm": {
+          "size": 32768,
+          "sha256": "eadd8b8ed9295c03b55bad1226f4f09c663fb9c0faa50b6305404e2520002af6",
+          "kept_sha256": "eadd8b8ed9295c03b55bad1226f4f09c663fb9c0faa50b6305404e2520002af6",
+          "ends_with_newline": false
+        },
+        "data/opencode/opencode.db-wal": {
+          "size": 1343152,
+          "sha256": "e40e5e16dd2ad889f449076d74655c0036301432b89cf35763b778567308940e",
+          "kept_sha256": "f27cfd465c3924b5b77bc1afca09b49fa28049c59d324c5a2e30f11b6645f08a",
+          "ends_with_newline": false
+        },
+        "data/opencode/shell/aacfc99bb6bf89fdd347a5dac8cf43013811445c/sh_2cec525e3001is3FhMGyPW3mF5.out": {
+          "size": 4,
+          "sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "kept_sha256": "f4472a14b6160e58b35bfeb710d23d240ab59402cc84bc7b5a579c7373849295",
+          "ends_with_newline": true
+        },
+        "fearnought-prompts/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl": {
+          "size": 595,
+          "sha256": "1135f1213a784b3d47d3dfe4e815245c10d715341f850e5fd937a8197f6e0117",
+          "kept_sha256": "48caa7efce30dafc065590a911a413a52404bf4045ab78f07760fb1ae8a0f1e6",
+          "ends_with_newline": true
+        }
+      }
+    }
+  ],
+  "restores": [
+    {
+      "thread": "ses_d313adb3affeHg23Zw5hyvnsQw",
+      "files": [
+        "conversations/ses_d313adb3affeHg23Zw5hyvnsQw.jsonl"
+      ],
+      "recalled": true
+    }
+  ]
+}

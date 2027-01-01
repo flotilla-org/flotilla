@@ -141,6 +141,7 @@ impl InProcessDaemon {
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
             | A::QuerySessionHanded { .. }
+            | A::QueryDrydockRoom { .. }
             | A::QueryDaemonLogs { .. }
             | A::QuerySessionLogs { .. }
             | A::QuerySessionLog { .. }

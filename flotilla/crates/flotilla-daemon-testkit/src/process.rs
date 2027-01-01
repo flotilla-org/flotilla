@@ -225,6 +225,10 @@ impl EnvironmentProvider for Vendor {
         self.0.drydock()
     }
 
+    async fn room(&self, ask: &flotilla_protocol::provider::RoomAsk) -> flotilla_protocol::provider::Room {
+        self.1.run(self.0.room(ask)).await
+    }
+
     async fn detect_readiness(&self) -> ProviderReadiness {
         self.1.run(self.0.detect_readiness()).await
     }
@@ -245,8 +249,16 @@ impl EnvironmentProvider for Vendor {
         self.0.detection()
     }
 
-    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
-        self.0.agent_readiness()
+    fn changes(&self) -> Option<flotilla_environment::environment::EnvironmentChanges> {
+        self.0.changes()
+    }
+
+    fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
+        self.0.declarations()
+    }
+
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        self.0.room_reports()
     }
 
     async fn prepare(

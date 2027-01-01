@@ -29,6 +29,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
     agent_activity::{agent_attention, AgentActivityView},
+    background_runs::BackgroundRuns,
     convoy_reads::ConvoyRead,
     environment_records::EnvironmentRecord,
     feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED},
@@ -433,6 +434,21 @@ impl CrewSession {
         self.observation.asks.describe().filter(|_| self.is_running())
     }
 
+    /// [`Self::permission_asked`], read now. A hook's prompt is held before the session is recorded to
+    /// need input, so a reader that saw that finds here what is asked, though this was read before the hook.
+    /// Where the prompt was answered since, what this was read with: the session is yet to be
+    /// recorded moving on, and a person told meanwhile is told what was asked.
+    pub fn permission_asked_now(&self, reads: &dyn LifecycleReads) -> Option<String> {
+        let now = self.is_running().then(|| observed(reads, self.here, &self.launch).asks.describe());
+        now.flatten().or_else(|| self.permission_asked())
+    }
+
+    /// What its agent left running as its last turn ended, and has reported nothing of since, while it
+    /// runs itself (#6114): nothing tells of the runs of an agent that has gone.
+    pub fn own_runs(&self) -> Option<&BackgroundRuns> {
+        self.observation.own_runs.as_ref().filter(|_| self.is_running())
+    }
+
     /// What holds its agent's screen while it runs, for a person: a permission prompt, or what keeps
     /// an idle one from taking a turn (#3460).
     pub fn attention_obstruction(&self) -> Option<String> {
@@ -794,10 +810,15 @@ impl Environments {
     }
 }
 
+/// What this home observes now of the terminal of `launch`; nothing for another home's, or without one.
+fn observed(reads: &dyn LifecycleReads, here: bool, launch: &CrewLaunch) -> TerminalObservation {
+    let screen = || reads.terminals(TerminalsOnly::CREW_SESSIONS).ok()?.observations().get(launch.name());
+    launch.terminal().filter(|_| here).and_then(|_| screen()).unwrap_or_default()
+}
+
 fn join(reads: &dyn LifecycleReads, environments: &mut Environments, launch: CrewLaunch, holder: Option<VesselRecord>) -> CrewSession {
     let here = reads.home().is_ok_and(|home| home == launch.home());
-    let screen = || reads.terminals(TerminalsOnly::CREW_SESSIONS).ok()?.observations().get(launch.name());
-    let observation = launch.terminal().filter(|_| here).and_then(|_| screen()).unwrap_or_default();
+    let observation = observed(reads, here, &launch);
     let delivery = reads.deliveries().ok().filter(|_| here).and_then(|deliveries| deliveries.get(launch.name())).unwrap_or_default();
     let environment_unavailable = launch.environment_unavailable(environments.unready(reads, &launch));
     CrewSession { launch, here, holder, delivery, observation, environment_unavailable }

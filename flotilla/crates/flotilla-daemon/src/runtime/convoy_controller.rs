@@ -185,9 +185,16 @@ impl ConvoyPolicy {
                 }
             }
         } else if codes.environments.contains(&identity.kind) {
-            if waits {
-                let environment = self.reads.environments()?.get(&identity.name, Some(&identity.home))?;
-                hosts.extend(environment.and_then(|environment| environment.spec.host_ref().map(str::to_owned)));
+            let environment = self.reads.environments()?.get(&identity.name, Some(&identity.home))?;
+            if let Some(environment) = environment {
+                // One that waits for room is its vessel's convoy's to tell of (#6089).
+                if let Some(vessel) = environment.vessel.as_ref().filter(|_| environment.room_wait.is_some()) {
+                    let vessel = self.reads.vessels()?.get(vessel, Some(&identity.home))?;
+                    woken.extend(vessel.filter(|vessel| vessel.convoy_home == here).map(|vessel| vessel.convoy));
+                }
+                if waits {
+                    hosts.extend(environment.spec.host_ref().map(str::to_owned));
+                }
             }
         } else if waits {
             // A convoy, at any home: what admission placed it on.

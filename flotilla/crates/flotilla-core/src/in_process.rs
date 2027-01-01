@@ -736,6 +736,11 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// The environment providers this host serves now.
+pub trait ServedProviders: Send + Sync {
+    fn provider(&self, instance: &str) -> Option<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>;
+}
+
 /// What [`SessionLogReads::list`] answers: the stores' threads, and the crews not being saved.
 pub type SessionLogsListed = (Vec<flotilla_protocol::SessionLogListing>, Vec<flotilla_protocol::SessionLogUnsaved>);
 
@@ -858,6 +863,8 @@ pub struct DaemonState {
     fleet_name: std::sync::OnceLock<String>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
+    /// The providers this host serves, once the runtime has composed them.
+    served_providers: std::sync::OnceLock<Arc<dyn ServedProviders>>,
     /// The shipped session logs and the seats' turns, once the runtime installs its reader.
     session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
     /// The agent sessions' conversations, once the runtime installs its reader.
@@ -1922,6 +1929,7 @@ impl InProcessDaemon {
                 .admission_free_space_path(Arc::clone(&admission_free_space_path))
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
+                .rooms(Arc::new(crate::drydock_rooms::HostDrydocks(self_weak.clone())))
                 .convoys(Arc::clone(&convoy_engine_path))
                 .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
                 .usage_readings(std::sync::RwLock::new(
@@ -1957,6 +1965,7 @@ impl InProcessDaemon {
             owner_calls: std::sync::OnceLock::new(),
             fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
+            served_providers: std::sync::OnceLock::new(),
             session_logs: std::sync::OnceLock::new(),
             conversations: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
@@ -4196,13 +4205,12 @@ impl InProcessDaemon {
         self.config.state_dir().join("charter-stores").into_path_buf()
     }
 
-    /// Each charter source head this host's reconciliation follows that moved.
-    pub fn charter_heads_moved(&self) -> tokio::sync::broadcast::Receiver<flotilla_charter::charter_heads::Head> {
-        self.charter_heads.subscribe()
+    /// The heads of the sources this host's charters and manifests are read from.
+    pub fn charter_heads(&self) -> &Arc<flotilla_charter::charter_heads::CharterHeads> {
+        &self.charter_heads
     }
 
-    /// Fetches each followed charter source's head once, telling each one that moved: the
-    /// provider edge charter reconciliation wakes on.
+    /// Fetches each followed branch once, telling each one that moved.
     pub async fn observe_charter_heads(&self) {
         let Some(runner) = self.local_command_runner() else { return };
         let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner).with_tokens(self.charter_git_tokens.clone());
@@ -4219,7 +4227,7 @@ impl InProcessDaemon {
         }
         // A pass that read everything says which heads are still read.
         if charters.is_ok() && layers.is_ok() {
-            self.charter_heads.settle();
+            self.charter_heads.settle(flotilla_charter::charter_heads::Reader::Projects);
         }
         // Cache retention is housekeeping and never fails the sweep.
         match ProjectOperations::repository_inspector(self).await {
@@ -5327,6 +5335,22 @@ impl InProcessDaemon {
         let _ = self.held_blobs.set(blobs);
     }
 
+    /// Installs the providers this host serves; the first install stands.
+    pub fn install_served_providers(&self, providers: Arc<dyn ServedProviders>) {
+        let _ = self.served_providers.set(providers);
+    }
+
+    /// Whether the drydock instance `provider` of this host has room for a vessel, as its drydockd says.
+    pub(crate) async fn drydock_room(
+        &self,
+        provider: &str,
+        ask: &flotilla_protocol::provider::RoomAsk,
+    ) -> Result<flotilla_protocol::provider::Room, String> {
+        let served = self.served_providers.get().ok_or("this host's providers are not composed yet")?;
+        let served = served.provider(provider).ok_or_else(|| format!("this host serves no provider {provider}"))?;
+        Ok(served.room(ask).await)
+    }
+
     /// The bytes of blob `digest` this host holds, for another host's read.
     pub async fn held_blob(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
         self.held_blobs.get().ok_or("the blob store is not running")?.held(digest).await
@@ -6094,6 +6118,9 @@ impl InProcessDaemon {
                 })
             }
             CommandAction::QuerySessionHanded { message } => Some(self.session_handed(message)),
+            CommandAction::QueryDrydockRoom { provider, ask } => {
+                answer(self.drydock_room(provider, ask).await, |room| CommandValue::DrydockRoom { room })
+            }
             CommandAction::QueryCrewCapabilities { context } => {
                 answer(self.crew.query_capabilities(context).await, |card| CommandValue::CrewCapabilities { card })
             }
