@@ -279,7 +279,7 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
 /// The engine Convoy checkout launch `name` at `home` was created under, at the version its requester
 /// read. None where it was created under none, or its creation is not in the log held here: another
 /// home's may have arrived as a whole copy.
-fn created_under(read: &Reading, name: &str, home: &str) -> Result<Option<ChangeItem>, ReadError> {
+pub fn created_under(read: &Reading, name: &str, home: &str) -> Result<Option<ChangeItem>, ReadError> {
     let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
     let created = read.history(&checkout, |log| match log.entries(0, 1)?.into_iter().next() {
         Some(created) => log.change(created.change),
@@ -489,24 +489,28 @@ fn beside(read: &Reading, request: &CheckoutRequest) -> Result<Vec<View<Checkout
     checkouts.iter().filter_map(|checkout| keyed(read, &checkout.name, &checkout.home).transpose()).collect()
 }
 
-/// Whether a realised launch other than `name`, held for `holder`, has the branch `request` names in a
-/// local clone.
-pub(super) fn cloned_already(read: &impl EngineRead, holder: &Holder, name: &str, request: &CheckoutRequest) -> Result<bool, Unread> {
+/// The realised launches other than `name`, held for `holder`, that have the branch `request` names in a
+/// local clone: each by its name and home.
+pub(super) fn cloned_already(
+    read: &impl EngineRead,
+    holder: &Holder,
+    name: &str,
+    request: &CheckoutRequest,
+) -> Result<Vec<(String, String)>, Unread> {
+    let mut cloned = Vec::new();
     for other in read.walk(CheckoutRequest::by_holder(holder))? {
         let other = other?;
-        let namesakes = other.get(CheckoutRequest::CONVOY_HOME)?.zip(request.convoy_home.as_deref()).is_some_and(|(home, own)| home != own);
         if other.name() != name
-            && !namesakes
             && other.get(CheckoutRequest::STATE)? == LifecycleLabel::Realised
             && other.get(CheckoutRequest::REPOSITORY)? == &*request.repository
             && other.get(CheckoutRequest::BRANCH)? == &*request.branch
             && other.get(CheckoutRequest::SOURCE)? == Source::FRESHCLONE
             && other.get(CheckoutRequest::CLONE)?.is_some()
         {
-            return Ok(true);
+            cloned.push((other.name().to_owned(), other.home().to_owned()));
         }
     }
-    Ok(false)
+    Ok(cloned)
 }
 
 /// The live checkout that supersedes checkout `name` at `home`, requested as `request`, if one does.
@@ -807,7 +811,15 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             return Ok(false);
         }
         self.reads
-            .read(|read| Ok(cloned_already(&read.in_place(), holder, name, request)?))
+            .read(|read| {
+                for (other, home) in cloned_already(&read.in_place(), holder, name, request)? {
+                    let Some(held) = keyed::<CheckoutKind>(read, &other, &home)? else { continue };
+                    if held_alike(read, (name, &self.home, request), (&other, &home, &held.request))? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
             .map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))
     }
 

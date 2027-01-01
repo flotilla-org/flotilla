@@ -42,6 +42,7 @@ use flotilla_provisioning::{
     },
 };
 use flotilla_provisioning_testkit::{
+    checkouts::CheckoutFixture,
     environments::EnvironmentFixture,
     other_home::{replicate_home, replicate_home_tail},
     EngineReads, OtherHome, VesselsFixture,
@@ -58,7 +59,7 @@ use flotilla_resources::{
         engine::{launch_address, seat_address},
     },
     convoy_records::ConvoyRecords,
-    convoy_records::{ConvoyEnd, Ending},
+    convoy_records::{ConvoyEnd, Ending, LaunchHolds},
     engine_records::KindRecords,
     terminal_session::TerminalBrief,
     vessel_resource_name,
@@ -67,7 +68,7 @@ use flotilla_resources::{
     EnvironmentSpec, HostDirectEnvironmentSpec, MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission,
     WorkflowSnapshot,
 };
-use flotilla_schema::{read::EngineRead, Address, By, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, By, ChangeItem, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
@@ -228,7 +229,7 @@ impl Fixture {
         let mut answers = Vec::new();
         on_both_states!(&mut states, |_backend, read| {
             let convoy = read.get::<ConvoySpec>(launch, HOME).expect("the convoy reads").expect("launch");
-            answers.push(holds(read, &convoy).expect("holds"));
+            answers.push(holds(read, &convoy, &BTreeSet::new()).expect("holds"));
         });
         assert_eq!(answers[0], answers[1], "both states answer alike");
         answers.remove(0)
@@ -504,6 +505,31 @@ impl Fixture {
     fn label(&self) -> ConvoyLabel {
         self.convoys.launch(&self.launch).expect("the log reads").expect("launch").label()
     }
+}
+
+// Behaviour: a checkout an earlier build stored at this home says by its creation whose it is, though
+// not in its record: an ended convoy waits for its own, and not for another home's namesake's.
+#[tokio::test]
+async fn an_ended_convoy_waits_for_its_own_checkout_of_an_earlier_build_and_not_a_namesakes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::new(&dir);
+    let checkouts = CheckoutFixture::over(HOME, fixture.service.store());
+    let earlier = |name: &str, home: &str| {
+        let convoy = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: fixture.launch.clone(), home: home.into() };
+        checkouts.inputs.stage(name, vec![ChangeItem::new(convoy, Some("1".into()))]);
+        let request = CheckoutRequest { convoy_home: None, ..fixture.checkout_request(name) };
+        checkouts.lifecycles.request(name, request, Timestamp(2_000_000)).expect("requested").name().to_owned()
+    };
+    let (ours, _theirs) = (earlier("ours", HOME), earlier("theirs", "home-b"));
+    let records =
+        EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"))
+            .expect("records");
+    fixture.abandon();
+    let held = BTreeSet::from([format!("checkout:{ours}")]);
+    assert_eq!(records.holds(&fixture.launch, None), Ok(Some(LaunchHolds::Ended(held.clone()))));
+    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)), Ok(Retirement::Held(held)));
+    checkouts.lifecycles.step(&ours, &Step::Released, Timestamp(6_000_000)).expect("released");
+    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
 }
 
 // Behaviour: an open convoy does not retire; an ended one waits for its holds, then retires, and
