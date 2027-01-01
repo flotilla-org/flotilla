@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     status_patch::StatusPatch, ApiPaths, CapabilityNeed, InputMeta, Platform, ProjectHierarchy, ReplicationClass, Repository,
-    RepositoryKey, Resource, ResourceError, ResourceObject,
+    RepositoryKey, Resource, ResourceError, ResourceObject, SupervisionTarget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,10 @@ impl Resource for Project {
     const QUERYABLE_FIELDS: &'static [&'static str] =
         &["metadata.name", "spec.repositories[].repo", "spec.charter", "spec.repositories.*.charter_store.host"];
     const VALIDATE_NAMESPACE_SPEC: bool = true;
+
+    fn validate_spec(_meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
+        SupervisionTarget::validate_addresses(spec.supervision.as_deref())
+    }
 
     fn validate_spec_with_named_siblings(
         meta: &InputMeta,
@@ -396,6 +400,7 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
         spec.default_workflow_ref = required_value(spec.default_workflow_ref, "default_workflow_ref")?;
     }
     crate::role_cascade::validate_role_definitions(&spec.role_definitions).map_err(|error| error.to_string())?;
+    SupervisionTarget::validate_addresses(spec.supervision.as_deref()).map_err(|error| error.to_string())?;
     for binding in &mut spec.issue_source_bindings {
         binding.source.service = required_value(std::mem::take(&mut binding.source.service), "issue_source_bindings[].source.service")?;
         binding.source.scope = required_value(std::mem::take(&mut binding.source.scope), "issue_source_bindings[].source.scope")?;

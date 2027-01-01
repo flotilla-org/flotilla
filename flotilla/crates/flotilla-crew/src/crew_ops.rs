@@ -1562,13 +1562,20 @@ impl CrewService {
             },
         )
         .map_err(|error| error.to_string())?;
-        let Some((target_project, target_convoy, target_vessel, target_role)) = flotilla_resources::parse_crew_role_address(&receiver)
-        else {
+        let named: flotilla_address::RoleAddress =
+            receiver.parse().map_err(|error: flotilla_address::RoleAddressError| error.to_string())?;
+        if named.convoy.is_none() {
             return Err("crew handoff target requires a convoy crew address".into());
-        };
-        if target_project != project || target_convoy != context.convoy {
+        }
+        if named.project != project || !flotilla_resources::names_convoy(&receiver, &context.convoy) {
             return Err("crew handoff target must belong to the caller's convoy".into());
         }
+        let target_role = named.role.as_str();
+        // The canonical spelling names no vessel: the one that seats the role.
+        let target_vessel = (named.vessel.as_deref())
+            .or_else(|| flotilla_messaging::seated_vessel(&convoy.launch, target_role))
+            .ok_or_else(|| format!("no such crew target `{receiver}`"))?;
+        let receiver = flotilla_resources::crew_role_address(project, &context.convoy, target_vessel, target_role);
         if target_vessel != context.vessel {
             let process = convoy
                 .workflow()
@@ -2661,6 +2668,27 @@ impl CrewService {
         Ok(ended.then(|| terminal_convoy_refusal(convoy, "is terminal")))
     }
 
+    /// Who the supervision `address` names now: a convoy's role by the convoy that holds it. None, so
+    /// that the next rung is told, for an address that does not read.
+    fn addressed_party(&self, address: &str) -> Option<Result<Party, String>> {
+        let party = Party::of_policy_address(address).inspect_err(|error| tracing::warn!(%error, "a supervisor is passed by")).ok()?;
+        let addresses = [address.to_owned()];
+        let seat = flotilla_messaging::MessageReceiverSnapshot::load_for_addresses(self.lifecycle_reads.as_ref(), &addresses).and_then(
+            |receivers| match party {
+                Party::Inbox(_) => receivers.seat_addressed(address),
+                _ => Ok(None),
+            },
+        );
+        Some(match seat {
+            Ok(Some(seat)) => Party::of_held_address(address, &seat.convoy, &seat.role),
+            Ok(None) => Ok(party),
+            Err(error) => {
+                tracing::warn!(%error, %address, "who holds the address cannot be told; the inbox it names is told");
+                Ok(party)
+            }
+        })
+    }
+
     /// Stalls the working seat of `role` in convoy `convoy`, with `evidence` as its report.
     async fn stall_sender_seat(&self, namespace: &str, convoy: &str, role: &str, evidence: &str) -> Result<(), String> {
         let sender = self.convoy(convoy)?;
@@ -3159,7 +3187,7 @@ impl CrewService {
                         .map(Party::Inbox)
                         .map_err(|error| error.to_string()),
                 ),
-                flotilla_resources::SupervisionTarget::Address { address } => Some(Party::of_policy_address(address)),
+                flotilla_resources::SupervisionTarget::Address { address } => self.addressed_party(address),
                 flotilla_resources::SupervisionTarget::Operator => Some(Ok(operator())),
             })
             .unwrap_or_else(|| Ok(operator()))?;

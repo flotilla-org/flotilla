@@ -2720,6 +2720,7 @@ mod tests {
                     linked: true,
                     has_summary: true,
                     repo_count: 1,
+                    stopped_controllers: vec!["manifest controller exhausted its budget".into()],
                 }],
             })),
             CommandValue::ProjectList(Box::new(crate::ProjectListResponse { projects: vec![] })),

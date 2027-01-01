@@ -3,6 +3,8 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_address::RoleAddress;
+use flotilla_resources::convoy::engine::{convoy_records, role_inbox};
 use flotilla_resources::held_convoys::SharedConvoys;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -95,25 +97,30 @@ pub struct MessageReceiverSnapshot {
 }
 
 impl MessageReceiverSnapshot {
-    /// Load exactly the receivers named by a request, reading each holder kind once.
+    /// Load exactly the receivers named by a request, reading each holder kind once. An address of no
+    /// crew, or that does not read, has no receiver: resolving it says which.
     pub fn load_for_addresses(reads: &dyn LifecycleReads, addresses: &[String]) -> Result<Self, ResourceError> {
         let mut convoy_names = BTreeSet::new();
         let mut standing_roles = BTreeSet::new();
+        // What a canonical address names its convoy by: one of these records, or the role it holds.
+        let mut maybe_named = BTreeSet::new();
+        let mut convoy_roles = BTreeSet::new();
         // The convoys whose crews hold the roles addressed.
         let mut holders = BTreeSet::new();
         for address in addresses {
-            validate_message_address(address)?;
-            let parts: Vec<_> = address.split('/').collect();
-            match parts.as_slice() {
-                [_, segment, _, _] => {
-                    let convoy = flotilla_resources::convoy_of_segment(segment);
+            let Ok(named) = address.parse::<RoleAddress>() else { continue };
+            match named.convoy {
+                Some(convoy) if named.vessel.is_some() => {
                     holders.insert(convoy.clone());
                     convoy_names.insert(convoy);
                 }
-                [project, role] => {
-                    standing_roles.insert(((*project).to_string(), (*role).to_string()));
+                Some(convoy) => {
+                    maybe_named.extend(records_named(address));
+                    convoy_roles.insert((named.project, convoy));
                 }
-                _ => {}
+                None => {
+                    standing_roles.insert((named.project, named.role));
+                }
             }
         }
         // The named convoys and the standing roles' live generations.
@@ -121,9 +128,20 @@ impl MessageReceiverSnapshot {
         for name in &convoy_names {
             convoys.extend(convoy_reads::named(reads, name, None).map_err(ResourceError::other)?.convoys);
         }
+        // Only a convoy found holds sessions: looking for another's reads every vessel.
+        for name in &maybe_named {
+            let found = convoy_reads::named(reads, name, None).map_err(ResourceError::other)?.convoys;
+            holders.extend(found.iter().map(|convoy| convoy.name().to_owned()));
+            convoys.extend(found);
+        }
         for (project, role) in &standing_roles {
             let live = convoy_reads::live_of_role(reads, project, role).map_err(ResourceError::other)?.convoys;
             convoys.extend(live.into_iter().filter(|convoy| convoy.launch.standing()));
+        }
+        for (project, role) in &convoy_roles {
+            let live = convoy_reads::live_of_role(reads, project, role).map_err(ResourceError::other)?.convoys;
+            holders.extend(live.iter().map(|convoy| convoy.name().to_owned()));
+            convoys.extend(live);
         }
         let convoys = convoy_reads::one_of_each(convoys);
         // Only the requested roles' generations: a named convoy may itself be one, but a
@@ -178,14 +196,8 @@ impl MessageReceiverSnapshot {
     /// Cheap candidate filter before resolving message addresses. Two-part roles
     /// remain candidates because their standing holder can belong here.
     pub fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool {
-        let parts = address.split('/').collect::<Vec<_>>();
-        match parts.as_slice() {
-            [p, c, _, _] => *p == project && flotilla_resources::convoy_of_segment(c) == convoy,
-            [p, role] if *p == project => {
-                self.standing.get(&(project.to_string(), (*role).to_string())).is_some_and(|holder| holder == convoy)
-            }
-            _ => false,
-        }
+        address.parse::<RoleAddress>().is_ok_and(|named| named.project == project)
+            && (names_convoy(address, convoy) || self.convoy_addressed(address).as_deref() == Some(convoy))
     }
 
     pub(crate) fn convoys(&self) -> &[Arc<ConvoyRead>] {
@@ -201,13 +213,21 @@ impl MessageReceiverSnapshot {
     }
 
     /// The convoy whose crew `address` names: a convoy's own by its name, a project role's by the
-    /// convoy that holds the role. None for a role nobody holds, or an address of no crew.
+    /// convoy that holds the role. A convoy is also named by the role it holds in its project. None for
+    /// a role nobody holds, or an address of no crew.
     pub fn convoy_addressed(&self, address: &str) -> Option<String> {
-        match address.split('/').collect::<Vec<_>>().as_slice() {
-            [_, segment, _, _] => Some(flotilla_resources::convoy_of_segment(segment)),
-            [project, role] => self.standing.get(&((*project).to_owned(), (*role).to_owned())).cloned(),
-            _ => None,
+        let named: RoleAddress = address.parse().ok()?;
+        let Some(convoy) = &named.convoy else { return self.standing.get(&(named.project, named.role)).cloned() };
+        if named.vessel.is_some() {
+            return Some(convoy.clone());
         }
+        let records = records_named(address);
+        let of_project = || self.convoys.iter().filter(|held| held.launch.project == named.project);
+        if let Some(held) = of_project().find(|held| records.iter().any(|record| record == held.name())) {
+            return Some(held.name().to_owned());
+        }
+        let live = of_project().filter(|held| held.role() == convoy && !held.is_over());
+        live.max_by_key(|held| (held.launch.standing(), held.launch.launch)).map(|held| held.name().to_owned())
     }
 
     /// The seat `address` names and whether its agent can take a turn, whether or not it has a session
@@ -216,12 +236,15 @@ impl MessageReceiverSnapshot {
         validate_message_address(address)?;
         let Some(convoy) = self.open_convoy(address)? else { return Ok(None) };
         let session = self.resolve_validated(address)?;
-        let parts: Vec<_> = address.split('/').collect();
-        let seat = match (parts.as_slice(), &session) {
-            ([_, _, work, role], _) => Some((*work, *role)),
-            (_, Some(session)) => session.work().map(|work| (work, session.role())),
+        let Ok(named) = address.parse::<RoleAddress>() else { return Ok(None) };
+        let seat = match (&named.convoy, &session) {
+            (Some(_), _) => {
+                let work = named.vessel.as_deref().or_else(|| seated_vessel(&convoy.launch, &named.role));
+                work.map(|work| (work, named.role.as_str()))
+            }
+            (None, Some(session)) => session.work().map(|work| (work, session.role())),
             // A project role names its convoy's one agent.
-            (_, None) => {
+            (None, None) => {
                 let vessels = &convoy.workflow().vessels;
                 let agents = vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |member| (vessel, member)));
                 let mut agents = agents.filter(|(_, member)| matches!(member.source, CrewSource::Agent { .. }));
@@ -245,7 +268,7 @@ impl MessageReceiverSnapshot {
     fn open_convoy(&self, address: &str) -> Result<Option<&ConvoyRead>, ResourceError> {
         // A role with no open convoy has no holder.
         let Some(convoy) = self.convoy_addressed(address) else { return Ok(None) };
-        let project = address.split('/').next().unwrap_or_default();
+        let Ok(RoleAddress { project, .. }) = address.parse() else { return Ok(None) };
         let held = self.convoys.iter().map(Arc::as_ref);
         let mut candidates: Vec<_> =
             held.filter(|held| held.launch.project == project && !held.is_over() && held.name() == convoy).collect();
@@ -260,22 +283,18 @@ impl MessageReceiverSnapshot {
     }
 
     fn resolve_validated(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
-        let parts: Vec<_> = address.split('/').collect();
-        let (vessel, role) = match parts.as_slice() {
-            [_, _, vessel, role] => (Some(*vessel), *role),
-            [_, role] => (None, *role),
-            // Principal and system addresses never guess an agent session.
-            _ => return Ok(None),
-        };
+        // Person and system addresses never guess an agent session.
+        let Ok(named) = address.parse::<RoleAddress>() else { return Ok(None) };
         let Some(convoy) = self.open_convoy(address)? else { return Ok(None) };
         let mut holders = self
             .sessions_of(convoy.name())?
             .into_iter()
             .filter(|session| {
                 session.convoy() == Some(convoy.name())
-                // Four-part addresses constrain both vessel and role. A project role
-                // names the declared standing convoy's unique agent holder.
-                && vessel.is_none_or(|vessel| session.seats(vessel, role))
+                // A convoy's role is the seat's own, in the vessel where one is named. A project
+                // role names the declared standing convoy's unique agent holder.
+                && (named.convoy.is_none() || session.role() == named.role)
+                && named.vessel.as_deref().is_none_or(|vessel| session.work() == Some(vessel))
                 && session.is_agent()
             })
             .collect::<Vec<_>>();
@@ -303,6 +322,11 @@ impl MessageReceiverSnapshot {
             _ => Err(ResourceError::invalid(format!("role address `{address}` has multiple current holders"))),
         }
     }
+}
+
+/// The names of the convoy records `address` may name its convoy by, where it names one.
+fn records_named(address: &str) -> Vec<String> {
+    role_inbox(address).map(|inbox| convoy_records(&inbox)).unwrap_or_default()
 }
 
 /// Single-address compatibility seam; batch callers load one snapshot instead.

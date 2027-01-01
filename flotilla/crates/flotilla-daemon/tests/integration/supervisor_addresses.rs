@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::{
     dummy_fleet,
-    later_build::later_build,
+    later_build::{later_build, Cell},
     stalls_to_people::{self, LADDERED},
 };
 
@@ -94,7 +94,7 @@ async fn is_told(supervisor: Supervisor, spelled: Spelled, second: bool) {
     let asks = stalls_to_people::start(&fleet, "asks", "reporter ask=Which-way?").await;
     let told = |asks: &ConvoyRead| asks.stalls().any(|stall| stall.supervisor.as_ref().is_some_and(|by| by.convoy == convoy));
     fleet.wait_convoy_named(&asks, &format!("its stall told to {named}"), told).await;
-    assert!(stopped_controllers(&fleet).await.is_empty());
+    assert!(fleet_row(&fleet).await.stopped_controllers.is_empty());
 }
 
 macro_rules! is_told {
@@ -195,7 +195,35 @@ async fn a_stored_address_that_does_not_read_costs_its_rung_alone() {
     let waiting = inbox(&fleet).await;
     let told = |item: &PersonInboxItem| item.body.contains("Which way?") && item.body.contains("fleet!reviewers");
     assert!(waiting.len() == 1 && waiting.iter().all(told), "{waiting:#?}");
-    assert!(stopped_controllers(&fleet).await.is_empty());
+    assert!(fleet_row(&fleet).await.stopped_controllers.is_empty());
+}
+
+// Behaviour: a supervisor whose vessel does not read is taken for absent, as no one can say that it is at
+// work: the stall it held goes to the person, and a convoy beside it lands.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_whose_vessel_does_not_read_stops_no_judging() {
+    let fleet = stalls_to_people::fleet().await;
+    let [first, ..] = supervising(&fleet, Supervisor::Started).await;
+    supervised_by(&fleet, vec![address(format!("project:fleet/convoy:{}/role:worker", fleet.convoy(&first).expect("it").role()))]).await;
+    let asks = stalls_to_people::start(&fleet, "asks", "reporter ask=Which-way?").await;
+    let held = |asks: &ConvoyRead| asks.stalls().any(|stall| stall.supervisor.is_some());
+    fleet.wait_convoy_named(&asks, "its stall held by its supervisor", held).await;
+    let dir = fleet.config_dir();
+    let stopped = fleet.stop().await;
+    let mut build = later_build(&dir);
+    let launch = first.split('#').next().expect("its name");
+    let vessel = build.records("vessel").into_iter().find(|vessel| vessel.name.contains(launch)).expect("its vessel");
+    // No build writes a priority below 0.
+    build.write("vessel", &vessel, &[("priority", Cell::Int(-1))]);
+    drop(build);
+
+    let fleet = stopped.start().await;
+    let beside = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait_convoy_named(&beside, "Landed", |convoy| convoy.phase == ConvoyPhase::Landed).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let waiting = inbox(&fleet).await;
+    assert!(waiting.iter().any(|item| item.body.contains("Which way?")), "{waiting:#?}");
+    assert!(fleet_row(&fleet).await.stopped_controllers.is_empty());
 }
 
 /// This host's row of `flotilla fleet`, which `fleet check` reads.
@@ -203,11 +231,6 @@ async fn fleet_row(fleet: &TestDaemon) -> FleetHostRow {
     let health = fleet.execute(CommandAction::QueryFleetHealth {}).await;
     let CommandValue::FleetHealth(health) = health else { panic!("fleet health: {health:?}") };
     health.hosts.into_iter().find(|host| host.is_local).expect("this host")
-}
-
-async fn stopped_controllers(fleet: &TestDaemon) -> Vec<String> {
-    let row = serde_json::to_value(fleet_row(fleet).await).expect("a row");
-    serde_json::from_value(row["stopped_controllers"].clone()).unwrap_or_default()
 }
 
 /// Binds `fleet`'s charter to a directory no host can name, and starts it again: its manifest
@@ -232,10 +255,10 @@ async fn with_an_unusable_charter(fleet: TestDaemon) -> TestDaemon {
 async fn a_controller_that_has_given_up_is_named_by_the_fleet_check_and_the_host_list() {
     let fleet = with_an_unusable_charter(TestDaemon::builder().start().await).await;
     tokio::time::sleep(Duration::from_secs(120)).await;
-    let stopped = stopped_controllers(&fleet).await;
-    assert!(matches!(stopped.as_slice(), [one] if one.contains("manifest controller")), "{stopped:?}: {:#?}", fleet_row(&fleet).await);
+    let row = fleet_row(&fleet).await;
+    let stopped = &row.stopped_controllers;
+    assert!(matches!(stopped.as_slice(), [one] if one.contains("manifest controller")), "{row:#?}");
     let listed = fleet.execute(CommandAction::QueryHostList {}).await;
     let CommandValue::HostList(listed) = listed else { panic!("a host list: {listed:?}") };
-    let listed = serde_json::to_value(&listed.hosts[0]).expect("a host");
-    assert_eq!(listed["stopped_controllers"], json!(stopped));
+    assert_eq!(&listed.hosts[0].stopped_controllers, stopped);
 }

@@ -602,6 +602,9 @@ mod vessel_cap_tests {
     }
 }
 
+/// The reason of a `Controller/<name>` condition: the controller failed until its restarts ran out.
+pub const RESTART_BUDGET_EXHAUSTED: &str = "RestartBudgetExhausted";
+
 /// A daemon-owned liveness invariant published on its [`Host`] resource.
 ///
 /// `True` means the named subsystem is healthy. `False` surfaces a diagnostic;

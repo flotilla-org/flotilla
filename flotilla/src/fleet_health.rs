@@ -16,11 +16,18 @@ pub struct Attention {
     /// Their source could not be fetched; what was last applied stands, and the host is healthy.
     pub not_fetched: Vec<String>,
     pub missing_programs: Vec<String>,
+    /// Controllers that have given up: what they do is not done, and the build may be why.
+    pub stopped_controllers: Vec<String>,
 }
 
 impl Attention {
-    pub fn healthy(&self) -> bool {
-        self.refused.is_empty() && self.missing_programs.is_empty()
+    /// What `flotilla fleet check` exits with.
+    pub fn exit_code(&self) -> i32 {
+        match (self.stopped_controllers.is_empty(), self.refused.is_empty() && self.missing_programs.is_empty()) {
+            (false, _) => 1,
+            (true, false) => NOT_THE_BUILD_EXIT,
+            (true, true) => 0,
+        }
     }
 
     /// One line for each, as `fleet-install` finds and prints them.
@@ -28,16 +35,18 @@ impl Attention {
         let refused = self.refused.iter().map(|reason| ("charter refused", reason));
         let not_fetched = self.not_fetched.iter().map(|reason| ("charter not fetched", reason));
         let missing = self.missing_programs.iter().map(|reason| ("program missing", reason));
+        let stopped = self.stopped_controllers.iter().map(|reason| ("controller stopped", reason));
         refused
             .chain(not_fetched)
             .chain(missing)
+            .chain(stopped)
             .map(|(what, reason)| format!("{what}: {}", reason.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 }
 
 /// The matching CLI/daemon handshake has already succeeded. Readiness additionally
 /// requires the control plane to return a fleet response containing this host. What needs attention
-/// there is returned: it may not be healthy, but is no fault of the build.
+/// there is returned, for [`Attention::exit_code`] to judge.
 pub fn check(result: Result<CommandValue, String>) -> Result<Attention, String> {
     match result? {
         CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => {
@@ -46,6 +55,7 @@ pub fn check(result: Result<CommandValue, String>) -> Result<Attention, String> 
                 attention.refused.extend(host.charter_refusals);
                 attention.not_fetched.extend(host.charters_not_fetched);
                 attention.missing_programs.extend(host.missing_programs);
+                attention.stopped_controllers.extend(host.stopped_controllers);
             }
             Ok(attention)
         }
@@ -157,6 +167,7 @@ mod tests {
             charter_refusals: vec!["ManifestRoot/m: a.yaml: bad\n  at line 2".into()],
             charters_not_fetched: vec!["ManifestRoot/n: no route".into()],
             missing_programs: vec!["cannot run `gh`".into()],
+            stopped_controllers: vec!["Convoy controller exhausted its budget".into()],
             ..host("feta", local, None)
         };
         let attention = check(Ok(response(vec![troubled(true)]))).expect("ready");
@@ -165,9 +176,13 @@ mod tests {
             "charter refused: ManifestRoot/m: a.yaml: bad at line 2",
             "charter not fetched: ManifestRoot/n: no route",
             "program missing: cannot run `gh`",
+            "controller stopped: Convoy controller exhausted its budget",
         ];
         assert_eq!(lines, expected);
-        assert!(!Attention { missing_programs: attention.missing_programs, ..Default::default() }.healthy());
+        // A stopped controller may be the build's fault, whatever else is wrong; the others are not.
+        assert_eq!(attention.exit_code(), 1);
+        assert_eq!(Attention { stopped_controllers: vec![], ..attention }.exit_code(), NOT_THE_BUILD_EXIT);
+        assert_eq!(Attention { not_fetched: vec!["no route".into()], ..Default::default() }.exit_code(), 0);
         assert_eq!(check(Ok(response(vec![host("kiwi", true, None), troubled(false)]))), Ok(Attention::default()));
     }
 

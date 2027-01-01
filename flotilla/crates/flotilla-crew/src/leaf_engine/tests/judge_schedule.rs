@@ -9,7 +9,11 @@ use super::{
 };
 use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND};
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
-use flotilla_resources::{crew_changes::CrewChange, Clock as _};
+use flotilla_resources::{
+    attentions::{Attention, Fact, Sender, Subject},
+    crew_changes::CrewChange,
+    Clock as _,
+};
 use flotilla_store_testkit::PausedClock;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
@@ -22,6 +26,8 @@ pub(super) struct CountedMessages {
     standings: std::sync::Mutex<Vec<Vec<String>>>,
     /// Whom every seat awaits a reply from, in place of what the records say.
     pub(super) awaited: std::sync::Mutex<Option<Result<Vec<String>, String>>>,
+    /// A launch whose seats' messages fail to read.
+    failing: std::sync::Mutex<Option<String>>,
 }
 
 impl CountedMessages {
@@ -32,6 +38,7 @@ impl CountedMessages {
             settled: Default::default(),
             standings: Default::default(),
             awaited: Default::default(),
+            failing: Default::default(),
         })
     }
 
@@ -102,6 +109,10 @@ impl EngineMessages for CountedMessages {
         self.inner.latest_guidance(namespace, seat, after).await
     }
     async fn unread_seats(&self, namespace: &str, receivers: &[String]) -> Result<BTreeMap<String, String>, ResourceError> {
+        let failing = self.failing.lock().expect("failing").clone();
+        if failing.is_some_and(|launch| receivers.iter().any(|seat| flotilla_resources::names_convoy(seat, &launch))) {
+            return Err(ResourceError::other("a record that breaks the read"));
+        }
         self.inner.unread_seats(namespace, receivers).await
     }
     async fn seat_standings(
@@ -292,6 +303,61 @@ async fn a_live_seat_stalls_at_its_due_time() {
     assert_eq!(nudges(&case), 1, "not nudged once its idle grace ran out");
     assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 1);
     assert_eq!(messages.calls().get("seat_standings").copied(), read, "the due judgement read unchanged messages: {:?}", messages.calls());
+}
+
+// #6200: a convoy that cannot be judged is passed by, and the one beside it is judged at its time. One that
+// still fails when tried again is told to a person, once, and judging it again withdraws that.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_that_cannot_be_judged_stops_no_other() {
+    let (case, messages, loop_task) = idle_coder_on_the_loop().await;
+    let broken = create_convoy(&case.home, "broken", single_agent("coder")).await;
+    *messages.failing.lock().expect("failing") = Some(broken.clone());
+    case.home.note(&broken, |notes| notes.branch_subject_scan_error = Some("noted".into()));
+    let told = || async {
+        let open = case.home.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions");
+        open.into_iter().filter(|told| told.subject == Subject::convoy(&broken)).map(|told| told.reason).collect::<Vec<_>>()
+    };
+    elapse(5, &loop_task).await;
+    assert!(told().await.is_empty(), "one failure may pass by itself");
+    elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) + 5, &loop_task).await;
+    assert_eq!(nudges(&case), 1, "the convoy beside it is judged");
+    let reasons = told().await;
+    assert!(matches!(reasons.as_slice(), [reason] if reason.contains("a record that breaks the read")), "{reasons:?}");
+    *messages.failing.lock().expect("failing") = None;
+    elapse(31, &loop_task).await;
+    assert!(told().await.is_empty(), "it is judged again: {:?}", told().await);
+}
+
+// Behaviour (#6200): a person told of a stall of the whole convoy, then that the convoy cannot be judged, is
+// told of the stall again once it can be: both are told under the convoy.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_wide_stall_is_told_again_once_its_convoy_is_judged() {
+    let (_, home) = engine_backend().await;
+    let mut workflow = ledger_owed();
+    workflow.exit = None;
+    let launch = launch_at(&home, "dead-end", workflow, ConvoyPhase::Landing).await;
+    let messages = CountedMessages::over(home.message_path());
+    let (wake, _clock) = paused_wake(&home, messages.path(), Arc::default()).await;
+    let loop_task = run(&wake);
+    let told = || async {
+        let open = home.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions");
+        open.into_iter().filter(|told| told.subject == Subject::convoy(&launch)).map(|told| told.reason).collect::<Vec<_>>()
+    };
+    elapse(5, &loop_task).await;
+    // A person was told of its dead end.
+    let held = home.view(&launch).stalled().cloned().expect("the dead end stalls");
+    let fact = Fact::Stalled { convoy: launch.clone(), role: None, person: None };
+    home.attentions().raise("flotilla", &Attention::new(fact, "a dead end", held.began_at)).await.expect("told");
+    wake.subscriptions.person_told("flotilla", &launch, &held).await;
+    *messages.failing.lock().expect("failing") = Some(launch.clone());
+    home.note(&launch, |notes| notes.branch_subject_scan_error = Some("noted".into()));
+    elapse(40, &loop_task).await;
+    let unjudged = told().await;
+    assert!(matches!(unjudged.as_slice(), [reason] if reason.contains("a record that breaks the read")), "{unjudged:?}");
+    *messages.failing.lock().expect("failing") = None;
+    elapse(65, &loop_task).await;
+    let again = told().await;
+    assert!(matches!(again.as_slice(), [reason] if reason.contains(NO_EXIT_STALL_EVIDENCE)), "{again:?}");
 }
 
 // A message waiting for an idle, nudged seat settles its stall as soon as it is admitted: the
@@ -569,9 +635,16 @@ async fn a_pass_reads_only_the_sessions_it_judges_by() {
     schedule.take(&held, clock.now());
     schedule.changed(Some(&HashSet::from([judged.clone()])));
     let pass = schedule.take(&held, clock.now());
-    let inputs = wake.read_stall_inputs("flotilla", &convoys, &pass, &[row], &mut schedule).await.expect("inputs");
-    let read: BTreeSet<_> = inputs.sessions.iter().filter_map(|session| session.convoy().map(str::to_owned)).collect();
-    assert_eq!(read, BTreeSet::from([judged.clone(), supervisor.clone()]));
+    let mut read_by = async || {
+        let now = wake.subscriptions.inner.clock.now();
+        let inputs = wake.read_stall_inputs("flotilla", &convoys, &pass, std::slice::from_ref(&row), now, &mut schedule).await;
+        let sessions = inputs.expect("inputs").sessions;
+        sessions.iter().filter_map(|session| session.convoy().map(str::to_owned)).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(read_by().await, BTreeSet::from([judged.clone(), supervisor.clone()]));
+    // #6200: a supervisor whose vessel does not read costs the convoys judged beside it nothing.
+    home.convoys().refuse_vessels_of(supervisor);
+    assert_eq!(read_by().await, BTreeSet::from([judged.clone()]));
 }
 
 // A convoy that reads differently has its crew told of its charter again, though no session did:

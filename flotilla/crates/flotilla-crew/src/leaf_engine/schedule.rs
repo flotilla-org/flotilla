@@ -8,10 +8,11 @@
 //! wake reads only the session it is about.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use flotilla_messaging::SeatMessage;
-use flotilla_resources::agent_activity::AgentActivityView;
+use flotilla_resources::{agent_activity::AgentActivityView, convoy_reads::ConvoyRead};
 
 /// How long after a failed write or withdrawal its convoy is judged again.
 pub(super) const RETRY_AFTER: chrono::Duration = chrono::Duration::seconds(30);
@@ -50,6 +51,16 @@ struct Standings {
     messages: Vec<SeatMessage>,
 }
 
+/// A convoy the judge failed to judge, each time since `since`.
+#[derive(Debug)]
+pub(super) struct Failing {
+    pub(super) since: DateTime<Utc>,
+    /// The error a person was told.
+    pub(super) told: Option<String>,
+    /// Whether that replaced a stall of the whole convoy they had been told of.
+    pub(super) replaced: bool,
+}
+
 /// What the judge holds between passes in one namespace.
 #[derive(Debug)]
 pub(super) struct StallSchedule {
@@ -77,6 +88,8 @@ pub(super) struct StallSchedule {
     unheard: HashMap<String, HashSet<String>>,
     /// The convoys with a stall for an agent not there yet, by the convoy it is awaited in.
     awaited: HashMap<String, HashSet<String>>,
+    /// The convoys that could not be judged when last tried.
+    failing: HashMap<String, Failing>,
     /// Whose crews are to be told of their project's charter again.
     charter: Charter,
     /// The convoys judged since the schedule began.
@@ -100,6 +113,7 @@ impl Default for StallSchedule {
             retry: None,
             unheard: HashMap::new(),
             awaited: HashMap::new(),
+            failing: HashMap::new(),
             charter: Charter::Everyone,
             seen: HashSet::new(),
             ended_judged: HashSet::new(),
@@ -251,6 +265,40 @@ impl StallSchedule {
         self.changed.insert(name.to_owned());
     }
 
+    /// Convoy `name` of `pass` could not be judged at `now`: it is tried again after a while, and the
+    /// others meanwhile.
+    pub(super) fn failed(&mut self, pass: &Pass, name: &str, now: DateTime<Utc>) -> &mut Failing {
+        if pass.first.contains(name) {
+            self.seen.remove(name);
+        }
+        if pass.ended.contains(name) {
+            self.ended_judged.remove(name);
+        }
+        self.due.insert(name.to_owned(), now + RETRY_AFTER);
+        self.failing.entry(name.to_owned()).or_insert(Failing { since: now, told: None, replaced: false })
+    }
+
+    /// Whether what a person was told of convoy `name` failing replaced what they were told of a stall.
+    pub(super) fn replaced_told(&self, name: &str) -> bool {
+        self.failing.get(name).is_some_and(|failing| failing.replaced)
+    }
+
+    /// Convoy `name` was judged: what it failed by before, if it did.
+    pub(super) fn judged(&mut self, name: &str) -> Option<Failing> {
+        self.failing.remove(name)
+    }
+
+    /// The convoys failing that are not among `held`, which nothing judges again.
+    pub(super) fn failing_gone(&mut self, held: &HashMap<String, Arc<ConvoyRead>>) -> Vec<String> {
+        self.failing.keys().filter(|name| !held.contains_key(*name)).cloned().collect()
+    }
+
+    /// Convoy `name`'s failure could not be withdrawn from who was told it: it is tried again.
+    pub(super) fn still_failing(&mut self, name: &str, failing: Failing, now: DateTime<Utc>) {
+        self.failing.insert(name.to_owned(), failing);
+        self.due.insert(name.to_owned(), now + RETRY_AFTER);
+    }
+
     /// Whether `seat`'s messages are to be read for `turns`: they changed since they were last
     /// read, or that read asked for other turns.
     pub(super) fn unread(&self, seat: &str, turns: &[String]) -> bool {
@@ -313,6 +361,12 @@ impl StallSchedule {
         self.readers.insert(name.to_owned(), waits.read);
     }
 
+    /// Some crews of `charter` could not be told of it: they are tried again after a while.
+    pub(super) fn charter_failed(&mut self, charter: &Charter, now: DateTime<Utc>) {
+        self.charter.extend(charter.clone());
+        self.namespace_waits(Waits { due: Some(now + RETRY_AFTER), ..Waits::default() });
+    }
+
     /// What the namespace's own steps found they wait on: a retry after a failure.
     pub(super) fn namespace_waits(&mut self, waits: Waits) {
         if let Some(at) = waits.due {
@@ -322,7 +376,7 @@ impl StallSchedule {
 }
 
 /// Whose crews are told of their project's charter.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum Charter {
     #[default]
     Nobody,

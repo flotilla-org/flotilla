@@ -51,7 +51,12 @@ fn relative_role_addresses_are_qualified_once(tc: hegel::TestCase) {
     for address in ["project/governor", "fleet/operator", "principal:alice", "flotilla/checks"] {
         assert_eq!(qualify_message_address(address, &context).expect("full address"), address);
     }
-    for invalid in ["", "project//work/coder", "principal:", "project/..", "fleet/op\nerator"] {
+    // The canonical spelling of either form is whole already, though a convoy's has three segments.
+    for address in ["project:fleet/role:governor", "project:fleet/convoy:first/role:coder"] {
+        assert_eq!(qualify_message_address(address, &context).expect("canonical address"), address);
+    }
+    assert_eq!(qualify_message_address("other/work/coder", &context).expect("another convoy's"), "project/other/work/coder");
+    for invalid in ["project:fleet/convoy:first/role:", "", "project//work/coder", "principal:", "project/..", "fleet/op\nerator"] {
         assert!(validate_message_address(invalid).is_err(), "invalid address: {invalid:?}");
     }
 }

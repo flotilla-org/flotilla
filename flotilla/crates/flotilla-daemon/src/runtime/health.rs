@@ -138,7 +138,7 @@ impl RuntimeHealth {
         let condition = HostCondition::builder()
             .condition_type(condition_type.clone())
             .value(ConditionValue::False)
-            .reason("RestartBudgetExhausted")
+            .reason(flotilla_resources::RESTART_BUDGET_EXHAUSTED)
             .message(format!(
                 "{} controller exhausted its budget after {} consecutive failures; retrying after long backoff: {}",
                 exhausted.controller, exhausted.attempts, exhausted.error
@@ -148,6 +148,7 @@ impl RuntimeHealth {
             .blocks_forge_observation(exhausted.controller == AGGREGATOR_CONTROLLER)
             .build();
         self.failures.lock().expect("runtime health lock poisoned").insert(condition_type, condition);
+        self.heartbeat_now.notify_one();
     }
 
     /// Names the FleetDesignation message delivery waits for, or clears the wait.

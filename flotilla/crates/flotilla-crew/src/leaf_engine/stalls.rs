@@ -586,13 +586,23 @@ pub(super) fn is_active_change_request_probe(
         })
 }
 
-/// The sessions of the crews of `convoys`, each convoy's read once.
-fn sessions_of<'c>(reads: &dyn LifecycleReads, convoys: impl IntoIterator<Item = &'c String>) -> Result<Vec<CrewSession>, String> {
-    let mut sessions = Vec::new();
+/// The sessions of the crews of `convoys`, each convoy's read once; and why each crew that does not
+/// read did not, which costs no other convoy its own.
+fn sessions_of<'c>(
+    reads: &dyn LifecycleReads,
+    convoys: impl IntoIterator<Item = &'c String>,
+) -> (Vec<CrewSession>, HashMap<String, String>) {
+    let (mut sessions, mut unread) = (Vec::new(), HashMap::new());
     for convoy in convoys.into_iter().collect::<HashSet<_>>() {
-        sessions.extend(crew_sessions::of_convoy(reads, convoy)?);
+        match crew_sessions::of_convoy(reads, convoy) {
+            Ok(read) => sessions.extend(read),
+            Err(error) => {
+                tracing::debug!(%convoy, %error, "its crew does not read");
+                unread.insert(convoy.clone(), error);
+            }
+        }
     }
-    Ok(sessions)
+    (sessions, unread)
 }
 
 /// One judging tick's request snapshot of the watched kinds.
@@ -602,6 +612,8 @@ pub(super) struct StallInputs {
     /// The sessions of the convoys this pass judges and of those supervising them; no other
     /// convoy's are read.
     pub(super) sessions: Vec<CrewSession>,
+    /// Those of them whose crew does not read, and why. A supervisor among them reads absent.
+    unread_crews: HashMap<String, String>,
     /// The vessels of the convoys this pass judges; no other convoy's are read.
     vessels: Vec<VesselRead>,
     observation_list: Arc<flotilla_resources::ReadResourceList<flotilla_resources::ChangeRequest>>,
@@ -919,6 +931,9 @@ impl ReconcilerWake {
     ) -> Result<(), String> {
         let held = convoys.iter().map(|(name, convoy)| (name, convoy.is_over())).collect();
         let pass = schedule.take(&held, now);
+        for name in schedule.failing_gone(convoys) {
+            self.judged_again(namespace, &name, now, schedule).await;
+        }
         if pass.is_empty() {
             return Ok(());
         }
@@ -937,7 +952,7 @@ impl ReconcilerWake {
             return Ok(());
         }
         let rows = self.subscriptions.rows_of(namespace, &pass.judged).await;
-        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, &rows, schedule)).await?;
+        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, &rows, now, schedule)).await?;
         let available_convoys = &inputs.available_convoys;
         self.subscriptions.inner.supervisor_context.lock().await.retain(|(ns, name, _), _| ns != namespace || convoys.contains_key(name));
         let current =
@@ -995,38 +1010,120 @@ impl ReconcilerWake {
                 schedule.put_back_convoy(&pass, convoy.name());
                 continue;
             }
-            // Whether its crew holds an undelivered turn or a question is not known (#5339).
-            let seats = flotilla_resources::convoy_crew_seats(convoy);
-            let unread =
-                self.subscriptions.message_primitives().unread_seats(namespace, &seats).await.map_err(|error| error.to_string())?;
-            if let Some((seat, reason)) = unread.first_key_value() {
-                tracing::debug!(convoy = %convoy.name(), %seat, %reason, "its stalls are not judged while a message to its crew does not read");
-                continue;
-            }
-            // Nor whether a crew whose vessel or session does not read is at work.
-            let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), convoy.name())?;
-            if let Some(unread) = crew {
-                tracing::debug!(convoy = %convoy.name(), %unread, "its stalls are not judged while its crew does not read");
-                continue;
-            }
             let waits = std::sync::Mutex::new(Waits::default());
             let first = pass.first.contains(convoy.name());
-            if let Err(error) = self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await {
-                // Refused for a checkout or an environment of its own that does not read: that
-                // record's next entry judges it again, and the others are judged now.
-                let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
-                let sets = [RecordSet::Checkouts, RecordSet::Clones, RecordSet::Environments];
-                if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
-                    return Err(error);
+            let tick = StallTick { waits: &waits, first, ..tick };
+            match self.judge_readable(tick, convoy).await {
+                Ok(true) => {
+                    if schedule.replaced_told(convoy.name()) {
+                        self.tell_convoy_stall_again(tick, convoy).await;
+                    }
+                    schedule.waits(convoy.name(), waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
+                    self.judged_again(namespace, convoy.name(), now, schedule).await;
                 }
-                tracing::debug!(convoy = %convoy.name(), %error, "its stalls are not judged while a record of its own does not read");
-                continue;
+                Ok(false) => {}
+                Err(error) => self.skip_unjudged(namespace, convoy, error, now, &pass, schedule).await,
             }
-            schedule.waits(convoy.name(), waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
         schedule.namespace_waits(namespace_waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         schedule.hold_readings(readings.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         Ok(())
+    }
+
+    /// Passes by `convoy`, which could not be judged for `error`, so the others are. Once it has failed for
+    /// as long, whoever dispatched it is told why, since no stall of it is told meanwhile.
+    async fn skip_unjudged(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        error: String,
+        now: DateTime<Utc>,
+        pass: &Pass,
+        schedule: &mut StallSchedule,
+    ) {
+        tracing::warn!(namespace, convoy = %convoy.name(), %error, "the convoy could not be judged; it is passed by for a while");
+        let failing = schedule.failed(pass, convoy.name(), now);
+        if now - failing.since < RETRY_AFTER || failing.told.as_ref() == Some(&error) {
+            return;
+        }
+        let fact = Fact::Stalled { convoy: convoy.name().to_owned(), role: None, person: None };
+        let reason = format!("Whether this convoy is stalled cannot be judged, so nobody is told if it is: {error}");
+        match self.subscriptions.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, failing.since)).await {
+            Ok(()) => {
+                failing.told = Some(error);
+                // It replaces what they were told of a stall of the whole convoy, if they were: they are
+                // told that again once the convoy is judged.
+                let key = (namespace.to_owned(), convoy.name().to_owned());
+                if let Some(roles) = self.subscriptions.inner.operator_told.lock().await.seats.get_mut(&key) {
+                    failing.replaced |= roles.remove(&None);
+                }
+            }
+            Err(untold) => tracing::warn!(namespace, convoy = %convoy.name(), error = %untold, "nobody could be told"),
+        }
+    }
+
+    /// Tells a person again of the stall of the whole of `convoy` that one holds: that the convoy could
+    /// not be judged, told under the same subject, replaced it.
+    async fn tell_convoy_stall_again(&self, tick: StallTick<'_>, convoy: &ConvoyRead) {
+        let stalls = self.subscriptions.held_stalls(convoy);
+        let Some(held) = stalls.about(None).filter(|held| at_operator(held)) else { return };
+        let person = match tick.inputs.routes(tick.namespace).await {
+            Ok(routes) => super::supervision::supervision_policy(routes, convoy, &tick.inputs.projects.items, None),
+            Err(error) => Err(error),
+        };
+        // Where the ladder does not read, whoever dispatched the convoy is told.
+        let policy = person.unwrap_or_default();
+        self.tell_operator(tick, convoy, held, policy.iter().rev().find_map(named_person)).await;
+    }
+
+    /// Withdraws what a person was told of convoy `name` failing to be judged, now that it was, or
+    /// that it is gone.
+    async fn judged_again(&self, namespace: &str, name: &str, now: DateTime<Utc>, schedule: &mut StallSchedule) {
+        let Some(failing) = schedule.judged(name).filter(|failing| failing.told.is_some()) else { return };
+        // A stall of the whole convoy told since is told under the same subject, and replaced it.
+        let told = self.subscriptions.inner.operator_told.lock().await;
+        if told.seats.get(&(namespace.to_owned(), name.to_owned())).is_some_and(|roles| roles.contains(&None)) {
+            return;
+        }
+        drop(told);
+        if let Err(error) = self.subscriptions.inner.reads.attentions.clear(namespace, Sender::StallJudge, &told_subject(name, None)).await
+        {
+            tracing::warn!(convoy = %name, %error, "what a person was told of a convoy not judged could not be withdrawn");
+            schedule.still_failing(name, failing, now);
+        }
+    }
+
+    /// Judges `convoy`, unless a record of its crew's does not read; whether it did.
+    async fn judge_readable(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<bool, String> {
+        let namespace = tick.namespace;
+        // Whether its crew holds an undelivered turn or a question is not known (#5339).
+        let seats = flotilla_resources::convoy_crew_seats(convoy);
+        let unread = self.subscriptions.message_primitives().unread_seats(namespace, &seats).await.map_err(|error| error.to_string())?;
+        if let Some((seat, reason)) = unread.first_key_value() {
+            tracing::debug!(convoy = %convoy.name(), %seat, %reason, "its stalls are not judged while a message to its crew does not read");
+            return Ok(false);
+        }
+        // Nor whether a crew whose vessel or session does not read is at work.
+        let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), convoy.name())?;
+        if let Some(unread) = crew {
+            tracing::debug!(convoy = %convoy.name(), %unread, "its stalls are not judged while its crew does not read");
+            return Ok(false);
+        }
+        if let Some(error) = tick.inputs.unread_crews.get(convoy.name()) {
+            return Err(error.clone());
+        }
+        if let Err(error) = self.judge_convoy_stall(tick, convoy).await {
+            // Refused for a checkout or an environment of its own that does not read: that
+            // record's next entry judges it again, and the others are judged now.
+            let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
+            let sets = [RecordSet::Checkouts, RecordSet::Clones, RecordSet::Environments];
+            if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
+                return Err(error);
+            }
+            tracing::debug!(convoy = %convoy.name(), %error, "its stalls are not judged while a record of its own does not read");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// The judged convoys' seats' messages: those `schedule` holds, read again for each seat
@@ -1086,6 +1183,7 @@ impl ReconcilerWake {
         convoys: &HashMap<String, Arc<ConvoyRead>>,
         pass: &Pass,
         rows: &[LeafSubscriptionRow],
+        now: DateTime<Utc>,
         schedule: &mut StallSchedule,
     ) -> Result<StallInputs, String> {
         let cell = self.views(namespace).await?;
@@ -1098,7 +1196,7 @@ impl ReconcilerWake {
             LeafMaker::Supervisor { convoy, .. } => Some(convoy),
             _ => None,
         });
-        let sessions = sessions_of(reads.as_ref(), pass.judged.iter().chain(supervisors))?;
+        let (sessions, unread_crews) = sessions_of(reads.as_ref(), pass.judged.iter().chain(supervisors));
         let read = available_convoys.iter().map(AsRef::as_ref);
         let vessels = vessel_reads::listed_of(reads.as_ref(), &pass.judged, read)?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
@@ -1116,12 +1214,13 @@ impl ReconcilerWake {
         // Charter notifications follow the projects, the crews and the designation.
         let told = match &pass.charter {
             Charter::Nobody => None,
-            Charter::Of(names) => Some(sessions_of(reads.as_ref(), names)?),
+            // One whose crew does not read is told once it does.
+            Charter::Of(names) => Some(sessions_of(reads.as_ref(), names).0),
             Charter::Everyone => Some(crew_sessions::listed(reads.as_ref())?),
         };
         if let Some(told) = told {
             let notices = self.subscriptions.message_primitives().charter_notices(namespace);
-            flotilla_messaging::reconcile_charter_notifications(
+            let notified = flotilla_messaging::reconcile_charter_notifications(
                 notices.as_ref(),
                 self.subscriptions.inner.charter_brief_renderer.as_ref(),
                 &cascade.sources(),
@@ -1129,11 +1228,27 @@ impl ReconcilerWake {
                 &told,
                 &projects,
             )
-            .await
-            .map_err(|error| error.to_string())?;
+            .await;
+            // Whoever was told is not told again; the rest are tried again after a while.
+            if let Err(error) = notified {
+                tracing::warn!(namespace, %error, "charter notifications are tried again after a while");
+                schedule.charter_failed(&pass.charter, now);
+            }
         }
         let routes = tokio::sync::OnceCell::new();
-        Ok(StallInputs { projects, available_convoys, sessions, vessels, observation_list, forges, messages, cascade, reads, routes })
+        Ok(StallInputs {
+            projects,
+            available_convoys,
+            sessions,
+            unread_crews,
+            vessels,
+            observation_list,
+            forges,
+            messages,
+            cascade,
+            reads,
+            routes,
+        })
     }
 
     /// Judges one locally authored convoy and writes its stall status.
@@ -2625,7 +2740,7 @@ impl super::LeafSubscriptionTable {
                 condition.supervision_index = Some(index);
                 break;
             }
-            let named = super::supervision::resolve_target(ladder.receivers, convoy, &mut condition.evidence, target, ladder.convoys)?;
+            let named = super::supervision::resolve_target(ladder.receivers, convoy, &mut condition.evidence, target, ladder.convoys);
             if matches!(named, Supervisor::Starting(_)) {
                 // Its launch comes up or fails, and the stall is judged again then: no later rung is
                 // told meanwhile, and the person it would reach has it.
@@ -2646,7 +2761,7 @@ impl super::LeafSubscriptionTable {
                     .unwrap_or_else(|| convoy_message_address(convoy));
                 let brief = stall_escalation_brief(convoy, &*condition, &from, None);
                 let receiver = match target {
-                    SupervisionTarget::Address { address } => Party::of_policy_address(address).map(Some),
+                    SupervisionTarget::Address { address } => Party::of_held_address(address, &target_convoy, &target_role).map(Some),
                     _ => Ok(None),
                 };
                 // An address or reference that names nothing fails this delivery like any other.
