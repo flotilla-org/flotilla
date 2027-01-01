@@ -805,6 +805,20 @@ pub trait ProvisionedEnvironment: Send + Sync {
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
         None
     }
+    /// Runs its stopped backing again with the files it held, answering once its provider runs it. Only
+    /// what the backing itself starts runs in it, where its provider kept no memory.
+    async fn start(&self) -> Result<(), String> {
+        Err("its provider does not start a stopped vessel".into())
+    }
+    /// Stops its running backing, which keeps its files, answering once its provider has stopped it.
+    async fn stop(&self) -> Result<(), String> {
+        Err("its provider does not stop a running vessel".into())
+    }
+    /// The command that removes its backing with all it holds, as a person runs it where its provider
+    /// does; none for a provider that has none.
+    fn removal_command(&self) -> Option<String> {
+        None
+    }
     /// Send all the vessel's egress to a proxy, carrying its client credential, and trust the
     /// given certificates. Succeeds only once the vessel is captured: a capture that is not yet
     /// working fails, and the vessel's connections fail meanwhile rather than leave uncaptured.

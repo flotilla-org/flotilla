@@ -1696,7 +1696,7 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                 futures::stream::pending().boxed()
             }
         };
-        // Once its checkouts are released a person is told what a lost vessel is kept for.
+        // Once its checkouts are released a lost vessel is looked into, and told of where it is kept.
         let mut checkouts = match reads.checkouts() {
             Ok(checkouts) => told(checkouts.changes(), |_| true),
             Err(error) => {
@@ -1725,7 +1725,11 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                     Some(()) = providers.next() => break,
                     // As one started by hand runs again.
                     Some(changed) = sweeps.told.next() => {
-                        if changed.is_none_or(|changed| sweeps.waits_on(changed.as_str())) {
+                        // One its provider did not list for a while waits on nothing until it is listed again.
+                        let look = |changed: EnvironmentId| {
+                            sweeps.waits_on(changed.as_str()) || environments.ended(changed.as_str()).unwrap_or(true)
+                        };
+                        if changed.is_none_or(look) {
                             break;
                         }
                     }
@@ -1872,7 +1876,7 @@ impl OrphanSweeps {
     }
 
     /// Whether one that waits out its grace need not any longer, as its replacement runs and its
-    /// logs are saved, or is kept and a person is to be told.
+    /// logs are saved, or is to be looked into and told of.
     async fn freed(&mut self, state: &ControllerRuntimeState) -> bool {
         let waiting: Vec<_> = self.waiting().into_iter().map(|(_, backing)| backing.environment_id.to_string()).collect();
         if waiting.is_empty() {
@@ -1882,8 +1886,8 @@ impl OrphanSweeps {
         let reads = state.daemon.lifecycle_reads();
         // One that cannot be read is told of by the sweep.
         waiting.iter().any(|environment| {
-            (saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment).unwrap_or(true))
-                || self.unseen.untold(reads.as_ref(), environment)
+            let done = || self.unseen.holds_nothing(environment) || relaunches::replaced(reads.as_ref(), environment).unwrap_or(true);
+            (saved.of_each_crew_in(environment) && done()) || self.unseen.untold(reads.as_ref(), environment)
         })
     }
 
@@ -1895,10 +1899,11 @@ impl OrphanSweeps {
         let saved = SavedLogs::of(state).await;
         let unseen = &self.unseen;
         let leftover = |environment: &str| {
-            if let Some(leftover) = unseen.leftover(reads.as_ref(), environment)? {
+            let saved = saved.of_each_crew_in(environment);
+            if let Some(leftover) = unseen.leftover(reads.as_ref(), environment, saved)? {
                 return Ok(leftover);
             }
-            let replaced = saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment)?;
+            let replaced = saved && relaunches::replaced(reads.as_ref(), environment)?;
             Ok(if replaced { Leftover::Nothing } else { Leftover::Grace })
         };
         let swept = futures::future::join_all(self.sweeps.iter().map(|(swept, sweep)| async {

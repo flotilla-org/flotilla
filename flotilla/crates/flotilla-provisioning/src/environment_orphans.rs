@@ -17,8 +17,8 @@
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
 //! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
-//! such look that finds it stopped. One whose crew went on in no other vessel may hold work nobody could
-//! look at, and is kept. Once its record is archived nothing says how it ended, and it is
+//! such look that finds it stopped. One that held a checkout of its crew's own may hold work nobody could
+//! look at, and is kept until a look finds none, whether or not that crew went on in another. Once its record is archived nothing says how it ended, and it is
 //! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
@@ -42,10 +42,12 @@ pub const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 pub enum Leftover {
     /// Nothing its records tell of: it goes after its grace.
     Grace,
-    /// Nothing at all: it was replaced and holds nothing its crew still needs, or a look found nothing in
-    /// it. It goes at once.
+    /// Nothing at all: it was replaced and holds nothing its crew still needs. It goes at once.
     Nothing,
-    /// Work nobody could look at, of a crew that went on in no other vessel: it is kept.
+    /// Nothing that a look found, and nobody works in it while it is stopped: it goes at once, unless it
+    /// runs again.
+    Emptied,
+    /// Work that exists nowhere else, or that nobody could look at: it is kept.
     Unseen,
 }
 
@@ -239,7 +241,7 @@ impl EnvironmentOrphanSweep {
                     continue;
                 }
             };
-            if leftover != Leftover::Nothing && now.duration_since(since) < ORPHAN_GRACE {
+            if matches!(leftover, Leftover::Grace | Leftover::Unseen) && now.duration_since(since) < ORPHAN_GRACE {
                 continue;
             }
             if leftover == Leftover::Unseen {
@@ -248,7 +250,7 @@ impl EnvironmentOrphanSweep {
                 self.absent_since.insert(backing, now);
                 continue;
             }
-            if leftover == Leftover::Grace {
+            if matches!(leftover, Leftover::Grace | Leftover::Emptied) {
                 match runs_again(environments, provider, &backing).await {
                     Ok(false) => {}
                     Ok(true) => {
