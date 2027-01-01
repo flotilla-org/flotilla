@@ -24,7 +24,12 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
-    convoy_reads, crew_sessions, relaunches, vessel_reads, CheckoutSpec, CloneCredentials, Forge, LandedEvidence, RepositorySpec,
+    convoy_reads, crew_sessions,
+    environment_records::EnvironmentRecord,
+    lifecycle_reads::{record_codes, RecordSet},
+    relaunches,
+    unreadable::{self, refused_by},
+    vessel_reads, CheckoutSpec, CloneCredentials, Forge, LandedEvidence, RepositorySpec,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
 use flotilla_store::kind_ports::KindQueried;
@@ -393,25 +398,38 @@ pub(super) async fn look_at_what_crews_left<P: CheckoutProvider>(
     .await;
 }
 
-/// The checkouts that crews left in this home's vessels that no look has found anything of yet.
+/// The checkouts that crews left in this home's vessels that no look has found anything of yet. A vessel
+/// whose records this build cannot read is passed over until its next change: nothing here makes them read.
 fn unseen_left(reads: &dyn LifecycleReads, left: &LeftBehind) -> Result<Vec<String>, String> {
+    let kinds = record_codes(reads, &[RecordSet::Vessels, RecordSet::Checkouts, RecordSet::CrewSessions]);
     let mut unseen = Vec::new();
     for environment in reads.environments()?.live_readable()?.into_iter().filter(|environment| environment.reading.is_ready()) {
-        let Some(vessel) = environment.vessel.as_deref() else { continue };
-        if !reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| relaunches::closed(&vessel.reading)) {
-            continue;
-        }
-        let held = reads.checkouts()?.in_environment(&environment.name, None)?.found;
-        let held = held.into_iter().filter(|checkout| checkout.reading.is_ready() && left.found(&checkout.name).is_none());
-        let held = held.map(|checkout| checkout.name).collect::<Vec<_>>();
-        if held.is_empty() {
-            continue;
-        }
-        if crew_sessions::launches_in(reads, &environment.name)?.iter().all(|session| session.reading().ended()) {
-            unseen.extend(held);
+        match unseen_in(reads, left, &environment) {
+            Ok(held) => unseen.extend(held),
+            Err(error) if refused_by(reads, &kinds, &error).is_some() => {
+                debug!(environment = %environment.name, %error, "what a crew left is not looked at while a record does not read");
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(unseen)
+}
+
+/// Those of them in `environment`; none while a session of its crew's is left there.
+fn unseen_in(reads: &dyn LifecycleReads, left: &LeftBehind, environment: &EnvironmentRecord) -> Result<Vec<String>, String> {
+    let Some(vessel) = environment.vessel.as_deref() else { return Ok(Vec::new()) };
+    if !reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| relaunches::closed(&vessel.reading)) {
+        return Ok(Vec::new());
+    }
+    let held = reads.checkouts()?.in_environment(&environment.name, None)?.found;
+    let held = held.into_iter().filter(|checkout| checkout.reading.is_ready() && left.found(&checkout.name).is_none());
+    let held = held.map(|checkout| checkout.name).collect::<Vec<_>>();
+    if held.is_empty() || crew_sessions::launches_in(reads, &environment.name)?.iter().any(|session| !session.reading().ended()) {
+        return Ok(Vec::new());
+    }
+    // A session that does not read may still run.
+    unreadable::none(unreadable::sessions_in(reads, Some(&environment.name))?)?;
+    Ok(held)
 }
 
 /// What an inspection request asks of this host: checkout `checkout` inspected afresh, its
