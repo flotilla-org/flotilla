@@ -413,7 +413,10 @@ async fn a_told_start_waits_for_an_unanswered_look_while_its_host_is_there() {
     let lacking = FulfilmentKindSpec { host_ref: "gone-id".to_string(), ..kind };
     put_kind_at_home(&daemon, "placement-slow", "docker-gone-id", &lacking).await;
     beat().await;
-    let pinned = daemon.admission.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, Some("docker-gone-id"));
+    let adopted = BTreeMap::new();
+    let pin = Some("docker-gone-id");
+    let pinned =
+        daemon.admission.resolve_created_convoy_placement("flotilla", "flotilla", &[], &adopted, &workflow, pin, GithubAccess::AsGranted);
     let tell = |waits_for: &str| panic!("{waits_for}");
     let refused = flotilla_admission::placement_wait::telling(Arc::new(tell), Default::default(), pinned).await;
     refused.expect_err("its host is not there");
