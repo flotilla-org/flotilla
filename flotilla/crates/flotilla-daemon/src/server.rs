@@ -4,6 +4,7 @@ mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
 mod http;
+mod old_names;
 mod people;
 pub mod remote_commands;
 mod request_dispatch;
@@ -27,7 +28,7 @@ use std::{
 
 use flotilla_agent::SharedAgentStateStore;
 use flotilla_config::{ConfigStore, DaemonConfig};
-use flotilla_core::in_process::{decided, InProcessDaemon};
+use flotilla_core::in_process::{decided, sides_heard::Side, InProcessDaemon};
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
@@ -1190,6 +1191,8 @@ async fn handle_client_session_with_identity(
                 }
                 let client = format!("client {node_id} (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
                 let theirs = VersionRange::from_hello(protocol_version, oldest_version);
+                let build = flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown");
+                daemon.side_said(Side::Client(format!("build {build}")), Some(theirs));
                 match daemon.versions().agree(Interface::ClientSocket, theirs, "this daemon", &client) {
                     Ok(version) => {
                         debug!(version, %node_id, "agreed client socket version");

@@ -36,7 +36,7 @@ pub(crate) use query::QueryFeed;
 use read::{whole, Document, Reading, Rows};
 use rigging_alloc::held::{Claim, HeapBytes};
 use rigging_condition::{Checked, Condition};
-use rigging_old_names::Kind as OldKind;
+use rigging_old_names::{Kind as OldKind, OldName};
 pub(crate) use row::Shape;
 use row::{Called, Cells, SortValue};
 use serde::{Deserialize, Serialize};
@@ -976,6 +976,15 @@ impl TableSource {
         }
         let tables = catalogue::entries(catalog, &kinds)?;
         Ok(Listed { kinds, tables })
+    }
+    /// The old names the tables of `catalog` read columns by. Blocking.
+    pub(crate) fn old_names(catalog: &Catalog) -> Result<Vec<OldName>, Failure> {
+        let mut names = Vec::new();
+        for table in Self::listed(catalog)?.tables {
+            let name = table["name"].as_str().expect("a table is listed by its name");
+            names.extend(Self::open(name.to_owned(), catalog)?.described()?.shape.table.old_names());
+        }
+        Ok(names)
     }
     pub(crate) fn open(name: String, catalog: &Catalog) -> Result<Self, Failure> {
         if name == catalogue::TABLES {

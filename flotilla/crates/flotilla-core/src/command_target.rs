@@ -132,6 +132,7 @@ impl InProcessDaemon {
             | A::QueryHostStatus { .. }
             | A::QueryHostProviders { .. }
             | A::QueryFleetHealth { .. }
+            | A::QueryOldNames { .. }
             | A::QueryFulfilmentList { .. }
             | A::QueryImageBuild { .. }
             | A::QueryFleetList { .. }

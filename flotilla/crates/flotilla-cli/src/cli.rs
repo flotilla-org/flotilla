@@ -13,6 +13,7 @@ use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
     commands::project_refresh_words,
     commands::{ExplainedHolds, ExplainedSubjectFact},
+    old_names::{OldNameSide, OldNamesResponse},
     output::OutputFormat,
     CliListKind, CliListResponse, Command, CommandValue, CrewListResponse, DaemonEvent, EnvironmentInfo, EnvironmentStatus,
     EvidenceFreshness, FleetHealthResponse, FleetHostStaleness, FleetListResponse, FleetObservationAgreement, FleetStaleness,
@@ -1406,6 +1407,50 @@ fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
     output
 }
 
+/// Each old name with who still needs it, those that can go last, then the clients no fleet update
+/// reaches, which the person deleting a name judges for themselves.
+fn format_old_names_human(response: &OldNamesResponse) -> String {
+    let side = |side: &OldNameSide| {
+        let mut text = format!("{} {}", side.side, side.name);
+        if let Some(host) = side.host.as_ref().filter(|_| side.side == "vessel" || side.side == "client") {
+            let _ = write!(text, " on {host}");
+        }
+        if let Some(speaks) = &side.speaks {
+            let _ = write!(text, ", which speaks {speaks}");
+        }
+        if let Some(why) = &side.why {
+            let _ = write!(text, ": {why}");
+        }
+        if let Some(at) = side.heard_at {
+            let _ = write!(text, " (last heard {})", at.format("%Y-%m-%d %H:%M"));
+        }
+        text
+    };
+    let mut output = String::new();
+    let (held, free): (Vec<_>, Vec<_>) = response.names.iter().partition(|row| !row.needed_by.is_empty());
+    for row in held.iter().chain(&free) {
+        let of = if row.of.is_empty() { String::new() } else { format!(" of {}", row.of) };
+        let now = row.now.as_ref().map_or_else(|| "removed".to_owned(), |now| format!("now {now}"));
+        let _ = writeln!(output, "{} {}{of}, {now}; used {} times since the daemons started", row.kind, row.name, row.uses);
+        if row.needed_by.is_empty() {
+            output.push_str("    can go now\n");
+        }
+        for needed in &row.needed_by {
+            let _ = writeln!(output, "    needed by {}", side(needed));
+        }
+    }
+    if response.names.is_empty() {
+        output.push_str("No old names are read\n");
+    }
+    if !response.outside.is_empty() {
+        output.push_str("Clients no fleet update reaches, which hold no name up:\n");
+        for client in &response.outside {
+            let _ = writeln!(output, "    {}", side(client));
+        }
+    }
+    output
+}
+
 /// Format a `CommandValue` as a short human-readable string.
 pub(crate) fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> String {
     use crate::frontend::session_log;
@@ -1508,6 +1553,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::HostProviders(providers) => format_host_providers_human(providers),
         CommandValue::FleetHealth(fleet) => format_fleet_health_human(fleet),
         CommandValue::FleetPostInstall { report, .. } => serde_json::to_string_pretty(report).expect("JSON report serializes"),
+        CommandValue::OldNames(names) => format_old_names_human(names),
         CommandValue::FulfilmentList(kinds) => format_fulfilment_list_human(kinds),
         CommandValue::ImageCheck(report) => {
             image_check::format_image_check_human(&image_check::ImageCheckOutcome { report: (**report).clone(), timed_out: false })

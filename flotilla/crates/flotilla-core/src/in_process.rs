@@ -53,7 +53,10 @@ pub mod decided;
 pub mod github_readers;
 pub mod local_host;
 pub mod memory_tables;
+pub mod sides_heard;
 mod vessel_table;
+use sides_heard::{Side, SidesHeard};
+
 use flotilla_executor::executor_actions;
 use flotilla_muster::People;
 use flotilla_projections::projections_actions;
@@ -88,7 +91,7 @@ mod merge_check;
 mod repository_discovery;
 mod standing_sets;
 use flotilla_change_request::ChangeRequestTracker;
-use flotilla_protocol::versions::{Interface, Versions};
+use flotilla_protocol::versions::{Interface, VersionRange, Versions};
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
     CliListRow, Command, CommandAction, CommandCaller, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
@@ -905,6 +908,7 @@ pub struct DaemonState {
     #[cfg(test)]
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     host_registry: flotilla_projections::host_registry::HostRegistry,
+    sides_heard: SidesHeard,
     /// The other homes linked now, for whatever waits on a home's route.
     linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
     /// The homes the fleet's designation lists, while every one of them is known.
@@ -1885,6 +1889,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
+            sides_heard: SidesHeard::default(),
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             fleet_homes,
             own_instance: std::sync::Mutex::default(),
@@ -5263,6 +5268,16 @@ impl InProcessDaemon {
         let (interface, ours) = (Interface::Hosts, self.versions());
         let agreed = self.home_hosts_versions(home).await.and_then(|theirs| ours.agree(interface, theirs, "this host", home).ok());
         agreed.unwrap_or(ours.range(interface).oldest)
+    }
+
+    /// What each vessel and client that called this daemon said it speaks.
+    pub fn sides_heard(&self) -> &SidesHeard {
+        &self.sides_heard
+    }
+
+    /// Notes that `side` called, saying it `speaks` these versions of the interface it calls in, or saying nothing.
+    pub fn side_said(&self, side: Side, speaks: Option<VersionRange>) {
+        self.sides_heard.heard(side, speaks, flotilla_resources::clock::now());
     }
 
     /// The versions this daemon speaks of each interface: those its Host record and its sockets'

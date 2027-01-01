@@ -12,6 +12,7 @@ use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
     verbs::{read_outcome, unanswered, Invocation, Invoked, Status},
+    versions::{self, HEADER},
     CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionCall, SessionOpen, SessionOpened,
     StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
@@ -523,7 +524,8 @@ impl Call<'_> {
         };
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n{content_type}\
-             {CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",
+             {HEADER}: {}\r\n{CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            versions::ranges(),
             body.len()
         );
         Ok([head.as_bytes(), body].concat())

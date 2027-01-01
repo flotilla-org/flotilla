@@ -1,9 +1,10 @@
 //! A fleet whose hosts run different builds while an update goes round it.
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use flotilla_daemon_testkit::daemon::{OlderBuild, TestDaemon, NAMESPACE};
 use flotilla_protocol::{
     commands::{CommandValue, CrewSupervisionAction},
+    old_names::OldNamesResponse,
     versions::{Interface, VersionRange, Versions},
     CommandAction,
 };
@@ -22,7 +23,7 @@ const BEFORE: OlderBuild = OlderBuild {
         .with(Interface::ClientSocket, VersionRange::new(23, 24))
         .with(Interface::Hosts, VersionRange::new(25, 27))
         .with(Interface::Vessel, VersionRange::new(23, 23)),
-    lacks: &["convoy_settle_promise", "convoy_resolve_stall", "convoy.settle_promise", "convoy.resolve_stall"],
+    lacks: &["convoy_settle_promise", "convoy_resolve_stall", "convoy.settle_promise", "convoy.resolve_stall", "query_old_names"],
 };
 
 /// Two hosts that trust each other, the convoys' home and another, one of them still the older build.
@@ -110,6 +111,52 @@ async fn what_was_renamed_runs_at_an_older_home_before_and_after_it_updates() {
     let home = home.stop().await.update().start().await;
     knows_this_build(&away, "home").await;
     runs_what_was_renamed(&home, &away, false, "after").await;
+}
+
+async fn old_names(host: &TestDaemon) -> OldNamesResponse {
+    match host.execute(CommandAction::QueryOldNames {}).await {
+        CommandValue::OldNames(names) => *names,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Who still needs each old name of the commands and verbs that settle a promise, as `host` tells it.
+async fn needed_by(host: &TestDaemon) -> Vec<(String, Vec<String>)> {
+    let names = old_names(host).await;
+    let settling = names.names.into_iter().filter(|row| ["convoy_promise_verdict", "convoy.promise_verdict"].contains(&row.name.as_str()));
+    settling.map(|row| (row.name, row.needed_by.into_iter().map(|side| format!("{} {}", side.side, side.name)).collect())).collect()
+}
+
+// Behaviour (#6004): a fleet says which of its hosts holds an old name up, and who it could not ask
+// because their host is too old to say; once that host is updated nobody does, and the name can go.
+#[tokio::test(start_paused = true)]
+async fn an_old_name_can_go_once_the_last_host_that_needs_it_updates() {
+    let (home, away) = hosts(true).await;
+    let held = vec!["host home".to_owned(), "vessels and clients those of home".to_owned()];
+    let names = ["convoy_promise_verdict", "convoy.promise_verdict"];
+    assert_eq!(needed_by(&away).await, names.map(|name| (name.to_owned(), held.clone())));
+    let home = home.stop().await.update().start().await;
+    knows_this_build(&away, "home").await;
+    for host in [&away, &home] {
+        assert_eq!(needed_by(host).await, names.map(|name| (name.to_owned(), vec![])));
+    }
+}
+
+// Behaviour (#6004): each old name a daemon reads, in a command, a verb or a table, is from before a
+// version this build speaks and is needed by one it still speaks to. One that is not was left behind
+// when an oldest version was raised.
+#[tokio::test(start_paused = true)]
+async fn every_old_name_is_needed_by_a_version_this_build_speaks_to() {
+    let host = TestDaemon::builder().start().await;
+    let names = old_names(&host).await;
+    let kinds: BTreeSet<&str> = names.names.iter().map(|row| row.kind.as_str()).collect();
+    assert_eq!(kinds, ["column", "parameter", "variant", "verb"].into());
+    for row in &names.names {
+        let brought = |interface: &Interface| Some((interface.range(), *row.since.get(interface.name())?));
+        let ranges: Vec<_> = Interface::ALL.iter().filter_map(brought).collect();
+        assert!(ranges.iter().all(|(range, since)| *since <= range.current), "{row:?}");
+        assert!(ranges.iter().any(|(range, since)| range.oldest < *since), "{row:?}");
+    }
 }
 
 // Behaviour (#6004): they run from a host that has only the old names at a home with the new ones, and

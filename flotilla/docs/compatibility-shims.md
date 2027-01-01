@@ -11,6 +11,12 @@ drops, or removes shims for stored and authored shapes once no stored record or 
 manifest holds the old shape (`flotillad validate --from-store` on every host shows
 this for stored records).
 
+What was renamed is not listed here. An old name that travels is declared once, beside the definition
+of what it names, with the version that brought the new one; reading and sending come from that
+("Renaming something" in `CLAUDE.md`), and so does its list: `flotilla fleet old-names` shows each one, how often it
+was used, and which hosts, vessels and clients still need it. The cleanup batch deletes those it says can go and raises the oldest version. Stored records
+are outside that: a name one holds goes once no record or manifest holds it, and has its row below.
+
 An optional field that an older record omits is not a shim: absent stays absent.
 
 ## Stored records
@@ -76,7 +82,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `tender-without-audience` | `crates/flotilla-daemon/src/runtime/tender_link.rs`, `TenderLink::admit` | A Tender with no `/v1/audience`, which lists no `requested_audience`: a publication is withdrawn and published again to a changed audience, told by what this daemon last published | Every host's Tender has `/v1/audience` (#5546) |
 | `fleetless-host-request` | `crates/flotilla-daemon/src/server/http/mod.rs`, `fleet_refusal` | A host's replication read or command call that names no fleet (no `flotilla-fleet` header), from a build before #4980, admitted as before | Every host of the fleet sends `flotilla-fleet`: the lab has rolled past #4980 |
 | `table-cursor-without-position` | `crates/flotilla-daemon/src/server/tables/live.rs`, `Back::of` | A table subscription's `cursor` with no `position`, from a client before #5913: it resumes only where the `sequence` has not moved, and otherwise gets every row again. Named queries and the tables a host reads from its memory give no `position`, so it stays theirs | Every table a client can watch gives a `position`, and every surface sends it |
-| `verbs-by-former-name` | `crates/flotilla-daemon/src/server/verbs/invoke.rs`, `renamed` | A call of `convoy.supervise`, now `convoy.resolve_stall`, or of `convoy.promise_verdict` with `ruling`, now `convoy.settle_promise` with `outcome`, from another host, a vessel's `flotilla` or a `flotilla mcp` started before #5979 | Every host has rolled past #5979, and no vessel or agent session started before it is open |
 | `interactive-deadline-store-busy` | `crates/flotillad/src/validate.rs`, `STORE_BUSY_INTERACTIVE_MESSAGE` | The refusal of a request that ran out of time, as a daemon before #6002 words it: a busy store | The hosts interface's oldest version is past #6002 |
 | `store-busy-message-sniff` | `crates/flotillad/src/validate.rs`, `store_busy` | A busy store refusal recognised by its message text | The hosts interface carries a typed busy refusal and its oldest version reaches it |
 

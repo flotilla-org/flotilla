@@ -26,6 +26,7 @@ use futures::future::BoxFuture;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::info;
 
+use super::old_names::Served;
 use crate::blobs::TieredBlobStore;
 
 /// How long the other homes have, together, to give their stalls: one that is down does not hold
@@ -78,6 +79,8 @@ pub struct RemoteCommandRouter {
 pub struct RemoteCommandRouterInner {
     daemon: Arc<InProcessDaemon>,
     blob_store: Arc<OnceLock<Arc<TieredBlobStore>>>,
+    /// The old names its verbs and tables read, once a router serves them.
+    served_old_names: OnceLock<Served>,
 }
 
 impl std::ops::Deref for RemoteCommandRouter {
@@ -116,7 +119,9 @@ struct Route {
 
 impl RemoteCommandRouter {
     pub(super) fn new(daemon: Arc<InProcessDaemon>) -> Self {
-        Self { inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()) }) }
+        Self {
+            inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()), served_old_names: OnceLock::new() }),
+        }
     }
 
     /// Installs this host's blob store, which reads a blob its tiers miss from the homes this host
@@ -125,6 +130,20 @@ impl RemoteCommandRouter {
         store.install_peers(Arc::new(LinkedHomes(Arc::downgrade(&self.daemon))));
         self.daemon.install_held_blobs(Arc::clone(&store) as _);
         self.blob_store.set(store).map_err(|_| "blob store already installed".to_string())
+    }
+
+    pub(super) fn daemon(&self) -> &Arc<InProcessDaemon> {
+        &self.inner.daemon
+    }
+
+    /// Says how to read the old names of what is served beside these commands. Every router over
+    /// one daemon serves the same, so the first stands.
+    pub(super) fn serves(&self, old_names: Served) {
+        let _ = self.served_old_names.set(old_names);
+    }
+
+    pub(super) fn served_old_names(&self) -> Option<Served> {
+        self.served_old_names.get().cloned()
     }
 
     /// The bytes of blob `digest` this host's tiers hold, for another host's read.
@@ -349,6 +368,9 @@ impl RemoteCommandRouter {
             if let CommandAction::QueryCrewStalls { full } = command.action {
                 return self.crew_stalls(None, full).await.map(|stalls| CommandValue::CrewStalls(Box::new(stalls)));
             }
+            if let CommandAction::QueryOldNames {} = command.action {
+                return off_frame(|| self.old_names()).await.map(|names| CommandValue::OldNames(Box::new(names)));
+            }
             return off_frame(|| self.daemon.execute_query(command, session_id)).await;
         }
         off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map(|(value, _)| value).map_err(String::from) }).await
@@ -426,6 +448,10 @@ impl RemoteCommandRouter {
         if let CommandAction::QueryCrewStalls { full } = command.action {
             let result = self.own_stalls(full).await;
             let _ = events.send(CallEvent::finished(result)).await;
+            return Ok(receiver);
+        }
+        if let CommandAction::QueryOldNames {} = command.action {
+            let _ = events.send(CallEvent::finished(off_frame(|| self.own_old_names()).await)).await;
             return Ok(receiver);
         }
         if command.action.is_query() {

@@ -54,7 +54,7 @@ use axum::{
     Extension, Json, Router,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::versions::{Interface, Versions};
+use flotilla_protocol::versions::{Interface, Versions, HEADER};
 use futures::StreamExt;
 use tracing::Instrument;
 
@@ -64,9 +64,10 @@ pub use hooks::{HookEndpoint, HookLaunch};
 pub(in crate::server) use login::LoginStore;
 use resource_api::Reply;
 use rigging_http_serve::Caller;
+use rigging_old_names::OldName;
 
 use crate::server::{
-    tables::{Catalog, DerivedSet, Positions, QueryFeed, SubjectTables},
+    tables::{Catalog, DerivedSet, Positions, QueryFeed, SubjectTables, TableSource},
     verbs::{self, Verbs},
 };
 
@@ -198,6 +199,13 @@ impl HttpRouter {
         }
     }
 
+    /// The old names of the verbs and tables it serves. Blocking.
+    fn old_names(&self) -> Result<Vec<OldName>, String> {
+        let mut names = TableSource::old_names(&self.catalog(None)).map_err(|failure| failure.to_string())?;
+        names.extend(self.verbs.iter().flat_map(|verbs| verbs.catalog.entries()).flat_map(|entry| entry.declaration.old_names()));
+        Ok(names)
+    }
+
     pub(in crate::server) fn with_hooks(mut self, hooks: HookEndpoint) -> Self {
         self.hooks = hooks;
         self
@@ -270,6 +278,13 @@ impl HttpRouter {
         self.derived = vec![Arc::new(verbs.tables())];
         // A call to this home may carry a verb for it to run.
         self.verbs = Some(Arc::clone(&verbs));
+        let daemon = self.daemon.clone();
+        let state = Arc::new(self);
+        if let Some(commands) = state.commands.as_ref().map(|commands| commands.router()).or(state.verb_commands.as_ref()) {
+            // The router holds these commands.
+            let served = Arc::downgrade(&state);
+            commands.serves(Arc::new(move || served.upgrade().ok_or("the daemon is stopping")?.old_names()));
+        }
         let router = Router::new()
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))
@@ -301,7 +316,8 @@ impl HttpRouter {
             .route("/v1/artifacts/content", axum::routing::any(commands::handle))
             .route("/v1/shutdown", axum::routing::any(commands::handle))
             .fallback(resource_api)
-            .with_state(RouterState(Arc::new(self)))
+            .with_state(RouterState(state))
+            .layer(middleware::from_fn_with_state(daemon, heard))
             .layer(middleware::from_fn(gives_back_only))
             .layer(middleware::from_fn(caller_from_listener))
             .layer(middleware::from_fn(as_operation));
@@ -337,6 +353,18 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(caller);
     } else if request.extensions().get::<CallerAuth>().is_none() {
         request.extensions_mut().insert(CallerAuth::Anonymous);
+    }
+    next.run(request).await
+}
+
+/// Notes what a caller of a verb or a table, which it names, says it speaks.
+async fn heard(State(daemon): State<Option<Arc<InProcessDaemon>>>, request: Request, next: Next) -> Response {
+    let named = ["/verbs", "/tables"].iter().any(|path| request.uri().path().starts_with(path));
+    if let Some((daemon, caller)) = daemon.filter(|_| named).zip(request.extensions().get::<CallerAuth>()) {
+        let stated = request.headers().get(HEADER).and_then(|stated| stated.to_str().ok());
+        if let Some((side, interface)) = caller.side(stated.is_some()) {
+            daemon.side_said(side, stated.and_then(|stated| interface.stated_in(stated)));
+        }
     }
     next.run(request).await
 }
@@ -550,7 +578,7 @@ async fn resource_api(
         if !matches!(caller, CallerAuth::Socket(_) | CallerAuth::Host(_)) {
             return auth::refusal(StatusCode::FORBIDDEN, "replication reads are made by another host's flotillad");
         }
-        let stated = request.headers().get(flotilla_protocol::versions::HEADER).and_then(|value| value.to_str().ok());
+        let stated = request.headers().get(HEADER).and_then(|value| value.to_str().ok());
         match Versions::BUILD.agree_header(Interface::Hosts, stated, "this host", "the replicating host") {
             Ok(version) => tracing::debug!(version, "agreed hosts version for replication"),
             Err(refusal) => return auth::refusal(StatusCode::CONFLICT, &refusal),

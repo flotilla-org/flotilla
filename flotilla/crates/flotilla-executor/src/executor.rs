@@ -210,6 +210,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::QueryFleetHealth {}
         | CommandAction::FleetPostInstall { .. }
         | CommandAction::FleetForgetHome { .. }
+        | CommandAction::QueryOldNames {}
         | CommandAction::QueryFulfilmentList {}
         | CommandAction::QueryImageBuild { .. }
         | CommandAction::ImageCheck { .. }

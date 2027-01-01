@@ -11,8 +11,8 @@ use flotilla_daemon::{
     fleet_members::FleetMembers,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
-        account_caller, build_remote_command_router, connection_preface, home_account_caller, main_socket_caller, person_caller,
-        refuse_client_session, refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
+        account_caller, connection_preface, home_account_caller, main_socket_caller, person_caller, refuse_client_session,
+        refuse_main_socket, speaks_http, MainHttp, MainSocketCaller, RemoteCommandRouter, GIVES_BACK_ONLY,
     },
 };
 use flotilla_transport::{message::MessageSession, traffic::Tracked};
@@ -21,9 +21,9 @@ use tokio::{
     sync::{mpsc, watch, Notify},
 };
 
-/// Serves one client session of `daemon`'s main socket until it ends, the caller acting as the user.
-pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>) {
-    let router = build_remote_command_router(&daemon);
+/// Serves one client session of `daemon`'s main socket until it ends, running its commands through
+/// `router`, the caller acting as the user.
+pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>, router: RemoteCommandRouter) {
     serve_session_as(session, daemon, router, MainSocketCaller::Local).await;
 }
 

@@ -1547,6 +1547,8 @@ pub enum CommandAction {
     FleetForgetHome {
         home: crate::NodeId,
     },
+    /// Which old names are still read, and who needs each.
+    QueryOldNames {},
     QueryFulfilmentList {},
     /// One ImageBuild as `flotilla image check` reports it.
     QueryImageBuild {
@@ -1773,6 +1775,7 @@ impl CommandAction {
             Self::QueryFleetHealth { .. } => "command query_fleet_health",
             Self::FleetPostInstall { .. } => "command fleet_post_install",
             Self::FleetForgetHome { .. } => "command fleet_forget_home",
+            Self::QueryOldNames { .. } => "command query_old_names",
             Self::QueryFulfilmentList { .. } => "command query_fulfilment_list",
             Self::QueryImageBuild { .. } => "command query_image_build",
             Self::QueryFleetList { .. } => "command query_fleet_list",
@@ -1821,6 +1824,7 @@ impl CommandAction {
                 | CommandAction::QueryHostStatus { .. }
                 | CommandAction::QueryHostProviders { .. }
                 | CommandAction::QueryFleetHealth {}
+                | CommandAction::QueryOldNames {}
                 | CommandAction::QueryFulfilmentList {}
                 | CommandAction::QueryImageBuild { .. }
                 | CommandAction::QueryDrydockRoom { .. }
@@ -1926,6 +1930,7 @@ impl Command {
             CommandAction::QueryFleetHealth {} => "query fleet health",
             CommandAction::FleetPostInstall { .. } => "fleet post-install",
             CommandAction::FleetForgetHome { .. } => "fleet forget-home",
+            CommandAction::QueryOldNames {} => "query old names",
             CommandAction::QueryFulfilmentList {} => "query fulfilment list",
             CommandAction::QueryImageBuild { .. } => "query image build",
             CommandAction::ImageCheck { .. } => "Checking composed image...",
@@ -2069,6 +2074,7 @@ pub enum CommandValue {
         failed: bool,
         report: serde_json::Value,
     },
+    OldNames(Box<crate::old_names::OldNamesResponse>),
     FulfilmentList(Box<FulfilmentListResponse>),
     ImageCheck(Box<crate::image_check::ImageCheckReport>),
     ImageBuild(Box<crate::image_check::ImageBuildReport>),

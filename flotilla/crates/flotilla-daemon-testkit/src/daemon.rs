@@ -323,7 +323,7 @@ impl TestDaemon {
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
         let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
-        let operator = Operator::connect(&daemon).await;
+        let operator = Operator::connect(&daemon, &main_http).await;
         let started = Self {
             ending: Ending::of(&daemon, dir.path().join("config")),
             process,
@@ -784,7 +784,7 @@ impl TestDaemon {
         fleet.resume();
         let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
-        let operator = Operator::connect(&daemon).await;
+        let operator = Operator::connect(&daemon, &main_http).await;
         let ending = Ending::of(&daemon, dir.path().join("config"));
         Self {
             ending,
@@ -1399,7 +1399,7 @@ impl StoppedDaemon {
         prefer_fleet_pool(&mut discovery, &composition);
         let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
-        let operator = Operator::connect(&daemon).await;
+        let operator = Operator::connect(&daemon, &main_http).await;
         let ending = Ending::of(&daemon, dir.path().join("config"));
         TestDaemon {
             ending,
@@ -1662,13 +1662,13 @@ impl Drop for Operator {
 }
 
 impl Operator {
-    async fn connect(daemon: &Arc<InProcessDaemon>) -> Self {
+    async fn connect(daemon: &Arc<InProcessDaemon>, http: &MainHttp) -> Self {
         let (client_session, server_session) = flotilla_transport::message::message_session_pair();
         let (shutdown, _) = watch::channel(false);
         // The session is served as the operator's own caller, so what its requests read and
         // write, and the work they spawn, is told apart from the daemon's other callers.
         let (reads, written) = (Arc::new(CallerReads::named(OPERATOR)), Written::new());
-        let serving = written.collecting(super::front_door::serve_session(server_session, Arc::clone(daemon)));
+        let serving = written.collecting(super::front_door::serve_session(server_session, Arc::clone(daemon), http.commands()));
         let session = tokio::spawn(attributed(Arc::clone(&reads), serving));
         let client = SocketDaemon::from_session_stateful(client_session).await.expect("client handshake");
         let resources = ResourceClient::new(Arc::clone(&client) as Arc<dyn DaemonHandle>);

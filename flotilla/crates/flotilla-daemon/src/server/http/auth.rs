@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{AgentHookTerminalRef, By, CallerCrew, CallerHost, CommandCaller, EnvironmentId, SessionOpen};
+use flotilla_core::in_process::{sides_heard::Side, InProcessDaemon};
+use flotilla_protocol::{versions::Interface, AgentHookTerminalRef, By, CallerCrew, CallerHost, CommandCaller, EnvironmentId, SessionOpen};
 use rigging_http_wire::Encoding;
 
 use super::{login::SessionId, session_api, HttpRouter, RouterState};
@@ -75,6 +75,21 @@ pub(in crate::server) enum CallerAuth {
 }
 
 impl CallerAuth {
+    /// Which side of which interface calls a verb or reads a table, where old names may still be
+    /// sent for it. A program on this machine that states no version is not one of the fleet's.
+    pub(super) fn side(&self, states_versions: bool) -> Option<(Side, Interface)> {
+        let side = match self {
+            Self::Environment { environment, .. } => return Some((Side::Vessel(environment.as_str().to_owned()), Interface::Vessel)),
+            Self::Socket(_) if states_versions => Side::Client("flotilla's programs".into()),
+            Self::Socket(_) => Side::Outside("a program on this machine".into()),
+            Self::Bearer => Side::Outside("a program with this daemon's token".into()),
+            Self::Session(_) => Side::Outside("a browser".into()),
+            Self::Person(person) => Side::Outside(format!("{}'s machine", person.name)),
+            Self::Hook { .. } | Self::Anonymous | Self::Host(_) | Self::GivingBack(_) => return None,
+        };
+        Some((side, Interface::ClientSocket))
+    }
+
     /// The refusal for a caller that does not act as the user: an environment or an
     /// anonymous caller.
     pub(super) fn user_refusal(&self) -> Option<(StatusCode, String)> {

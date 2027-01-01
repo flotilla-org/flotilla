@@ -155,7 +155,9 @@ impl Interface {
     }
 }
 
-/// The HTTP header a request states its range of the interface it calls in, as `oldest-current`.
+/// The HTTP header a request states the versions it speaks in: a host its range of the interface it
+/// calls in, as `oldest-current`; a caller of a verb or a table every range of its build, as
+/// [`ranges`] writes them, for the one program calls both from a vessel and from its host.
 pub const HEADER: &str = "flotilla-versions";
 
 /// The versions one side speaks of every interface: a build's own, or those of a side that stands

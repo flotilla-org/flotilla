@@ -73,6 +73,8 @@ Parameters apply to the rows route. Each is validated against the table's descri
 - `watch` (bare, or `true`): keep the stream open and send changes.
 - `query`: on a named query's tables only, the query to read, as the JSON of its framed-protocol query id (`{"convoys":{"scope":{"namespace":"flotilla","name":"demo"}}}`). It must be of the table's family. Absent, a table reads its family's fleet-wide query; `issue_row` tables need one, and answer `invalid_request` without it.
 
+**Columns that were renamed or removed.** A column asked for, filtered, sorted or counted by a name it had before answers, under the name it was asked for by; one the table had and has no longer is left out, with any condition that names it, and the rest is served. Either way the `table` message's `schema` says so in `oldNames`, a list of `{"name", "now"}` with no `now` for a column that is gone. So a client that comes back to a daemon that was updated keeps its table. Old names are in no description or listing, and `flotilla fleet old-names` says who still needs them. A name the table never had is `unknown_column`.
+
 A `.log` table is a kind's history, which can be long, so it is read a page at a time:
 
 - It has two orders: `home, sequence`, a read's when it names no `sort`, and `sort=-at`, a watch's when it names none, which goes back from the newest entry: each home's entries from its last, the homes' merged by `at`. From the newest, only the kind's own entries are read; `home, sequence` passes over other kinds' entries to find them. Any other `sort`, and an `offset`, is `unsupported_log_paging`.
