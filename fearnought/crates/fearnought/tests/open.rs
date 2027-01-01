@@ -245,6 +245,14 @@ fn a_prompt_taken_back_before_the_thread_has_it_comes_back() {
     viewer.until("the prompt back", |shown| !shown.contains("queued"));
     assert_eq!(viewer.composer(), "> late");
     assert_eq!(served.get("/threads/t1/given").1["messages"], json!([]));
+    // One the thread refuses comes back by that alone, and says why.
+    viewer.types(" no");
+    viewer.press(KeyCode::Enter, KeyModifiers::ALT);
+    served.until("/threads/t1/given", "the prompt to refuse", |given| given.to_string().contains("late no"));
+    viewer.control('r');
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.shows("too late");
+    assert_eq!(viewer.composer(), "> late no");
 }
 
 #[test]

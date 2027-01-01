@@ -941,9 +941,13 @@ impl Talk {
                 }
             }
             What::Prompt(id, Err(why)) => {
-                if self.sent.iter().any(|sent| sent.id == id) {
-                    self.notice = Some(format!("Couldn't send: {why}"));
-                    self.back_to_draft(&id);
+                let Some(sent) = self.sent.iter().find(|sent| sent.id == id) else { return };
+                let withdrawing = sent.withdrawing;
+                self.notice = Some(format!("Couldn't send: {why}"));
+                self.back_to_draft(&id);
+                // The thread may have it all the same, its answer late or lost.
+                if withdrawing {
+                    self.withdraw(id);
                 }
             }
             What::Withdrawn(id, Ok(true)) => {
@@ -952,6 +956,9 @@ impl Talk {
             }
             What::Withdrawn(id, taken) => {
                 self.pump();
+                if !self.sent.iter().any(|sent| sent.id == id) {
+                    return;
+                }
                 // Neither queued nor running: it was lost with its server.
                 if taken == Ok(false) && self.moment() == Moment::Idle {
                     self.notice = Some(BACK.to_owned());

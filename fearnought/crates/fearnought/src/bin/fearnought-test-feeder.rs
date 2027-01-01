@@ -13,7 +13,7 @@
 //! which ends its run in a `RunError` of those fields; one with a line
 //! `exit STATUS`, which exits with it mid-run; `flood`, which writes
 //! thousands of events; `late` and `late no`, taken and refused only as the
-//! next control comes; `show`, a turn of one of each thing a harness reports,
+//! next control but a withdraw comes; `show`, a turn of one of each thing a harness reports,
 //! which ends waiting on a call's approval; `form`, which asks for more than a
 //! choice; `stream`, which writes a long answer in small pieces; `uneven`, one of short
 //! and long lines; `/compact`, which it runs as its own command and never echoes; and `exit`,
@@ -42,8 +42,8 @@ struct Feeder {
     hanging: HashMap<String, String>,
     /// Prompts queued behind a hanging run, as (thread, message id).
     queued: Vec<(String, String)>,
-    /// The run to answer as the next control comes: its control's id, its
-    /// thread and its input.
+    /// The run to answer as the next control but a withdraw comes: its
+    /// control's id, its thread and its input.
     late: Option<(String, String, Value)>,
 }
 
