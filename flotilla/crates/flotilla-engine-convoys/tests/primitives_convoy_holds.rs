@@ -580,7 +580,9 @@ async fn a_lost_vessel_is_kept_for_its_own_convoy_and_not_a_namesake() {
     here.checkouts.put_ready("clone", &checkout, Some(&CheckoutHolder::convoy(convoy, "home-b")));
     here.environments.lose("env-lost", "stopped");
     here.vessels.step(&vessel, VesselStep::Lost { reason: "stopped".into() });
-    let left = || left_unseen(home.reads().as_ref(), "env-lost").expect("read").map(|left| left.checkouts[0].over);
+    let unseen = || left_unseen(home.reads().as_ref(), "env-lost").expect("read").expect("left");
+    let left = || Some(unseen().checkouts[0].over);
+    let abandoned = || unseen().abandoned();
     assert_eq!(left(), Some(false), "its crew may go on yet");
 
     here.checkouts.abandon_convoy("fix-it", "not needed");
@@ -591,6 +593,14 @@ async fn a_lost_vessel_is_kept_for_its_own_convoy_and_not_a_namesake() {
     theirs.environments.put_ready("env-theirs", &spec, Some(&next), "their-box", LaunchFacts::default());
     there.replicate_to(ours.service());
     assert_eq!(left(), Some(false), "the namesake's vessel runs, not its own crew's next");
+    assert!(!abandoned(), "nothing starts or stops it yet");
+
+    here.environments.put_ready("env-next", &spec, Some(&next), "next-box", LaunchFacts::default());
+    here.vessels.ready(&next, "env-next");
+    let went_on = unseen();
+    assert_eq!(went_on.went_on.as_ref().map(|vessel| vessel.convoy_home.as_str()), Some("home-b"));
+    assert!(went_on.abandoned(), "its own crew went on");
+    assert!(went_on.told_in(home.reads().as_ref()).expect("read").is_none(), "its name finds this home's namesake: a person is told");
 
     theirs.checkouts.abandon_convoy("fix-it", "not needed");
     there.replicate_to(ours.service());

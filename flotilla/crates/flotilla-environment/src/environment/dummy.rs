@@ -1420,6 +1420,21 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// Its vendor runs or stops it for the daemon, unless it is so already.
+    fn switch(&self, to: u8, change: impl FnOnce(String) -> DummyVendorChange) -> Result<(), String> {
+        if !self.held() {
+            return Err(format!("the dummy vendor holds no backing for {}", self.id));
+        }
+        if (self.vendor.load(Ordering::Acquire) == RUNNING) != (to == RUNNING) {
+            self.set(to);
+            if let Some(journal) = &self.journal {
+                journal(change(self.id.to_string()));
+            }
+            let _ = self.changes.send(Some(self.id.clone()));
+        }
+        Ok(())
+    }
+
     /// Runs or stops it, and its link with it: nothing in a stopped backing answers the daemon.
     fn set(&self, vendor: u8) {
         self.vendor.store(vendor, Ordering::Release);
@@ -1565,6 +1580,15 @@ impl ProvisionedEnvironment for DummyEnvironment {
     async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, VesselError> {
         self.agent.hello().await?;
         Ok(self.agent())
+    }
+    async fn start(&self) -> Result<(), String> {
+        self.switch(RUNNING, |id| DummyVendorChange::Started { id })
+    }
+    async fn stop(&self) -> Result<(), String> {
+        self.switch(STOPPED, |id| DummyVendorChange::Stopped { id })
+    }
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("dummy destroy {}", self.container_name))
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]
