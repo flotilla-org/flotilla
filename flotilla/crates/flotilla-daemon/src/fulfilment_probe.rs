@@ -70,12 +70,9 @@ impl<'a> Known<'a> {
     }
 
     /// The same, now that the image is known to be `found`: a tag may name another than it did.
-    fn still(self, found: Option<&PlacedImageIdentity>) -> Self {
-        let other = |facts: &FulfilmentFacts| {
-            let held = facts.image.as_ref().and_then(|image| image.local_image_id.as_ref());
-            held.zip(found).is_some_and(|(held, found)| *held != found.local_image_id)
-        };
-        Self(self.0.filter(|facts| !other(facts)))
+    fn still(self, found: &PlacedImageIdentity) -> Self {
+        let held = |facts: &FulfilmentFacts| facts.image.as_ref().and_then(|image| image.local_image_id.clone());
+        Self(self.0.filter(|facts| held(facts).as_ref() == Some(&found.local_image_id)))
     }
 
     /// The version of `item` it knows, none of one it knows is not there; nothing where it does
@@ -345,7 +342,7 @@ pub(crate) async fn probe_kind(
     if matches!(spec.realisation, FulfilmentRealisation::DockerPerVessel { .. }) {
         match image_fact(&target).await {
             ImageLook::Found(identity) => {
-                known = known.still(Some(&identity));
+                known = known.still(&identity);
                 facts.image_present = Some(true);
                 if let Some(image) = facts.image.as_mut() {
                     image.local_image_id = Some(identity.local_image_id);
@@ -367,7 +364,13 @@ pub(crate) async fn probe_kind(
                     }
                 });
             }
-            ImageLook::Unasked | ImageLook::Failed => {}
+            // What is known stays that of the image it was found in.
+            ImageLook::Failed => {
+                if let Some(known) = known.0 {
+                    (facts.image, facts.image_present) = (known.image.clone(), known.image_present);
+                }
+            }
+            ImageLook::Unasked => {}
         }
     }
     let mut tools = FulfilmentFacts::default();
@@ -433,7 +436,7 @@ mod tests {
             }
             if cmd == "docker" && args.first() == Some(&"image") {
                 return if self.missing_image {
-                    Ok(CommandOutput { stdout: String::new(), stderr: "image unavailable".into(), exit_code: Some(1) })
+                    Ok(CommandOutput { stdout: String::new(), stderr: "Error: No such image: crew:test".into(), exit_code: Some(1) })
                 } else {
                     Err("inventory unknown".into())
                 };
@@ -505,7 +508,7 @@ mod tests {
         assert_eq!(runner.calls.lock().expect("calls").len(), TOOLCHAINS.len() + built_in_harnesses(&TestEnvVars::default()).count());
         assert_eq!(runner.inference_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
         let rustc = facts.unknown("toolchain:rustc").expect("a look that timed out is unknown");
-        assert_eq!((rustc.reason.as_str(), rustc.message.as_str()), (CapabilityFinding::UNANSWERED, "timed out observing rustc"));
+        assert_eq!((rustc.reason.as_str(), rustc.message.as_str()), (CapabilityFinding::UNANSWERED, "observation exceeded its deadline"));
     }
 
     // #6152: once an unfinished look at a target is taken up again, only what it did not learn is
@@ -534,7 +537,8 @@ mod tests {
             };
             let (env, scratch) = (TestEnvVars::default(), Path::new("/tmp/probe"));
             let known = Known::of(known, None);
-            let facts = probe_kind(&spec, target, known, true, runner.as_ref(), &env, scratch, &mut Default::default()).await.expect("facts");
+            let facts =
+                probe_kind(&spec, target, known, true, runner.as_ref(), &env, scratch, &mut Default::default()).await.expect("facts");
             let mut asked = runner.calls.lock().expect("calls").clone();
             asked.sort();
             (facts, asked, unanswered.into_inner().expect("unanswered").len())
@@ -542,8 +546,8 @@ mod tests {
         let (mut facts, ..) = look(true, None).await;
         facts.observed_at = UNFINISHED;
         let (_, asked, _) = look(false, Some(&facts)).await;
-        // `python3`, `cargo` and `rustc` gave no answer; the rest did.
-        assert_eq!(asked, ["cargo", "python3", "rustc"]);
+        // These gave no answer; `claude`, `codex` and `node` did.
+        assert_eq!(asked, ["cargo", "opencode", "python3", "rustc"]);
 
         facts.observed_at = flotilla_resources::clock::now();
         facts.capabilities.clear();
@@ -560,8 +564,10 @@ mod tests {
         let mut facts = FulfilmentFacts { image: Some("crew:test".to_string().into()), image_present: Some(true), ..Default::default() };
         facts.image.as_mut().expect("image").local_image_id = Some("sha256:a".into());
         let known = Known::of(Some(&facts), Some("crew:test"));
-        assert!(known.still(Some(&identity("sha256:a"))).0.is_some());
-        assert!(known.still(Some(&identity("sha256:b"))).0.is_none());
+        assert!(known.still(&identity("sha256:a")).0.is_some());
+        assert!(known.still(&identity("sha256:b")).0.is_none());
+        let unnamed = FulfilmentFacts { image: Some("crew:test".to_string().into()), ..facts.clone() };
+        assert!(Known::of(Some(&unnamed), Some("crew:test")).still(&identity("sha256:b")).0.is_none());
         assert!(Known::of(Some(&facts), Some("crew:other")).0.is_none());
         let absent = FulfilmentFacts { image_present: Some(false), ..facts };
         assert!(Known::of(Some(&absent), Some("crew:test")).0.is_none());

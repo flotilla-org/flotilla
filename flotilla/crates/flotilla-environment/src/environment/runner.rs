@@ -189,15 +189,31 @@ impl DockerEnvironmentRunner {
 
 /// Whether a Docker command that failed saying `stderr` did not reach its engine.
 pub(super) fn docker_unreached(stderr: &str) -> bool {
-    ["Cannot connect to the Docker daemon", "error during connect"].iter().any(|said| stderr.contains(said))
+    let said = stderr.to_ascii_lowercase();
+    NO_ENGINE.iter().chain(&["permission denied while trying to connect"]).any(|signal| said.contains(signal))
 }
 
-/// Whether a failed `docker image inspect` that said `stderr` says nothing of the image: its engine
-/// was not reached, or failed at something other than finding it.
-pub(super) fn docker_gave_no_answer(stderr: &str) -> bool {
-    let about_the_image =
-        || ["no such image", "no such object", "invalid reference"].iter().any(|said| stderr.to_lowercase().contains(said));
-    docker_unreached(stderr) || (stderr.contains("Error response from daemon") && !about_the_image())
+/// Whether a failed look for an image that said `stderr` is Docker's answer that there is none.
+/// Every other failure says nothing of the image.
+pub(super) fn docker_has_no_image(stderr: &str) -> bool {
+    let said = stderr.to_ascii_lowercase();
+    !docker_unreached(stderr) && ["no such image", "no such object", "invalid reference"].iter().any(|signal| said.contains(signal))
+}
+
+/// Whether a `docker run` that lent `devices` and did not start, saying `stderr`, failed for one of
+/// them: its host has no such device, or nothing that lends it.
+pub(super) fn docker_lacks_device(stderr: &str, devices: &[String]) -> bool {
+    let said = stderr.to_ascii_lowercase();
+    let named = devices.iter().filter_map(|device| device.split(':').next()).any(|device| stderr.contains(device));
+    !devices.is_empty()
+        && !docker_unreached(stderr)
+        && (named || ["device driver", "cdi device"].iter().any(|signal| said.contains(signal)))
+}
+
+/// What Docker said went wrong, without the usage hint it ends with.
+pub(super) fn docker_said(stderr: &str) -> &str {
+    let hint = |line: &&str| !line.is_empty() && !(line.starts_with("Run '") || line.starts_with("See '"));
+    stderr.lines().map(str::trim).rfind(hint).unwrap_or_default()
 }
 
 /// Whether `docker exec` failed to run its command, so `output` says nothing about it. Docker

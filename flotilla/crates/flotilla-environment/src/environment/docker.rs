@@ -1421,11 +1421,11 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             false,
         )
         .await?;
-        // Docker's own failure to start the container. One that lends a device the host may lack
-        // is an answer about that device.
-        let unstarted = output.exit_code == Some(125) && devices.is_empty();
+        // Docker's own failure to start the container, which says nothing of what is in it. That the
+        // host has no device it was to be lent is an answer, about the device.
+        let unstarted = output.exit_code == Some(125) && !super::runner::docker_lacks_device(&output.stderr, devices);
         if unstarted || super::runner::docker_unreached(&output.stderr) {
-            return Err(VesselError::Unanswered(super::detection::last_line(&output.stderr).to_owned()));
+            return Err(VesselError::Unanswered(super::runner::docker_said(&output.stderr).to_owned()));
         }
         Ok(output)
     }
@@ -1473,9 +1473,9 @@ impl DockerEnvironmentProvider {
             .map_err(|error| VesselError::Unanswered(format!("inspect image {image} environment: {error}")))?;
         if !output.success() {
             let failure = format!("inspect image {image} environment exited {:?}", output.exit_code);
-            return Err(match super::runner::docker_gave_no_answer(&output.stderr) {
-                true => VesselError::Unanswered(format!("{failure}: {}", super::detection::last_line(&output.stderr))),
-                false => VesselError::Refused(failure),
+            return Err(match super::runner::docker_has_no_image(&output.stderr) {
+                true => VesselError::Refused(failure),
+                false => VesselError::Unanswered(format!("{failure}: {}", super::runner::docker_said(&output.stderr))),
             });
         }
         let entries: Option<Vec<String>> = serde_json::from_str(output.stdout.trim())

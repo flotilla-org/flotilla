@@ -258,7 +258,7 @@ impl CommandRunner for ReferenceProcess {
         } else {
             serde_json::json!([{"Id": digest(1), "RepoDigests": [format!("registry.example/crew@{}", digest(2))]}]).to_string()
         };
-        Ok(CommandOutput { stdout, stderr: "image unavailable".into(), exit_code: Some(i32::from(!self.local)) })
+        Ok(CommandOutput { stdout, stderr: "Error: No such image: crew:test".into(), exit_code: Some(i32::from(!self.local)) })
     }
     async fn exists(&self, _: &str, _: &[&str]) -> bool {
         panic!("no discovery")
@@ -326,7 +326,9 @@ impl CommandRunner for Ends {
 #[tokio::test]
 async fn a_look_that_did_not_run_is_no_answer() {
     const DOWN: &str = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.";
-    const BUSY: &str = "docker: Error response from daemon: context deadline exceeded";
+    const BUSY: &str = "docker: Error response from daemon: context deadline exceeded\n\nRun 'docker run --help' for more information";
+    const NO_DEVICE: &str =
+        "docker: Error response from daemon: CDI device injection failed: unresolvable CDI devices vendor.example/card=0";
     let device = ["vendor.example/card=0".to_owned()];
     for (code, stderr, devices, answers) in [
         (Some(0), "", &[][..], true),
@@ -336,7 +338,8 @@ async fn a_look_that_did_not_run_is_no_answer() {
         (Some(137), "", &[], false),
         (Some(143), "", &[], false),
         (Some(125), BUSY, &[], false),
-        (Some(125), BUSY, &device, true),
+        (Some(125), BUSY, &device, false),
+        (Some(125), NO_DEVICE, &device, true),
         (Some(1), DOWN, &device, false),
     ] {
         let provider = super::command_provider(super::EnvironmentInput::Docker, Arc::new(Ends(code, stderr)));
@@ -344,7 +347,11 @@ async fn a_look_that_did_not_run_is_no_answer() {
         let found = detection.detect(Some("crew:test"), devices, &Default::default(), "claude", &["--version"], Path::new("/")).await;
         match found {
             Ok(output) => assert!(answers && output.exit_code == code, "{code:?} {stderr} {devices:?}"),
-            Err(error) => assert!(!answers && matches!(error, super::VesselError::Unanswered(_)), "{code:?} {stderr} {devices:?}: {error}"),
+            Err(super::VesselError::Unanswered(said)) => {
+                assert!(!answers, "{code:?} {stderr} {devices:?}: {said}");
+                assert!(stderr != BUSY || said.ends_with("context deadline exceeded"), "it says what went wrong: {said}");
+            }
+            Err(error) => panic!("{code:?} {stderr} {devices:?}: {error}"),
         }
     }
 }
@@ -356,6 +363,8 @@ async fn an_image_docker_could_not_look_for_is_not_absent() {
         ("Error response from daemon: No such image: crew:test", true),
         ("Error: No such object: crew:test", true),
         ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", false),
+        ("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct", false),
+        ("permission denied while trying to connect to the docker API at unix:///var/run/docker.sock", false),
         ("error during connect: this error may indicate that the docker daemon is not running", false),
         ("Error response from daemon: context deadline exceeded", false),
     ] {

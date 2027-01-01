@@ -44,6 +44,7 @@ use tracing::{debug, warn};
 
 use crate::{
     homes::DefinitionHome,
+    placement_wait,
     ports::ConvoyTeardown,
     project_ops::{ProjectOperations, RolesTaken},
     standing::{StandingConvoyAdmission, StandingConvoyBackingInspector},
@@ -517,9 +518,10 @@ impl StandingReconciler {
         if self.refusal_waits(namespace, role, convoy.name(), wanted, &dependencies).await? {
             return Ok(None);
         }
-        match self.start_now(admission, namespace, role, convoy, wanted).await {
+        let (started, awaits_look) = placement_wait::noting(self.start_now(admission, namespace, role, convoy, wanted)).await;
+        match started {
             Ok(started) => Ok(Some(started)),
-            Err(error) => Err(self.refused(namespace, role, convoy.name(), wanted, dependencies, error).await?),
+            Err(error) => Err(self.refused(namespace, role, convoy.name(), wanted, dependencies, (error, awaits_look)).await?),
         }
     }
 
@@ -581,9 +583,10 @@ impl StandingReconciler {
         if self.refusal_waits(namespace, role, convoy.name(), wanted, &dependencies).await? {
             return Ok(None);
         }
-        match self.roll_onto(admission, namespace, role, convoy, wanted, reason).await {
+        let (rolled, awaits_look) = placement_wait::noting(self.roll_onto(admission, namespace, role, convoy, wanted, reason)).await;
+        match rolled {
             Ok(launches) => Ok(Some(format!("{}@{}: {reason}, as launch {}", role.1, role.0, launches.join(", ")))),
-            Err(error) => Err(self.refused(namespace, role, convoy.name(), wanted, dependencies, error).await?),
+            Err(error) => Err(self.refused(namespace, role, convoy.name(), wanted, dependencies, (error, awaits_look)).await?),
         }
     }
 
@@ -715,8 +718,9 @@ fn count(failures: u32, last: Option<DateTime<Utc>>, failed: &[FailedLaunch]) ->
 impl StandingReconciler {
     /// Records that starting `convoy` was refused, and backs the next attempt off; at
     /// [`LOCAL_RETRY_LIMIT`] refusals in a row the role stops retrying on time and tells a person,
-    /// once while the refusals run. A refusal is no failure: no crew ran. Returns what the pass
-    /// reports.
+    /// once while the refusals run. A refusal is no failure: no crew ran. One that only
+    /// `awaits_look`, whose host has not said yet what is there, is tried again for as long as that
+    /// lasts (#6152). Returns what the pass reports.
     async fn refused(
         &self,
         namespace: &str,
@@ -724,13 +728,13 @@ impl StandingReconciler {
         convoy: &str,
         wanted: &StandingConfiguration,
         dependencies: String,
-        reason: String,
+        (reason, awaits_look): (String, bool),
     ) -> Result<String, String> {
         warn!(%project, %role, %convoy, %reason, "starting a standing convoy was refused");
         let now = self.clock.now();
         let retry = {
             let mut refusals = locked(&self.refusals);
-            let previous = refusals.get(convoy).map(|refusal| &refusal.retry);
+            let previous = refusals.get(convoy).map(|refusal| &refusal.retry).filter(|_| !awaits_look);
             let mut retry = ControllerRetry::retryable(previous, now, flotilla_resources::PROVISIONING_RETRY_BACKOFF);
             if retry.attempts >= LOCAL_RETRY_LIMIT {
                 retry.disposition = ControllerRetryDisposition::Terminal { needs: REFUSED_NEEDS.to_owned() };
@@ -1167,6 +1171,9 @@ mod tests {
     struct Admission {
         #[builder(skip)]
         refused: Arc<AtomicBool>,
+        /// Its refusals are for want of a look at a host.
+        #[builder(skip)]
+        awaits_look: Arc<AtomicBool>,
         #[builder(skip)]
         prepares: Arc<AtomicU32>,
         home: Arc<EngineHome>,
@@ -1198,6 +1205,7 @@ mod tests {
         async fn prepare(&self, _: &str, standing: &StandingAdmission) -> Result<(StandingAdmission, PreparedConvoyAdmission), String> {
             self.prepares.fetch_add(1, Ordering::SeqCst);
             if self.refused.load(Ordering::SeqCst) {
+                assert!(!self.awaits_look.load(Ordering::SeqCst) || placement_wait::noted(), "a pass waits for no look");
                 return Err("admission unavailable".into());
             }
             let prepared = PreparedConvoyAdmission::builder()
@@ -1649,6 +1657,24 @@ mod tests {
         let started = fixture.open();
         assert_eq!((started.name.as_str(), started.started(), started.failures, started.wanted), (convoy.as_str(), true, 0, None));
         assert_eq!(fixture.controller.not_started(&convoy), None);
+    }
+
+    // #6152: a role whose host gives no answer is never given up, nor told of as refused: it starts
+    // at the first try after the host answers.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_that_awaits_a_look_is_tried_until_it_is_answered() {
+        let fixture = Fixture::new().await;
+        fixture.declare(&[role(ROLE, "standing")]).await;
+        fixture.admission.refused.store(true, Ordering::SeqCst);
+        fixture.admission.awaits_look.store(true, Ordering::SeqCst);
+        for tried in 1..=3 * LOCAL_RETRY_LIMIT {
+            fixture.pass().await.expect_err("no answer yet");
+            assert_eq!(fixture.admission.prepared(), tried);
+            fixture.clock.advance(ChronoDuration::seconds(30));
+        }
+        assert!(fixture.attentions().await.is_empty(), "nobody is asked to help");
+        fixture.admission.refused.store(false, Ordering::SeqCst);
+        assert_eq!(fixture.pass().await.expect("started").len(), 1);
     }
 
     // #3108: refusals stop retrying on time at LOCAL_RETRY_LIMIT and tell a person once. A roll and

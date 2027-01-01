@@ -4025,22 +4025,10 @@ impl InProcessDaemon {
         };
         let started = self
             .admit_once_ready(command_id, ready, |cancelled| {
-                let (sink, node_id) = (self.event_sink(), self.node_id.clone());
-                let tell = move |waits_for: &str| {
-                    sink.emit(DaemonEvent::CommandStepUpdate {
-                        command_id,
-                        node_id: node_id.clone(),
-                        repo_identity: empty_repo_identity(),
-                        repo: None,
-                        step_index: 0,
-                        step_count: 1,
-                        description: waits_for.to_owned(),
-                        status: flotilla_protocol::StepStatus::Started,
-                    });
-                };
+                let tell = self.telling_waits(command_id);
                 let start = self.run_convoy_start(intent);
                 async move {
-                    match flotilla_admission::placement_wait::telling(Arc::new(tell), cancelled.clone(), start).await {
+                    match flotilla_admission::placement_wait::telling(tell, cancelled.clone(), start).await {
                         // A cancel that ended its wait for a host's look.
                         CommandValue::Error { .. } if cancelled.is_cancelled() => CommandValue::Cancelled,
                         result => result,
@@ -4054,6 +4042,23 @@ impl InProcessDaemon {
             warn!(command_id, %message, "convoy admission refused");
         }
         result
+    }
+
+    /// Tells the client of command `command_id` what its convoy's admission waits for.
+    fn telling_waits(&self, command_id: u64) -> Arc<dyn Fn(&str) + Send + Sync> {
+        let (sink, node_id) = (self.event_sink(), self.node_id.clone());
+        Arc::new(move |waits_for| {
+            sink.emit(DaemonEvent::CommandStepUpdate {
+                command_id,
+                node_id: node_id.clone(),
+                repo_identity: empty_repo_identity(),
+                repo: None,
+                step_index: 0,
+                step_count: 1,
+                description: waits_for.to_owned(),
+                status: flotilla_protocol::StepStatus::Started,
+            });
+        })
     }
 
     /// Runs `admit` for command `command_id` once `ready`, or answers what stopped it: a cancel before
@@ -4121,7 +4126,7 @@ impl InProcessDaemon {
             let AwaitedBranches { namespace, project_ref, selected } = awaited;
             info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
             let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
-            let admitted = daemon.admit_once_ready(id, ready, |_| Box::pin(daemon.run_admitting(id, &command))).await;
+            let admitted = daemon.admit_once_ready(id, ready, |cancelled| Box::pin(daemon.run_admitting(id, &command, cancelled))).await;
             let refused = match admitted {
                 Ok(Ok(_)) => return,
                 Ok(Err(message)) => CommandValue::Error { message },
@@ -4134,11 +4139,14 @@ impl InProcessDaemon {
     }
 
     /// Runs one of the commands [`Self::awaited_branches`] names.
-    async fn run_admitting(&self, id: u64, command: &Command) -> Result<u64, String> {
+    async fn run_admitting(&self, id: u64, command: &Command, cancelled: CancellationToken) -> Result<u64, String> {
         let admission = self.admission_actions();
         match &command.action {
             CommandAction::ConvoyRoll { .. } => admission.execute_action_convoy_roll(id, command, &self.standing, self).await,
-            _ => admission.execute_action_convoy_create(id, command).await,
+            _ => {
+                let create = admission.execute_action_convoy_create(id, command);
+                flotilla_admission::placement_wait::telling(self.telling_waits(id), cancelled, create).await
+            }
         }
     }
 
@@ -6088,7 +6096,17 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => return boxed_action!(self.run_admitting(id, &command)),
+            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
+                let admit = |cancelled| Box::pin(self.run_admitting(id, &command, cancelled));
+                let admitted = Box::pin(self.admit_once_ready(id, std::future::ready(()), admit)).await;
+                let refused = match admitted {
+                    Ok(admitted) => return admitted.map_err(flotilla_protocol::DispatcherError::from),
+                    Err(stopped) => stopped,
+                };
+                let identity = self.start_context_free_command(id, command.description().to_string());
+                self.finish_context_free_command(id, identity, refused);
+                return Ok(id);
+            }
             CommandAction::StandingRolesDeclare { .. } => {
                 return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))
             }

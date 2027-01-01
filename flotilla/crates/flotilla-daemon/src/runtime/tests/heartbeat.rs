@@ -362,7 +362,8 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     )
     .await
     .expect("observation retains prior facts");
-    assert!(after_failure["host-direct-async-facts-test"].toolchains.is_empty());
+    // None of its commands answered, so what was found before stands (#6152).
+    assert_eq!(after_failure["host-direct-async-facts-test"].toolchains["rustc"], "rustc 1.94.1");
     assert_eq!(model_probes, ModelProbeState::default());
 }
 

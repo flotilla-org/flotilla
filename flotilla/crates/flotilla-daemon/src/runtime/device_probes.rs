@@ -114,7 +114,7 @@ pub(super) async fn lent_findings(
 ) -> BTreeMap<String, CapabilityFinding> {
     let offered = provider.offered_devices();
     let offer = |devices: &[String]| match &offered {
-        None => not_observed("NotObserved", "its drydock has not said what devices it lends"),
+        None => not_observed(CapabilityFinding::UNANSWERED, "its drydock has not said what devices it lends"),
         Some(offered) => match devices.iter().find(|device| !offered.contains(device)) {
             Some(absent) => CapabilityFinding {
                 value: ConditionValue::False,
@@ -124,7 +124,12 @@ pub(super) async fn lent_findings(
             None => CapabilityFinding { value: ConditionValue::True, reason: "Offered".into(), message: devices.join(", ") },
         },
     };
-    let mut found: BTreeMap<_, _> = declared.lent().map(|(unit, devices)| (unit.to_owned(), offer(devices))).collect();
+    // What was found before holds until the drydock says.
+    let standing = |name: &str, finding: CapabilityFinding| match finding.is_awaited() {
+        true => stood.get(name).filter(|stood| stood.value != ConditionValue::Unknown).cloned().unwrap_or(finding),
+        false => finding,
+    };
+    let mut found: BTreeMap<_, _> = declared.lent().map(|(unit, devices)| (unit.to_owned(), standing(unit, offer(devices)))).collect();
     for sought in declared.probed().filter(|sought| !sought.devices.is_empty()) {
         let offered = offer(sought.devices);
         let finding = match offered.value {
@@ -132,7 +137,7 @@ pub(super) async fn lent_findings(
                 let start = look(kind, realisation, provider, images, &sought, host);
                 images.probes.finding((kind.to_owned(), sought.name.to_owned()), stood.get(sought.name), start).await
             }
-            _ => offered,
+            _ => standing(sought.name, offered),
         };
         found.insert(sought.name.to_owned(), finding);
     }

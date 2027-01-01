@@ -1074,7 +1074,8 @@ impl ConvoyAdmission {
         let keyed = match intent.invocation.as_deref().filter(|invocation| !invocation.is_empty()) {
             Some(invocation) => {
                 let launch_of = convoy_invocation_record_name(namespace, &intent.project_ref, invocation);
-                Some((self.invocation_lock(&launch_of).lock_owned().await, launch_of))
+                let lock = self.invocation_lock(&launch_of).lock_owned();
+                Some((placement_wait::told(lock, "the first start of this invocation").await?, launch_of))
             }
             None => None,
         };
@@ -3144,7 +3145,6 @@ impl AdmissionReadContext<'_> {
                 Ok(placed) => return Ok(placed),
                 Err(refused) => refused,
             };
-            looks.extend(self.facts_awaited(context).await?);
             match &mut wait {
                 Ok(wait) => {
                     if !wait.goes_on(&looks, self.runtime.clock).await {
@@ -3348,6 +3348,9 @@ impl AdmissionReadContext<'_> {
         let declared = self.runtime.discovery.capabilities.as_ref();
         // An agent no kind could run is the workflow's fault, never each kind's.
         let requesters = crate::account_access::requesters(&self.runtime.discovery.account_declarations(), workflow)?;
+        if purpose == PlacementPurpose::Admission {
+            looks.extend(self.facts_awaited(context).await?);
+        }
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {
@@ -3447,9 +3450,11 @@ impl AdmissionReadContext<'_> {
                     && (composed.is_some() && declared.image_gives(need) || cloud_probe && need.requires_guest_probe())
             };
             let unknown = |need: &CapabilityNeed| facts.and_then(|facts| need.unknown_in(declared, facts));
+            // A pinned start is not helped by what another kind turns out to have.
+            let eligible = pin.is_none_or(|pin| pin == kind_name);
             let mut await_look = |what: String| {
                 let what = format!("host `{}` {what}", target_host.display_name);
-                looks.extend(host.and_then(|host| AwaitedLook::at(host, self.runtime.clock.now(), what)));
+                looks.extend(host.filter(|_| eligible).and_then(|host| AwaitedLook::at(host, self.runtime.clock.now(), what)));
             };
             let sought = |item: String, message: &str| {
                 format!("to look for {item} in placement `{kind_name}`, as its last look did not say: {message}")
@@ -3743,6 +3748,8 @@ impl AdmissionReadContext<'_> {
                 })
                 .collect(),
         };
+        // One kind covers the needs, so what is refused from here on no look changes.
+        looks.clear();
         let mut selected = candidates.remove(index);
         if purpose == PlacementPurpose::Admission
             && selected_reserved

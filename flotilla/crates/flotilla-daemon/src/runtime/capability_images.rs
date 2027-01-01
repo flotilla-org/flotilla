@@ -153,6 +153,14 @@ impl CapabilityImages {
     }
 }
 
+/// Whether a fetch that failed for `error` was refused, and will be again. Any other lost its
+/// registry or its store on the way, which says nothing of the image.
+fn refuses(error: &str) -> bool {
+    const REFUSALS: [&str; 6] = ["denied", "unauthorized", "forbidden", "not found", "manifest unknown", "no matching manifest"];
+    let error = error.to_ascii_lowercase();
+    REFUSALS.iter().any(|refusal| error.contains(refusal))
+}
+
 impl ImageFetches {
     pub(super) fn new(images: Arc<dyn LocalImageCache>, ended: Arc<Notify>) -> Self {
         Self { images, fetching: Mutex::default(), ended }
@@ -179,7 +187,10 @@ impl ImageFetches {
             }
         };
         if let Some(ended) = ended {
-            return ended.and_then(|fetched| fetched).map_err(unknown);
+            return ended.and_then(|fetched| fetched).map_err(|error| match refuses(&error) {
+                true => unknown(error),
+                false => unmade(&VesselError::Unanswered(format!("the image to look for it in did not arrive: {error}"))),
+            });
         }
         let held = in_time("the image store", async { self.images.has(image).await.map_err(VesselError::Unanswered) });
         if held.await.map_err(|error| unmade(&error))? {
@@ -239,7 +250,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_image_is_fetched_once_beyond_the_pass_that_began_it() {
         let image = format!("registry.invalid/images@sha256:{}", "a".repeat(64));
-        for answer in [Ok(()), Err("denied".to_owned())] {
+        for answer in [Ok(()), Err("denied".to_owned()), Err("i/o timeout".to_owned())] {
             let registry = Arc::new(Registry { pulls: AtomicUsize::new(0), ends: Semaphore::new(0), answer: answer.clone() });
             let ended = Arc::new(Notify::new());
             let fetches = ImageFetches::new(registry.clone(), Arc::clone(&ended));
@@ -257,6 +268,8 @@ mod tests {
                 (Ok(()), Ok(())) => {}
                 (Err(finding), Err(why)) => {
                     assert!(finding.reason != AWAITING_IMAGE && finding.message.contains(&why), "{finding:?}");
+                    // Only a refusal is believed; a fetch that was cut off is no answer.
+                    assert_eq!(finding.is_awaited(), why != "denied", "{finding:?}");
                     assert_eq!(look().await.expect_err("tried again").reason, AWAITING_IMAGE);
                 }
                 other => panic!("{other:?}"),

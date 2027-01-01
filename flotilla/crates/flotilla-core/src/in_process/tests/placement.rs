@@ -405,6 +405,15 @@ async fn a_told_start_waits_for_an_unanswered_look_while_its_host_is_there() {
         assert_eq!(told.len(), 1, "told once what it waits for: {told:?}");
         assert!(told[0].starts_with("waiting for host `udder` to look for agent `") && told[0].ends_with("timed out observing claude"));
     }
+
+    // A start pinned to a kind no look would change is refused at once, whatever another awaits.
+    let lacking = FulfilmentKindSpec { host_ref: "gone-id".to_string(), ..kind };
+    put_kind_at_home(&daemon, "placement-slow", "docker-gone-id", &lacking).await;
+    beat().await;
+    let pinned = daemon.admission.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, Some("docker-gone-id"));
+    let tell = |waits_for: &str| panic!("{waits_for}");
+    let refused = flotilla_admission::placement_wait::telling(Arc::new(tell), Default::default(), pinned).await;
+    refused.expect_err("its host is not there");
 }
 
 #[tokio::test(start_paused = true)]
