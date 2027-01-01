@@ -164,6 +164,16 @@ struct Challenge {
     signature: Vec<u8>,
 }
 
+fn nonce() -> [u8; 32] {
+    #[cfg(test)]
+    if let Some(nonce) = tests::FIXED_NONCES.with_borrow_mut(|fixed| fixed.pop_front()) {
+        return nonce;
+    }
+    let mut nonce = [0; 32];
+    OsRng.fill_bytes(&mut nonce);
+    nonce
+}
+
 fn transcript(client_nonce: &[u8; 32], server_nonce: &[u8; 32], server_key: &[u8; 32]) -> Vec<u8> {
     [b"tender-ssh-v1".as_slice(), client_nonce, server_nonce, server_key].concat()
 }
@@ -173,8 +183,7 @@ pub(crate) async fn client_handshake(
     identity: &Identity,
     pin: &Fingerprint,
 ) -> Result<(), Error> {
-    let mut nonce = [0; 32];
-    OsRng.fill_bytes(&mut nonce);
+    let nonce = nonce();
     write_control(stream, &nonce).await.map_err(|_| Error::Unavailable)?;
     let challenge: Challenge = read_control(stream).await.map_err(|_| Error::Unavailable)?;
     if &fingerprint(&challenge.key) != pin {
@@ -194,8 +203,7 @@ pub(crate) async fn client_handshake(
 
 async fn server_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), identity: &Identity) -> io::Result<Session> {
     let client_nonce = read_control(stream).await?;
-    let mut nonce = [0; 32];
-    OsRng.fill_bytes(&mut nonce);
+    let nonce = nonce();
     let key = identity.0.verifying_key().to_bytes();
     let proof = transcript(&client_nonce, &nonce, &key);
     write_control(stream, &Challenge { key, nonce, signature: identity.0.sign(&proof).to_bytes().to_vec() }).await?;
@@ -1330,13 +1338,153 @@ impl Tender for SshTender {
 mod tests {
     #[cfg(unix)]
     use std::fs;
-    use std::{collections::BTreeSet, io::Write};
+    use std::{
+        cell::RefCell,
+        collections::{BTreeSet, VecDeque},
+        io::Write,
+    };
 
     use tempfile::{TempDir, tempdir};
     use tokio::{io::duplex, spawn, time::Instant};
 
     use super::*;
-    use crate::{Availability, Grant, Label, Scope};
+    use crate::{Availability, Grant, Label, Route, Scope, Unnamed};
+
+    thread_local! {
+        /// What [`nonce`] gives before it turns to random ones.
+        pub(super) static FIXED_NONCES: RefCell<VecDeque<[u8; 32]>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// What Tender sends for each message: its name, its length in hex, and its JSON.
+    const RECORDED: &str = include_str!("../tests/fixtures/peer-protocol.txt");
+
+    /// Reads whole frames until `stream` ends, and passes them on to `to`.
+    async fn recorded(mut stream: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin) -> Vec<String> {
+        let mut frames = Vec::new();
+        while let Ok(length) = stream.read_u32().await {
+            let mut body = vec![0; length as usize];
+            stream.read_exact(&mut body).await.expect("a whole frame");
+            to.write_u32(length).await.expect("pass on");
+            to.write_all(&body).await.expect("pass on");
+            frames.push(format!("{length:08x} {}", String::from_utf8(body).expect("JSON")));
+        }
+        frames
+    }
+
+    async fn frame(value: &impl Serialize) -> String {
+        let (mut near, far) = duplex(64 * 1024);
+        write_control(&mut near, value).await.expect("written");
+        drop(near);
+        recorded(far, tokio::io::sink()).await.remove(0)
+    }
+
+    // The bytes two Tenders exchange, with fixed keys and nonces, are those recorded before the
+    // protocol had a crate of its own: daemons of any age must go on reading each other.
+    #[tokio::test]
+    async fn what_is_sent_is_what_was_recorded() {
+        let (host, caller) = (Identity::from_secret([1; 32]), Identity::from_secret([2; 32]));
+        let (mut client, near) = duplex(64 * 1024);
+        let (mut server, far) = duplex(64 * 1024);
+        FIXED_NONCES.with_borrow_mut(|fixed| fixed.extend([[3; 32], [4; 32]]));
+        let ((near_read, near_write), (far_read, far_write)) = (tokio::io::split(near), tokio::io::split(far));
+        let pin = host.fingerprint();
+        let (asked, answered, session, client) = tokio::join!(
+            recorded(near_read, far_write),
+            recorded(far_read, near_write),
+            async {
+                let session = server_handshake(&mut server, &host).await;
+                drop(server);
+                session
+            },
+            async {
+                let client_side = client_handshake(&mut client, &caller, &pin).await;
+                client.shutdown().await.expect("shut down");
+                client_side
+            },
+        );
+        client.expect("the host's key");
+        assert_eq!(session.expect("the caller's key").caller, caller.fingerprint());
+        let mut lines =
+            vec![format!("client-nonce {}", asked[0]), format!("host-proof {}", answered[0]), format!("caller-proof {}", asked[1])];
+
+        let (own, relay) = (Fingerprint("aa".into()), Fingerprint("bb".into()));
+        let id = || PublicationId::new("vessel/7", "http");
+        let lease = || Lease { id: id(), generation: 5, publisher: own.clone() };
+        let publish =
+            |audience| Request::Publish(PublishRequest { id: id(), label: Label("http".into()), display: "Web \u{e9}".into(), audience });
+        for (name, request) in [
+            ("publish", publish(Some(BTreeSet::from([own.clone(), relay.clone()])))),
+            ("publish-to-group", publish(None)),
+            ("accept", Request::Accept(lease())),
+            ("browse", Request::Browse),
+            ("watch", Request::Watch),
+            ("connect", Request::Connect(id())),
+            ("bind", Request::Bind(id())),
+            ("disconnect", Request::Disconnect(lease())),
+            ("withdraw", Request::Withdraw(lease())),
+            ("relay", Request::Relay { host: own.clone(), hops: MAX_RELAY_HOPS }),
+            ("link", Request::Link),
+            ("adopt", Request::Adopt(u64::MAX)),
+        ] {
+            lines.push(format!("request/{name} {}", frame(&request).await));
+        }
+
+        let publication = |availability, unnamed| Publication {
+            id: id(),
+            label: Label("http".into()),
+            display: "Web".into(),
+            publisher: own.clone(),
+            audience: BTreeSet::from([relay.clone()]),
+            generation: 5,
+            availability,
+            unnamed,
+        };
+        let binding = |state| Response::Binding(Binding { publication: id(), local_endpoint: "/b/0".into(), state });
+        let route = |via| Route { instance: own.clone(), via };
+        let unavailable = |reason, route| binding(BindingState::Unavailable { reason, route });
+        for (name, response) in [
+            ("lease", Response::Lease(lease())),
+            ("publications/none", Response::Publications(Vec::new())),
+            (
+                "publications",
+                Response::Publications(vec![
+                    publication(Availability::Available, None),
+                    publication(Availability::Withdrawn, None),
+                    publication(Availability::Unavailable, Some(Unnamed::NoRoom)),
+                    publication(Availability::Unavailable, Some(Unnamed::Platform)),
+                ]),
+            ),
+            ("binding/available", binding(BindingState::Available { route: route(None) })),
+            ("binding/available-by-relay", binding(BindingState::Available { route: route(Some(relay.clone())) })),
+            ("binding/no-publisher", unavailable(UnavailableReason::PublisherUnavailable, Some(route(None)))),
+            ("binding/withdrawn", unavailable(UnavailableReason::Withdrawn, Some(route(None)))),
+            ("binding/no-route", unavailable(UnavailableReason::RouteUnavailable, None)),
+            ("binding/revoked", binding(BindingState::Revoked)),
+            ("open", Response::Open),
+            ("accepted", Response::Accepted { caller: own.clone(), via: None }),
+            ("accepted-by-relay", Response::Accepted { caller: own.clone(), via: Some(relay.clone()) }),
+            ("done", Response::Done),
+        ] {
+            lines.push(format!("response/{name} {}", frame(&response).await));
+        }
+        for error in [
+            Error::IdentityMismatch,
+            Error::UntrustedIntermediary,
+            Error::Denied,
+            Error::GrantExpired,
+            Error::UnknownPublication,
+            Error::Unavailable,
+            Error::Withdrawn,
+            Error::LivePublisher,
+            Error::StaleGeneration,
+            Error::Deadline,
+            Error::Storage,
+        ] {
+            lines.push(format!("response/error/{error} {}", frame(&Response::Error(error.clone())).await));
+        }
+        let sent = lines.join("\n") + "\n";
+        assert_eq!(sent, RECORDED);
+    }
 
     // A route with its own key names everything itself, and never falls back
     // to what ssh_config might add.
