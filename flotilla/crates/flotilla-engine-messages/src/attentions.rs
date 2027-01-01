@@ -445,7 +445,8 @@ impl Attentions for MessagePrimitives {
             }
         }
         let open: Vec<Held> = about.into_iter().filter(Held::pending).collect();
-        if open.iter().any(|held| held.reason() == attention.reason) {
+        // Judged again, a prompt may come to a person for another reason: they are told of it once.
+        if open.iter().any(|held| held.reason == attention.reason || stall_evidence::same_prompt(&held.reason, &attention.reason)) {
             return Ok(());
         }
         let roles = self.roles(namespace).await?;

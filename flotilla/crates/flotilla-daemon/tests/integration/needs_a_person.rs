@@ -277,12 +277,13 @@ async fn a_message_answers_no_prompt_in(mut fleet: TestDaemon, how: Messaged, re
     assert_eq!(stays_told(&fleet, &format!("{what}: after a restart")).await, after, "{what}: the same entry after a restart");
     assert_eq!(fleet.counts().turns_received, turns, "{what}: nothing is typed at the prompt");
 
-    // Nor was any entry, one replaced at once included, ever without what is asked.
+    // Nor was any other entry raised, one replaced at once included, and each opened with what is asked.
     let bodies: Vec<_> =
         fleet.rows("message", "").await.iter().filter_map(|row| Some(row.get("body")?["tx"].as_str()?.to_owned())).collect();
-    let told: Vec<_> = bodies.iter().filter(|body| body.starts_with("NeedsInput")).collect();
-    assert!(!told.is_empty(), "{what}: {bodies:#?}");
-    assert!(told.iter().all(|body| body.contains("asks permission for Bash: touch asked.txt")), "{what}: {told:#?}");
+    let told: Vec<_> = bodies.iter().filter(|body| body.contains("Supervise stalled crew ")).collect();
+    assert_eq!(told.len(), 1 + usize::from(by_answer), "{what}: {told:#?}");
+    let asks = "needs your input\n\nWaiting at a prompt: a helper agent (general-purpose) asks permission for Bash: touch asked.txt\n\n";
+    assert!(told.iter().all(|body| body.contains(asks)), "{what}: {told:#?}");
 
     crew.fire(&fleet, lines[answered + 1..].iter().copied()).await;
     nobody_is_needed(&fleet, &what).await;
@@ -339,7 +340,7 @@ async fn an_answer_brings_back_the_entry_of_a_prompt_that_names_no_call() {
     crew.fire(&fleet, recorded::MAIN_REFUSED.lines().filter(|line| line.contains("\"permission_prompt\""))).await;
     let entry = || async {
         let inbox = person_inbox(&fleet).await;
-        inbox.iter().find(|item| item.body.starts_with("NeedsInput")).map(|item| item.message.clone())
+        inbox.iter().find(|item| item.body.contains("needs your input\n\nWaiting at a prompt\n\n")).map(|item| item.message.clone())
     };
     tokio::time::sleep(Duration::from_secs(5)).await;
     let told = entry().await.expect("the prompt is told");
