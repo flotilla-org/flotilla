@@ -76,7 +76,7 @@ pub enum Delivery {
     Moved(String),
 }
 
-/// Why a standing convoy's crew was relaunched in place (#4957).
+/// Why a convoy's crew was relaunched in place (#4957).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelaunchCause {
     /// `flotilla convoy roll` applied a changed configuration, or started a failed crew
@@ -84,7 +84,8 @@ pub enum RelaunchCause {
     Roll,
     /// Its current launch failed, and its backoff passed.
     Failure,
-    /// A person resumed a role held at its failure limit by acknowledging its hold.
+    /// A person resumed a role held at its failure limit by acknowledging its hold, or whoever
+    /// supervises a crew that lost every vessel it may resumed it.
     Resume,
 }
 
@@ -234,7 +235,7 @@ pub trait EngineConvoys: Send + Sync {
         Ok(Some(convoy.promises.clone()))
     }
 
-    /// Relaunches standing convoy `convoy`'s crew in place (#4957): each live seat of `works` (its
+    /// Relaunches `convoy`'s crew in place (#4957): each live seat of `works` (its
     /// vessels' names) counts one more launch, its verdict cleared, and the vessel requester
     /// replaces the works' vessel launches. A roll passes `configured`, the convoy as admission
     /// froze it again under its own name: its workflow, kinds and admission replace the convoy's,
