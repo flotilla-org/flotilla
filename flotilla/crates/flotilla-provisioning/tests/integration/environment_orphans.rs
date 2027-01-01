@@ -8,7 +8,7 @@ use flotilla_environment::environment::{
 };
 use flotilla_protocol::EnvironmentId;
 use flotilla_provisioning::{
-    environment_orphans::{EnvironmentOrphanSweep, ORPHAN_GRACE},
+    environment_orphans::{EnvironmentOrphanSweep, Leftover, ORPHAN_GRACE},
     reconcilers::environment::{EnvironmentProvisioning, EnvironmentRuntime},
 };
 use flotilla_provisioning_testkit::{Ending, EnvironmentFixture};
@@ -38,7 +38,7 @@ impl Drydockd {
         sweep.mark_ready();
         for passes in 0..4 {
             let now = Instant::now() + ORPHAN_GRACE * passes;
-            sweep.sweep(&*home.environments, self, self, &|_| Ok(false), now).await.expect("sweep");
+            sweep.sweep(&*home.environments, self, self, &|_| Ok(Leftover::Grace), now).await.expect("sweep");
         }
     }
 }
