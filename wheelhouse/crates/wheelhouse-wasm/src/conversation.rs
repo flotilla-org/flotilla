@@ -815,4 +815,15 @@ mod tests {
         assert_eq!(open.view(None).says, "This session has finished.");
         assert!(open.unread(Ticket { window: 0, request: 9 }).is_some(), "it is asked for again");
     }
+
+    #[test]
+    fn a_crew_that_couldnt_be_asked_after_isnt_said_to_have_finished() {
+        let ticket = Ticket { window: 0, request: 1 };
+        for (answered, says) in [(true, UNSAID), (false, UNHEARD)] {
+            let mut open = Conversation::open("project:p/convoy:c", 0, 1);
+            open.reading = Reading::Asked(ticket);
+            open.outcome(StateRead { ticket, answered, state: None, message: None, title: None, convoy: None });
+            assert_eq!(open.finished("This crew"), format!("This crew has ended. {says}"));
+        }
+    }
 }
