@@ -248,19 +248,19 @@ class CpuConnections(unittest.TestCase):
                 fd = C.c_int32(stream.detach())
                 suffix = "dylib" if sys.platform == "darwin" else "so"
                 library = C.CDLL(str(ROOT / "zig-out/lib" / f"libjackstay.{suffix}"))
-                library.ft_local_connection_destroy.restype = None
+                library.js_local_connection_destroy.restype = None
                 connection, server, affordances = C.c_void_p(), C.c_void_p(), C.c_void_p()
-                self.assertEqual(library.ft_local_connection_adopt(C.byref(fd), C.byref(connection)), 0)
+                self.assertEqual(library.js_local_connection_adopt(C.byref(fd), C.byref(connection)), 0)
                 admission, count = TrackAdmission(), C.c_size_t()
                 # Offer video only, in host time (3), and admit the consumer's selection.
-                self.assertEqual(library.ft_handshake_accept_local(C.byref(connection), b"stalled", 3, C.byref(TrackOffer(id=1, kind=b"video", label=b"video")), C.c_size_t(1), None, C.c_size_t(0), None, C.byref(admission), C.byref(count), C.byref(server), C.byref(affordances), None), 0)
+                self.assertEqual(library.js_handshake_accept_local(C.byref(connection), b"stalled", 3, C.byref(TrackOffer(id=1, kind=b"video", label=b"video")), C.c_size_t(1), None, C.c_size_t(0), None, C.byref(admission), C.byref(count), C.byref(server), C.byref(affordances), None), 0)
                 self.assertEqual((count.value, admission.result), (1, 0))
                 # The handshake is complete; deliberately stall cancellable CPU setup.
                 try:
                     consumer.process.stdin.write(b'{"type":"shutdown"}\n')
                     consumer.finish()
                 finally:
-                    library.ft_local_connection_destroy(C.byref(connection))
+                    library.js_local_connection_destroy(C.byref(connection))
 
     def test_host_shutdown_during_bootstrap_uses_bounded_exit(self):
         with tempfile.TemporaryDirectory(prefix="ks-js-", dir="/tmp") as tmp:

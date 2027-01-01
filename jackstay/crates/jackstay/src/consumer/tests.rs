@@ -2,7 +2,7 @@ use super::{
     Attach, AttachError, Publication, Route, Session, State, Taken,
     session::{reconnects_for_control, wait_ready_for_test},
 };
-use crate::ffi::{FT_STATUS_CLOSED, FT_STATUS_OK, FT_STATUS_TIMEOUT};
+use crate::ffi::{JS_STATUS_CLOSED, JS_STATUS_OK, JS_STATUS_TIMEOUT};
 use crate::frame::{FrameInfo, PixelFormat};
 use crate::local::Stream;
 
@@ -83,9 +83,9 @@ fn the_mailbox_refuses_images_that_do_not_fit() {
 #[test]
 fn readiness_waits_distinguish_ready_timeout_and_cancellation() {
     let mut value = || 7;
-    assert_eq!(wait_ready_for_test(&mut value, 7, false), FT_STATUS_OK);
-    assert_eq!(wait_ready_for_test(&mut value, 8, false), FT_STATUS_TIMEOUT);
-    assert_eq!(wait_ready_for_test(&mut value, 8, true), FT_STATUS_CLOSED);
+    assert_eq!(wait_ready_for_test(&mut value, 7, false), JS_STATUS_OK);
+    assert_eq!(wait_ready_for_test(&mut value, 8, false), JS_STATUS_TIMEOUT);
+    assert_eq!(wait_ready_for_test(&mut value, 8, true), JS_STATUS_CLOSED);
 }
 
 #[test]
@@ -134,8 +134,8 @@ mod demand {
         acquisition::arena::{ArenaConfig, ArenaConsumer, ArenaProducer, FrameDescriptor},
         affordances::{Event, Snapshot},
         consumer::{Config, Incarnation, Link, NativeMedia, Path},
-        ffi::{FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_ERROR, FtStatus},
-        ffi_acquisition::{FT_ACQUIRE_LATEST, FtAcquisitionConsumer, ft_acquired_frame_describe, ft_acquisition_acquire},
+        ffi::{JS_PIXEL_FORMAT_RGBA8_UNORM, JS_STATUS_ERROR, JsStatus},
+        ffi_acquisition::{JS_ACQUIRE_LATEST, JsAcquisitionConsumer, js_acquired_frame_describe, js_acquisition_acquire},
         handshake::{self, Direction, Kind, Offer, Track},
         local::{Endpoint, Listener, Scope, Transport},
         model::ClockDomain,
@@ -168,7 +168,7 @@ mod demand {
                 width: 1,
                 height: 1,
                 stride: 4,
-                pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM,
+                pixel_format: JS_PIXEL_FORMAT_RGBA8_UNORM,
                 ..Default::default()
             };
             producer.lock().unwrap().publish(descriptor, &[shade; 4]).unwrap();
@@ -237,7 +237,7 @@ mod demand {
         .unwrap();
         let consumer = ArenaConsumer::from_grant(arena.attach(1).unwrap()).unwrap();
         // SAFETY: reclaim the allocation transferred by into_raw exactly once.
-        let consumer = unsafe { Box::from_raw(FtAcquisitionConsumer::into_raw(consumer)) };
+        let consumer = unsafe { Box::from_raw(JsAcquisitionConsumer::into_raw(consumer)) };
         // The arena stamps zero with the current host time.
         for &timestamp_ns in timestamps {
             let mut descriptor = FrameDescriptor {
@@ -250,11 +250,11 @@ mod demand {
             // Success transfers one owned lease. Neither opaque GPU handle is sampled.
             let lease = unsafe {
                 assert_eq!(
-                    ft_acquisition_acquire(&*consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut Default::default()),
-                    FT_STATUS_OK
+                    js_acquisition_acquire(&*consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut Default::default()),
+                    JS_STATUS_OK
                 );
                 let lease = Box::from_raw(frame);
-                assert_eq!(ft_acquired_frame_describe(&*lease, &mut descriptor), FT_STATUS_OK);
+                assert_eq!(js_acquired_frame_describe(&*lease, &mut descriptor), JS_STATUS_OK);
                 lease
             };
             before_post();
@@ -268,12 +268,12 @@ mod demand {
     }
 
     impl NativeMedia for Receiver {
-        fn run(&self, run: &mut Incarnation<'_>, _: Option<Link>) -> FtStatus {
+        fn run(&self, run: &mut Incarnation<'_>, _: Option<Link>) -> JsStatus {
             if self.live && !run.require_live_presentation() {
                 self.reports.send(false).unwrap();
-                return FT_STATUS_ERROR;
+                return JS_STATUS_ERROR;
             }
-            run.setup(FT_STATUS_OK, Path::Import, None, None);
+            run.setup(JS_STATUS_OK, Path::Import, None, None);
             publish(run, if self.live { &[1, 0] } else { &[1] }, || {});
             if self.live {
                 // Send presentation to the peer. Its drop gates completion of a
@@ -289,7 +289,7 @@ mod demand {
                         }
                         u64::from(run.track_finished())
                     };
-                    assert_eq!(run.wait_ready(&mut fence, 1, TIMEOUT), FT_STATUS_OK);
+                    assert_eq!(run.wait_ready(&mut fence, 1, TIMEOUT), JS_STATUS_OK);
                 });
             }
             self.reports.send(true).unwrap();
@@ -302,7 +302,7 @@ mod demand {
                 }
                 thread::sleep(Duration::from_millis(1));
             }
-            FT_STATUS_CLOSED
+            JS_STATUS_CLOSED
         }
     }
 
@@ -337,16 +337,16 @@ mod demand {
         struct Source(AtomicUsize);
 
         impl NativeMedia for Source {
-            fn run(&self, run: &mut Incarnation<'_>, _: Option<Link>) -> FtStatus {
+            fn run(&self, run: &mut Incarnation<'_>, _: Option<Link>) -> JsStatus {
                 match self.0.fetch_add(1, Ordering::Relaxed) {
                     0 => {
-                        run.setup(FT_STATUS_ERROR, Path::Cpu, None, None);
-                        FT_STATUS_ERROR
+                        run.setup(JS_STATUS_ERROR, Path::Cpu, None, None);
+                        JS_STATUS_ERROR
                     }
                     1 => {
-                        run.setup(FT_STATUS_OK, Path::Cpu, None, None);
+                        run.setup(JS_STATUS_OK, Path::Cpu, None, None);
                         assert!(run.post_pixels(&info(1, 1, PixelFormat::Rgba8Unorm, 123), &[0; 4], 4, 7));
-                        FT_STATUS_CLOSED
+                        JS_STATUS_CLOSED
                     }
                     _ => panic!("reopened an established attachment"),
                 }

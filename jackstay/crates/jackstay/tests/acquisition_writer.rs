@@ -136,7 +136,7 @@ fn subprocess_c() {
     // is retained until child exit; no local slot view is used during its writes.
     unsafe {
         let mut producer = std::ptr::null_mut();
-        let cfg = FtCpuProducerConfig {
+        let cfg = JsCpuProducerConfig {
             resource_capacity: 4,
             retained_history: 1,
             producer_reserve: 1,
@@ -145,9 +145,9 @@ fn subprocess_c() {
             memory_budget: 1 << 20,
             drain_timeout_ns: 5_000_000_000,
         };
-        assert_eq!(ft_cpu_producer_create(&cfg, &mut producer), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_create(&cfg, &mut producer), JS_STATUS_OK);
         let mut export = std::ptr::null_mut();
-        let mut object = FT_OS_OBJECT_NONE;
+        let mut object = JS_OS_OBJECT_NONE;
         let mut layout = WriterDescriptor {
             arena_scope: [0; 16],
             generation: 0,
@@ -156,8 +156,8 @@ fn subprocess_c() {
             slots: 0,
         };
         assert_eq!(
-            ft_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
-            FT_STATUS_OK
+            js_cpu_producer_export_writer(producer, &mut export, &mut layout, &mut object),
+            JS_STATUS_OK
         );
         let mut reservation = std::ptr::null_mut();
         let mut bytes = std::ptr::null_mut();
@@ -168,8 +168,8 @@ fn subprocess_c() {
             slot: 0,
         };
         assert_eq!(
-            ft_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
-            FT_STATUS_OK
+            js_cpu_producer_reserve(producer, &mut reservation, &mut bytes, &mut len, &mut slot),
+            JS_STATUS_OK
         );
         #[cfg(unix)]
         let object = {
@@ -187,25 +187,25 @@ fn subprocess_c() {
         link.send(&slot);
         assert_eq!(link.read_byte(), 1);
         let mut descriptor = descriptor();
-        descriptor.pixel_format = FT_PIXEL_FORMAT_BGRA8_UNORM;
+        descriptor.pixel_format = JS_PIXEL_FORMAT_BGRA8_UNORM;
         let mut cursor = 0;
-        assert_eq!(ft_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor), FT_STATUS_OK);
+        assert_eq!(js_cpu_producer_commit(&mut reservation, &descriptor, &mut cursor), JS_STATUS_OK);
         let mut consumer = std::ptr::null_mut();
         let mut frame = std::ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
-        assert_eq!(ft_cpu_producer_attach(producer, 1, &mut consumer), FT_STATUS_OK);
+        let mut range = JsAcquisitionRange::default();
+        assert_eq!(js_cpu_producer_attach(producer, 1, &mut consumer), JS_STATUS_OK);
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut range),
+            JS_STATUS_OK
         );
         let mut data = std::ptr::null();
-        assert_eq!(ft_acquired_frame_bytes(frame, &mut data, &mut len), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_bytes(frame, &mut data, &mut len), JS_STATUS_OK);
         assert_eq!(std::slice::from_raw_parts(data, len), &(0..16).map(|x| x * 11).collect::<Vec<u8>>());
         assert!(child.wait().unwrap().success());
-        assert_eq!(ft_cpu_writer_export_destroy(&mut export), FT_STATUS_OK);
-        ft_acquired_frame_release(&mut frame);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        assert_eq!(ft_cpu_producer_destroy(&mut producer), FT_STATUS_OK);
+        assert_eq!(js_cpu_writer_export_destroy(&mut export), JS_STATUS_OK);
+        js_acquired_frame_release(&mut frame);
+        js_acquisition_consumer_destroy(&mut consumer);
+        assert_eq!(js_cpu_producer_destroy(&mut producer), JS_STATUS_OK);
     }
 }
 fn subprocess(c_abi: bool) {
@@ -263,16 +263,16 @@ fn writer_child() {
         // SAFETY: parent's live export/reservation is assigned to this child;
         // pointers are exclusive, views end before completion acknowledgement.
         unsafe {
-            assert_eq!(ft_cpu_writer_import(&descriptor, &mut raw, &mut writer), FT_STATUS_OK);
-            assert_eq!(raw, FT_OS_OBJECT_NONE);
+            assert_eq!(js_cpu_writer_import(&descriptor, &mut raw, &mut writer), JS_STATUS_OK);
+            assert_eq!(raw, JS_OS_OBJECT_NONE);
             let mut stale = slot;
             stale.generation += 1;
-            assert_eq!(ft_cpu_writer_slot_view(writer, &stale, &mut bytes, &mut len), FT_STATUS_STALE);
-            assert_eq!(ft_cpu_writer_slot_view(writer, &slot, &mut bytes, &mut len), FT_STATUS_OK);
+            assert_eq!(js_cpu_writer_slot_view(writer, &stale, &mut bytes, &mut len), JS_STATUS_STALE);
+            assert_eq!(js_cpu_writer_slot_view(writer, &slot, &mut bytes, &mut len), JS_STATUS_OK);
             for (i, byte) in std::slice::from_raw_parts_mut(bytes, len).iter_mut().enumerate() {
                 *byte = i as u8 * 11;
             }
-            assert_eq!(ft_cpu_writer_destroy(&mut writer), FT_STATUS_OK);
+            assert_eq!(js_cpu_writer_destroy(&mut writer), JS_STATUS_OK);
         }
     } else {
         // SAFETY: parent's export owner lives until this child exits.

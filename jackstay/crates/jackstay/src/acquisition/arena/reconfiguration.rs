@@ -49,7 +49,7 @@ pub struct ConfigurationGrant {
 
 /// Setup metadata accompanying replacement resource/payload FDs. Control, claim,
 /// and notification mappings remain those of the existing incarnation.
-/// The C ABI's `ft_cpu_configuration_descriptor` has this layout.
+/// The C ABI's `js_cpu_configuration_descriptor` has this layout.
 #[repr(C)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigurationDescriptor {

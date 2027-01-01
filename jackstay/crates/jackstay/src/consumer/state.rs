@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::ffi_input::FtInputConfig;
+use crate::ffi_input::JsInputConfig;
 
 /// UTF-8 text in a fixed buffer, NUL-terminated for C readers.
 #[derive(Clone, Copy)]
@@ -90,7 +90,7 @@ pub struct State {
     /// Both workers have finished; only a snapshot fills this in.
     pub stopped: bool,
     pub cleanup_confirmed: bool,
-    pub input: FtInputConfig,
+    pub input: JsInputConfig,
     pub media_status: Text<128>,
     pub input_status: Text<128>,
     /// How frames arrive and the producer's adapter. Empty before setup.

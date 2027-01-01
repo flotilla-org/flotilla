@@ -1,12 +1,12 @@
 """ctypes mirrors of the Jackstay C ABI's track handshake types, shared by the
 Katzensteg consumers (test_jackstay*.py). They follow include/jackstay_handshake.h
-and include/capture_transfer.h; the sizes below are the ones the C header's
+and include/jackstay.h; the sizes below are the ones the C header's
 smoke test pins, checked at import so a stale mirror fails before any call
 can write past it.
 """
 import ctypes as C
 
-ABI_VERSION = (0 << 16) | 22
+ABI_VERSION = (0 << 16) | 23
 
 VIDEO_FORM_NONE, VIDEO_FORM_CPU, VIDEO_FORM_D3D11, VIDEO_FORM_IOSURFACE, VIDEO_FORM_DMABUF = range(5)
 VIDEO_MAX_FORMS = 8

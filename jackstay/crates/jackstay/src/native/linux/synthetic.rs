@@ -19,8 +19,8 @@ use crate::{
         lease::{NativeLeaseBook, NativeLeaseIdentity, NativeLeaseRelease},
         linux::{
             LinuxDmabufPlaneHandle, LinuxNativeLeaseBackend, LinuxSurfaceHandle, LinuxSyncDescriptor, LinuxSyncHandle,
-            dmabuf::{DmaBuf, DmaHeap, FT_NATIVE_HANDLE_DMABUF},
-            drm::{DrmDevice, DrmSyncobjTimeline, FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
+            dmabuf::{DmaBuf, DmaHeap, JS_NATIVE_HANDLE_DMABUF},
+            drm::{DrmDevice, DrmSyncobjTimeline, JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE},
         },
     },
 };
@@ -185,7 +185,7 @@ impl NativeFrameBackend for SyntheticLinuxBackend {
             .iter()
             .map(|surface| {
                 Ok(LinuxSurfaceHandle {
-                    handle_kind: FT_NATIVE_HANDLE_DMABUF,
+                    handle_kind: JS_NATIVE_HANDLE_DMABUF,
                     width: pool.width,
                     height: pool.height,
                     pixel_format: pool.pixel_format as u32,
@@ -228,7 +228,7 @@ impl LinuxNativeLeaseBackend for SyntheticLinuxBackend {
     }
 
     fn register_linux_release_sync(&mut self, sync: LinuxSyncDescriptor, fd: OwnedFd) -> Result<u64> {
-        if sync.sync_kind != FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
+        if sync.sync_kind != JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE {
             return Err(CaptureTransferError::NativeBackend {
                 operation: "linux-synthetic-register-release-sync",
                 message: format!("unsupported release sync kind {}", sync.sync_kind),

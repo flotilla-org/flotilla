@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::FtAcquisitionConsumer;
+use super::JsAcquisitionConsumer;
 use crate::{
     acquisition::{
         AdmissionError,
@@ -19,11 +19,11 @@ use crate::{
     ffi::*,
 };
 
-pub struct FtCpuProducer(pub(super) Arc<Mutex<ArenaProducer>>);
+pub struct JsCpuProducer(pub(super) Arc<Mutex<ArenaProducer>>);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct FtCpuProducerConfig {
+pub struct JsCpuProducerConfig {
     pub resource_capacity: u32,
     pub retained_history: u32,
     pub producer_reserve: u32,
@@ -35,22 +35,22 @@ pub struct FtCpuProducerConfig {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct FtCpuReconfiguration {
+pub struct JsCpuReconfiguration {
     pub generation: u64,
     pub requested_bytes: u64,
     pub available_bytes: u64,
 }
 
-fn status(error: ArenaError) -> FtStatus {
+fn status(error: ArenaError) -> JsStatus {
     match error {
         ArenaError::Admission(
             AdmissionError::InsufficientMemory { .. } | AdmissionError::InsufficientResources { .. } | AdmissionError::IncarnationCapacity,
-        ) => FT_STATUS_CAPACITY,
-        ArenaError::Admission(AdmissionError::ReconfigurationPending) => FT_STATUS_PAUSED_CAPACITY,
+        ) => JS_STATUS_CAPACITY,
+        ArenaError::Admission(AdmissionError::ReconfigurationPending) => JS_STATUS_PAUSED_CAPACITY,
         ArenaError::Admission(AdmissionError::InvalidLimits(_) | AdmissionError::InvalidRequest) | ArenaError::PayloadTooLarge => {
-            FT_STATUS_INVALID_ARGUMENT
+            JS_STATUS_INVALID_ARGUMENT
         }
-        ArenaError::RecoveryRequired { .. } => FT_STATUS_RECOVERY_REQUIRED,
+        ArenaError::RecoveryRequired { .. } => JS_STATUS_RECOVERY_REQUIRED,
         error => super::status(error),
     }
 }
@@ -62,16 +62,16 @@ fn status(error: ArenaError) -> FtStatus {
 /// calls using a producer, including destruction. Do not abandon a draining
 /// producer: keep polling cleanup or retrying destroy until it succeeds.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_create(config: *const FtCpuProducerConfig, out: *mut *mut FtCpuProducer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_create(config: *const JsCpuProducerConfig, out: *mut *mut JsCpuProducer) -> JsStatus {
     // SAFETY: validity/exclusivity are caller obligations; nulls are rejected.
     let (Some(config), Some(out)) = (unsafe { config.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Ok(payload_capacity) = usize::try_from(config.payload_capacity) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match ArenaProducer::new(ArenaConfig {
         resource_capacity: config.resource_capacity,
@@ -83,8 +83,8 @@ pub unsafe extern "C" fn ft_cpu_producer_create(config: *const FtCpuProducerConf
         drain_timeout: Duration::from_nanos(config.drain_timeout_ns),
     }) {
         Ok(producer) => {
-            *out = Box::into_raw(Box::new(FtCpuProducer(Arc::new(Mutex::new(producer)))));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsCpuProducer(Arc::new(Mutex::new(producer)))));
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
@@ -95,25 +95,25 @@ pub unsafe extern "C" fn ft_cpu_producer_create(config: *const FtCpuProducerConf
 /// # Safety
 /// Producer is live/exclusive; output is writable, disjoint and starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_attach(
-    producer: *mut FtCpuProducer,
+pub unsafe extern "C" fn js_cpu_producer_attach(
+    producer: *mut JsCpuProducer,
     holding: u32,
-    out: *mut *mut FtAcquisitionConsumer,
-) -> FtStatus {
+    out: *mut *mut JsAcquisitionConsumer,
+) -> JsStatus {
     // SAFETY: caller supplies valid exclusive handles/output storage.
     let (Some(producer), Some(out)) = (unsafe { producer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match arena.attach(holding).and_then(ArenaConsumer::from_grant) {
         Ok(consumer) => {
-            *out = FtAcquisitionConsumer::into_raw(consumer);
-            FT_STATUS_OK
+            *out = JsAcquisitionConsumer::into_raw(consumer);
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
@@ -126,18 +126,18 @@ pub unsafe extern "C" fn ft_cpu_producer_attach(
 /// Producer is live/exclusive. Descriptor, byte range and output are valid,
 /// disjoint, and do not overlap producer mappings that this call can mutate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_publish(
-    producer: *mut FtCpuProducer,
+pub unsafe extern "C" fn js_cpu_producer_publish(
+    producer: *mut JsCpuProducer,
     descriptor: *const FrameDescriptor,
     bytes: *const u8,
     len: usize,
     cursor: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: pointer validity and non-aliasing are caller obligations.
     let (Some(producer), Some(descriptor), Some(cursor)) = (unsafe { producer.as_ref() }, unsafe { descriptor.as_ref() }, unsafe {
         cursor.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     *cursor = 0;
     if bytes.is_null()
@@ -148,45 +148,45 @@ pub unsafe extern "C" fn ft_cpu_producer_publish(
         || descriptor.height == 0
         || u64::from(descriptor.width) * 4 > u64::from(descriptor.stride)
         || u64::from(descriptor.stride) * u64::from(descriptor.height) != len as u64
-        || !matches!(descriptor.pixel_format, FT_PIXEL_FORMAT_BGRA8_UNORM | FT_PIXEL_FORMAT_RGBA8_UNORM)
+        || !matches!(descriptor.pixel_format, JS_PIXEL_FORMAT_BGRA8_UNORM | JS_PIXEL_FORMAT_RGBA8_UNORM)
     {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let mut descriptor = *descriptor;
-    descriptor.sync_kind = FT_FRAME_SYNC_CPU_COPY_COMPLETE;
+    descriptor.sync_kind = JS_FRAME_SYNC_CPU_COPY_COMPLETE;
     descriptor.fence_id = 0;
     descriptor.fence_value = 0;
     descriptor.modifier = 0;
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     // SAFETY: caller supplies this readable byte range for the duration of copy.
     match arena.publish(descriptor, unsafe { std::slice::from_raw_parts(bytes, len) }) {
         Ok(PublishOutcome::Published { cursor: published }) => {
             *cursor = published;
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Ok(PublishOutcome::Dropped) => FT_STATUS_DROPPED,
+        Ok(PublishOutcome::Dropped) => JS_STATUS_DROPPED,
         Err(error) => status(error),
     }
 }
 
-fn transition(result: Result<ReconfigurationStatus, ArenaError>, out: &mut FtCpuReconfiguration) -> FtStatus {
-    *out = FtCpuReconfiguration::default();
+fn transition(result: Result<ReconfigurationStatus, ArenaError>, out: &mut JsCpuReconfiguration) -> JsStatus {
+    *out = JsCpuReconfiguration::default();
     match result {
         Ok(ReconfigurationStatus::Ready { generation }) => {
             out.generation = generation;
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Ok(ReconfigurationStatus::PausedCapacity { requested, available }) => {
             out.requested_bytes = requested;
             out.available_bytes = available;
-            FT_STATUS_PAUSED_CAPACITY
+            JS_STATUS_PAUSED_CAPACITY
         }
         Err(ArenaError::Admission(AdmissionError::InsufficientMemory { requested, available })) => {
             out.requested_bytes = requested;
             out.available_bytes = available;
-            FT_STATUS_CAPACITY
+            JS_STATUS_CAPACITY
         }
         Err(error) => status(error),
     }
@@ -197,20 +197,20 @@ fn transition(result: Result<ReconfigurationStatus, ArenaError>, out: &mut FtCpu
 /// # Safety
 /// Producer is live/exclusive; output is valid, writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_reconfigure(
-    producer: *mut FtCpuProducer,
+pub unsafe extern "C" fn js_cpu_producer_reconfigure(
+    producer: *mut JsCpuProducer,
     payload_capacity: u64,
-    out: *mut FtCpuReconfiguration,
-) -> FtStatus {
+    out: *mut JsCpuReconfiguration,
+) -> JsStatus {
     // SAFETY: caller supplies valid exclusive handle/output storage.
     let (Some(producer), Some(out)) = (unsafe { producer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(capacity) = usize::try_from(payload_capacity) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     transition(arena.reconfigure_cpu(capacity), out)
 }
@@ -221,13 +221,13 @@ pub unsafe extern "C" fn ft_cpu_producer_reconfigure(
 /// # Safety
 /// Producer is live/exclusive; output is valid, writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_advance(producer: *mut FtCpuProducer, out: *mut FtCpuReconfiguration) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_advance(producer: *mut JsCpuProducer, out: *mut JsCpuReconfiguration) -> JsStatus {
     // SAFETY: caller supplies valid exclusive handle/output storage.
     let (Some(producer), Some(out)) = (unsafe { producer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     transition(arena.advance_reconfiguration(), out)
 }
@@ -238,21 +238,21 @@ pub unsafe extern "C" fn ft_cpu_producer_advance(producer: *mut FtCpuProducer, o
 /// Both handles are live, exclusive and distinct. Foreign associations are
 /// rejected before a current-generation check or an offer is imported.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_configure_consumer(
-    producer: *mut FtCpuProducer,
-    consumer: *mut FtAcquisitionConsumer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_configure_consumer(
+    producer: *mut JsCpuProducer,
+    consumer: *mut JsAcquisitionConsumer,
+) -> JsStatus {
     // SAFETY: caller supplies valid exclusive handles.
     let (Some(producer), Some(consumer)) = (unsafe { producer.as_ref() }, unsafe { consumer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match arena.configure_consumer(&mut consumer.0) {
-        Ok(Some(ConfigurationInstall::Installed)) => FT_STATUS_OK,
-        Ok(Some(ConfigurationInstall::Stale)) => FT_STATUS_STALE,
-        Ok(None) => FT_STATUS_EMPTY,
+        Ok(Some(ConfigurationInstall::Installed)) => JS_STATUS_OK,
+        Ok(Some(ConfigurationInstall::Stale)) => JS_STATUS_STALE,
+        Ok(None) => JS_STATUS_EMPTY,
         Err(error) => status(error),
     }
 }
@@ -262,17 +262,17 @@ pub unsafe extern "C" fn ft_cpu_producer_configure_consumer(
 /// # Safety
 /// Producer must be a live exclusively borrowed handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_poll_cleanup(producer: *mut FtCpuProducer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_poll_cleanup(producer: *mut JsCpuProducer) -> JsStatus {
     // SAFETY: caller supplies a valid exclusive handle.
     let Some(producer) = (unsafe { producer.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match arena.poll_cleanup() {
-        Ok(_) if arena.cleanup_failures().is_empty() => FT_STATUS_OK,
-        Ok(_) => FT_STATUS_RECOVERY_REQUIRED,
+        Ok(_) if arena.cleanup_failures().is_empty() => JS_STATUS_OK,
+        Ok(_) => JS_STATUS_RECOVERY_REQUIRED,
         Err(error) => status(error),
     }
 }
@@ -285,17 +285,17 @@ pub unsafe extern "C" fn ft_cpu_producer_poll_cleanup(producer: *mut FtCpuProduc
 /// # Safety
 /// Pointer is writable and exclusively owns its handle. Null *producer is OK.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_destroy(producer: *mut *mut FtCpuProducer) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_destroy(producer: *mut *mut JsCpuProducer) -> JsStatus {
     // SAFETY: caller supplies exclusive writable handle storage.
     let Some(handle) = (unsafe { producer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: non-null pointee is exclusively owned and live.
     let Some(producer) = (unsafe { handle.as_ref() }) else {
-        return FT_STATUS_OK;
+        return JS_STATUS_OK;
     };
     let Ok(mut arena) = producer.0.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     arena.stop();
     match arena.poll_shutdown_ready() {
@@ -303,31 +303,31 @@ pub unsafe extern "C" fn ft_cpu_producer_destroy(producer: *mut *mut FtCpuProduc
             drop(arena);
             // SAFETY: successful drainage permits consuming the single owner.
             drop(unsafe { Box::from_raw(std::mem::replace(handle, ptr::null_mut())) });
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Ok(_) => {
             if arena.cleanup_failures().is_empty() {
-                FT_STATUS_DRAINING
+                JS_STATUS_DRAINING
             } else {
-                FT_STATUS_RECOVERY_REQUIRED
+                JS_STATUS_RECOVERY_REQUIRED
             }
         }
         Err(error) => status(error),
     }
 }
 
-use super::{FT_OS_OBJECT_NONE, FtOsObject};
+use super::{JS_OS_OBJECT_NONE, JsOsObject};
 use crate::acquisition::arena::{CpuReservation, DelegatedWriter, WriterDescriptor, WriterExport, WriterSlot};
 
-pub struct FtCpuReservation {
+pub struct JsCpuReservation {
     reservation: CpuReservation,
     producer: Arc<Mutex<ArenaProducer>>,
 }
-pub struct FtCpuWriterExport {
+pub struct JsCpuWriterExport {
     export: WriterExport,
     _producer: Arc<Mutex<ArenaProducer>>,
 }
-pub struct FtCpuWriter(DelegatedWriter);
+pub struct JsCpuWriter(DelegatedWriter);
 
 /// Reserve an unleased CPU slot. DROPPED clears view/length and leaves *out null.
 ///
@@ -336,13 +336,13 @@ pub struct FtCpuWriter(DelegatedWriter);
 /// producer calls. The returned view is exclusive until commit/abandon; cease
 /// local access while a delegate writes and finish delegate writes before either.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_reserve(
-    producer: *mut FtCpuProducer,
-    out: *mut *mut FtCpuReservation,
+pub unsafe extern "C" fn js_cpu_producer_reserve(
+    producer: *mut JsCpuProducer,
+    out: *mut *mut JsCpuReservation,
     bytes: *mut *mut u8,
     len: *mut usize,
     slot: *mut WriterSlot,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: pointer validity and exclusivity are caller obligations.
     let (Some(producer), Some(out), Some(bytes), Some(len), Some(slot)) = (
         unsafe { producer.as_ref() },
@@ -351,27 +351,27 @@ pub unsafe extern "C" fn ft_cpu_producer_reserve(
         unsafe { len.as_mut() },
         unsafe { slot.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     *bytes = ptr::null_mut();
     *len = 0;
-    let Ok(mut arena) = producer.0.lock() else { return FT_STATUS_ERROR };
+    let Ok(mut arena) = producer.0.lock() else { return JS_STATUS_ERROR };
     match arena.reserve() {
         Ok(Some(mut reservation)) => {
             *slot = reservation.slot();
             let view = reservation.bytes_mut();
             *bytes = view.as_mut_ptr();
             *len = view.len();
-            *out = Box::into_raw(Box::new(FtCpuReservation {
+            *out = Box::into_raw(Box::new(JsCpuReservation {
                 reservation,
                 producer: producer.0.clone(),
             }));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Ok(None) => FT_STATUS_DROPPED,
+        Ok(None) => JS_STATUS_DROPPED,
         Err(error) => status(error),
     }
 }
@@ -383,19 +383,19 @@ pub unsafe extern "C" fn ft_cpu_producer_reserve(
 /// Reservation is exclusively owned; descriptor/cursor are valid and disjoint.
 /// No writer or local view may access the slot during or after this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_commit(
-    handle: *mut *mut FtCpuReservation,
+pub unsafe extern "C" fn js_cpu_producer_commit(
+    handle: *mut *mut JsCpuReservation,
     descriptor: *const FrameDescriptor,
     cursor: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller provides valid exclusive pointers.
     let (Some(handle), Some(descriptor), Some(cursor)) = (unsafe { handle.as_mut() }, unsafe { descriptor.as_ref() }, unsafe {
         cursor.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if handle.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     *cursor = 0;
     // SAFETY: handle exclusively owns this live reservation.
@@ -405,24 +405,24 @@ pub unsafe extern "C" fn ft_cpu_producer_commit(
         || descriptor.height == 0
         || u64::from(descriptor.width) * 4 > u64::from(descriptor.stride)
         || u64::from(descriptor.stride) * u64::from(descriptor.height) != descriptor.payload_len
-        || !matches!(descriptor.pixel_format, FT_PIXEL_FORMAT_BGRA8_UNORM | FT_PIXEL_FORMAT_RGBA8_UNORM)
+        || !matches!(descriptor.pixel_format, JS_PIXEL_FORMAT_BGRA8_UNORM | JS_PIXEL_FORMAT_RGBA8_UNORM)
     {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let mut descriptor = *descriptor;
-    descriptor.sync_kind = FT_FRAME_SYNC_CPU_COPY_COMPLETE;
+    descriptor.sync_kind = JS_FRAME_SYNC_CPU_COPY_COMPLETE;
     descriptor.fence_id = 0;
     descriptor.fence_value = 0;
     descriptor.modifier = 0;
     let Ok(mut arena) = owner.producer.lock() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match arena.commit(owner.reservation, descriptor) {
         Ok(PublishOutcome::Published { cursor: value }) => {
             *cursor = value;
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Ok(PublishOutcome::Dropped) => FT_STATUS_DROPPED,
+        Ok(PublishOutcome::Dropped) => JS_STATUS_DROPPED,
         Err(error) => status(error),
     }
 }
@@ -430,16 +430,16 @@ pub unsafe extern "C" fn ft_cpu_producer_commit(
 /// # Safety
 /// Exclusively owns *handle. All delegate writes/local views have finished.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_abandon(handle: *mut *mut FtCpuReservation) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_producer_abandon(handle: *mut *mut JsCpuReservation) -> JsStatus {
     // SAFETY: valid exclusive handle pointer is required.
     let Some(handle) = (unsafe { handle.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !handle.is_null() {
         // SAFETY: caller transfers sole live ownership.
         drop(unsafe { Box::from_raw(std::mem::replace(handle, ptr::null_mut())) });
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Export payload-only storage. Retain owner until every duplicate object and
@@ -449,12 +449,12 @@ pub unsafe extern "C" fn ft_cpu_producer_abandon(handle: *mut *mut FtCpuReservat
 /// Pointers are valid/disjoint, *out is null, *object is NONE. Child is trusted
 /// and obeys reservation completion; host tracks all duplicate object lifetimes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_producer_export_writer(
-    producer: *mut FtCpuProducer,
-    out: *mut *mut FtCpuWriterExport,
+pub unsafe extern "C" fn js_cpu_producer_export_writer(
+    producer: *mut JsCpuProducer,
+    out: *mut *mut JsCpuWriterExport,
     descriptor: *mut WriterDescriptor,
-    object: *mut FtOsObject,
-) -> FtStatus {
+    object: *mut JsOsObject,
+) -> JsStatus {
     // SAFETY: caller supplies live exclusive pointers.
     let (Some(producer), Some(out), Some(descriptor), Some(object)) = (
         unsafe { producer.as_ref() },
@@ -462,15 +462,15 @@ pub unsafe extern "C" fn ft_cpu_producer_export_writer(
         unsafe { descriptor.as_mut() },
         unsafe { object.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    if !out.is_null() || *object != FT_OS_OBJECT_NONE {
-        return FT_STATUS_INVALID_ARGUMENT;
+    if !out.is_null() || *object != JS_OS_OBJECT_NONE {
+        return JS_STATUS_INVALID_ARGUMENT;
     }
-    let Ok(mut arena) = producer.0.lock() else { return FT_STATUS_ERROR };
+    let Ok(mut arena) = producer.0.lock() else { return JS_STATUS_ERROR };
     let export = match arena.export_writer() {
         Ok(Some(export)) => export,
-        Ok(None) => return FT_STATUS_DROPPED,
+        Ok(None) => return JS_STATUS_DROPPED,
         Err(error) => return status(error),
     };
     // SAFETY: exported lifetime/completion is the caller's obligation.
@@ -489,53 +489,53 @@ pub unsafe extern "C" fn ft_cpu_producer_export_writer(
         use std::os::windows::io::IntoRawHandle;
         *object = fd.into_raw_handle();
     }
-    *out = Box::into_raw(Box::new(FtCpuWriterExport {
+    *out = Box::into_raw(Box::new(JsCpuWriterExport {
         export,
         _producer: producer.0.clone(),
     }));
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// # Safety
 /// *handle is exclusively owned. All exported objects/views are already closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_writer_export_destroy(handle: *mut *mut FtCpuWriterExport) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_writer_export_destroy(handle: *mut *mut JsCpuWriterExport) -> JsStatus {
     // SAFETY: caller supplies exclusive handle storage.
     let Some(handle) = (unsafe { handle.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !handle.is_null() {
         // SAFETY: caller transfers sole live ownership after remote unmap.
         let owner = unsafe { Box::from_raw(std::mem::replace(handle, ptr::null_mut())) };
         drop(owner.export);
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// # Safety
 /// Descriptor/object are a conforming producer's export; its lifetime owner
 /// outlives this writer. Pointers are valid/disjoint and *out starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_writer_import(
+pub unsafe extern "C" fn js_cpu_writer_import(
     descriptor: *const WriterDescriptor,
-    object: *mut FtOsObject,
-    out: *mut *mut FtCpuWriter,
-) -> FtStatus {
+    object: *mut JsOsObject,
+    out: *mut *mut JsCpuWriter,
+) -> JsStatus {
     // SAFETY: caller supplies live exclusive pointers.
     let (Some(descriptor), Some(object), Some(out)) = (unsafe { descriptor.as_ref() }, unsafe { object.as_mut() }, unsafe { out.as_mut() })
     else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() || super::invalid_object(*object) {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: sole live ownership is transferred.
-    let fd = unsafe { super::own_object(std::mem::replace(object, FT_OS_OBJECT_NONE)) };
+    let fd = unsafe { super::own_object(std::mem::replace(object, JS_OS_OBJECT_NONE)) };
     // SAFETY: trusted producer/lifetime contract is required of the caller.
     match unsafe { DelegatedWriter::from_parts(*descriptor, fd) } {
         Ok(writer) => {
-            *out = Box::into_raw(Box::new(FtCpuWriter(writer)));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsCpuWriter(writer)));
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
@@ -545,12 +545,12 @@ pub unsafe extern "C" fn ft_cpu_writer_import(
 /// Valid/disjoint pointers and exclusive writer; slot is currently reserved
 /// exclusively for this delegate. Finish writes before acknowledging completion.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_writer_slot_view(
-    writer: *mut FtCpuWriter,
+pub unsafe extern "C" fn js_cpu_writer_slot_view(
+    writer: *mut JsCpuWriter,
     slot: *const WriterSlot,
     bytes: *mut *mut u8,
     len: *mut usize,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies live exclusive pointers.
     let (Some(writer), Some(slot), Some(bytes), Some(len)) = (
         unsafe { writer.as_mut() },
@@ -558,7 +558,7 @@ pub unsafe extern "C" fn ft_cpu_writer_slot_view(
         unsafe { bytes.as_mut() },
         unsafe { len.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     *bytes = ptr::null_mut();
     *len = 0;
@@ -567,23 +567,23 @@ pub unsafe extern "C" fn ft_cpu_writer_slot_view(
         Ok(view) => {
             *bytes = view.as_mut_ptr();
             *len = view.len();
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_STALE,
+        Err(_) => JS_STATUS_STALE,
     }
 }
 
 /// # Safety
 /// Exclusive live handle; no outstanding borrowed writer view.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_cpu_writer_destroy(handle: *mut *mut FtCpuWriter) -> FtStatus {
+pub unsafe extern "C" fn js_cpu_writer_destroy(handle: *mut *mut JsCpuWriter) -> JsStatus {
     // SAFETY: caller supplies exclusive handle storage.
     let Some(handle) = (unsafe { handle.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !handle.is_null() {
         // SAFETY: sole live ownership is transferred.
         drop(unsafe { Box::from_raw(std::mem::replace(handle, ptr::null_mut())) });
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }

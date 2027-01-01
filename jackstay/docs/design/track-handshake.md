@@ -98,7 +98,7 @@ the track at selection position i (mod 64), and one coalescing wake. The host
 passes it with the first ring transfer, or alone when only video is admitted.
 Playback writers ring their track's bit. For video, `Accepted::video_bell`
 goes to `serve_cpu_with_doorbell` (in C, the accepted connection carries it to
-`ft_cpu_producer_serve_local`), and the arena rings video's bit on new frames,
+`js_cpu_producer_serve_local`), and the arena rings video's bit on new frames,
 reconfiguration and closure. The hint only says where to look: consumers still
 read cursors and acquisition. The arena keeps its own wake for
 `ArenaConsumer::wait`, release wakes and dead-consumer detection, and for
@@ -134,18 +134,18 @@ affordances `Host`, and `Tracks`: `next` returns notices and `select` makes a
 late selection.
 
 `jackstay_handshake.h` exposes the same exchange as typed structs on Local
-Endpoint connections: `ft_handshake_accept_local` takes the clock domain and
-`ft_track_offer`s and writes `ft_track_admission`s; `ft_handshake_connect_local`,
-`ft_handshake_offer_describe` and `ft_handshake_select` read the offer and
-submit `ft_track_selection`s. POSIX callers with a connected socket wrap it with
-`ft_local_connection_adopt`. After basic checks the connection or offer is
-consumed on failure; a required refusal returns `FT_STATUS_UNSUPPORTED`.
-Hosts pass each playback track's `ft_playback` to accept and get
-`ft_track_notices` (add, update, remove, serve); consumers get the admitted
-rings by selection position, the doorbell and `ft_tracks` (next, select).
-Playback descriptors cross as `ft_audio_descriptor` in `ft_track_offer.audio`,
-and video ones as `ft_video_descriptor` in `ft_track_offer.video` (since ABI
-0.22, with `ft_track_selection.form` and `ft_track_admission.form`), never as
+Endpoint connections: `js_handshake_accept_local` takes the clock domain and
+`js_track_offer`s and writes `js_track_admission`s; `js_handshake_connect_local`,
+`js_handshake_offer_describe` and `js_handshake_select` read the offer and
+submit `js_track_selection`s. POSIX callers with a connected socket wrap it with
+`js_local_connection_adopt`. After basic checks the connection or offer is
+consumed on failure; a required refusal returns `JS_STATUS_UNSUPPORTED`.
+Hosts pass each playback track's `js_playback` to accept and get
+`js_track_notices` (add, update, remove, serve); consumers get the admitted
+rings by selection position, the doorbell and `js_tracks` (next, select).
+Playback descriptors cross as `js_audio_descriptor` in `js_track_offer.audio`,
+and video ones as `js_video_descriptor` in `js_track_offer.video` (since ABI
+0.22, with `js_track_selection.form` and `js_track_admission.form`), never as
 bytes. `jackstay_audio.h` covers writers, readers and the doorbell,
 and states the threading rules: block writes are safe on a real-time thread.
 

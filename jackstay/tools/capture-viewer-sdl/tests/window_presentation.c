@@ -33,7 +33,7 @@ int main(void) {
   /* A window domain defers showing until ready, or until the two second
    * deadline. Requested sizes stop taking effect after a user resize. */
   assert(!viewer_affordances_tick(&a)); assert(!a.shown);
-  ft_aff_snapshot s = {.domain = FT_AFF_DOMAIN_WINDOW,
+  js_aff_snapshot s = {.domain = JS_AFF_DOMAIN_WINDOW,
     .window = {.requested_size = {.present = 1, .width = 400, .height = 300}}};
   viewer_affordances_snapshot(&a, &s);
   int width, height; SDL_GetWindowSize(window, &width, &height);
@@ -54,12 +54,12 @@ int main(void) {
   assert(!viewer_affordances_tick(&a)); assert(a.shown);
   /* Title fallback follows window title, navigation title, URL, default,
    * and withdrawals remove cached values. Empty titles remain valid. */
-  ft_aff_snapshot n = {.domain = FT_AFF_DOMAIN_NAVIGATION,
+  js_aff_snapshot n = {.domain = JS_AFF_DOMAIN_NAVIGATION,
     .navigation = {.url = {.present = 1, .value = {.data = (const uint8_t *)"URL", .len = 3}}}};
   viewer_affordances_snapshot(&a, &n); assert(!strcmp(SDL_GetWindowTitle(window), "URL"));
-  n.navigation.title = (ft_aff_optional_string){.present = 1, .value = {.data = (const uint8_t *)"Nav", .len = 3}};
+  n.navigation.title = (js_aff_optional_string){.present = 1, .value = {.data = (const uint8_t *)"Nav", .len = 3}};
   viewer_affordances_snapshot(&a, &n); assert(!strcmp(SDL_GetWindowTitle(window), "Nav"));
-  s.window.title = (ft_aff_optional_string){.present = 1, .value = {.data = (const uint8_t *)"", .len = 0}};
+  s.window.title = (js_aff_optional_string){.present = 1, .value = {.data = (const uint8_t *)"", .len = 0}};
   viewer_affordances_snapshot(&a, &s); assert(!strcmp(SDL_GetWindowTitle(window), ""));
   s.withdrawn = 1; viewer_affordances_snapshot(&a, &s); assert(!strcmp(SDL_GetWindowTitle(window), "Nav"));
   n.withdrawn = 1; viewer_affordances_snapshot(&a, &n); assert(!strcmp(SDL_GetWindowTitle(window), "capture-viewer-sdl"));

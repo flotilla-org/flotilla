@@ -1,14 +1,14 @@
 # Acquisition across Rust and C
 
 The common arena now has an ownership boundary in `ffi_acquisition.rs`, declared
-in `capture_transfer.h` under ABI 0.6. It uses `ArenaConsumer`, `FrameLease`,
+in `jackstay.h` under ABI 0.6. It uses `ArenaConsumer`, `FrameLease`,
 `Cancellation` and `ConsumerReleaseTimeline` directly. It has no C lease book.
 
 ## Setup and ownership
 
 A Rust host can transfer an admitted consumer with
-`FtAcquisitionConsumer::into_raw`. A C process can import an authorized CPU grant
-using `ft_acquisition_import_cpu`: a typed `ft_cpu_grant_descriptor` and the six
+`JsAcquisitionConsumer::into_raw`. A C process can import an authorized CPU grant
+using `js_acquisition_import_cpu`: a typed `js_cpu_grant_descriptor` and the six
 owned setup FDs from `RemoteConsumerGrant::into_parts`. The producer must obey
 the shared-memory protocol and bind the grant to the recipient process. This
 does not introduce a Porthole authorization requirement.
@@ -31,7 +31,7 @@ metadata. CPU bytes are borrowed from the frame owner. Immediate release consume
 and nulls the frame handle and requires all use to have finished.
 
 A host transfers an already bound completion observer with
-`FtAcquisitionReleaseTimeline::into_raw`. Deferred release transfers the lease to
+`JsAcquisitionReleaseTimeline::into_raw`. Deferred release transfers the lease to
 the existing retirement owner. Success nulls the C handle; rejection preserves
 its exact address and ownership. Pending work retains its completion observer
 even after the C consumer and binding handles are destroyed. Actual completion
@@ -45,22 +45,22 @@ statuses. Miss returns the requested cursor as a singleton range; a gap returns
 an inclusive published range. An unsuccessful selection transfers no frame.
 Acquire outputs must start null, preventing accidental overwrite of a live handle.
 
-Call `ft_acquisition_snapshot` before checking acquisition, then pass that
-snapshot to `ft_acquisition_wait` if necessary. Data and capacity interests are
+Call `js_acquisition_snapshot` before checking acquisition, then pass that
+snapshot to `js_acquisition_wait` if necessary. Data and capacity interests are
 selectable; reconfiguration and closure always wake. Cancellation is one-way,
 thread-safe and does not release frames. Consumer calls require external
 serialization; cancellation handles must outlive all concurrent callers.
 
 ## Configuration replacement
 
-`ft_acquisition_install_cpu_configuration` consumes resource and payload FDs and its
-`ft_cpu_configuration_descriptor` for the existing incarnation. Installed and stale
+`js_acquisition_install_cpu_configuration` consumes resource and payload FDs and its
+`js_cpu_configuration_descriptor` for the existing incarnation. Installed and stale
 offers have distinct results. A stale offer is disposed before another offer can
 be accepted; contradictory metadata or mappings remain errors. Existing frame
 handles keep their original descriptor and storage, and installing a new
 configuration adds no holding credit.
 
-During a capacity pause, `ft_acquisition_relinquish_configuration` drops the
+During a capacity pause, `js_acquisition_relinquish_configuration` drops the
 consumer's unleased current mapping. Leased and deferred frames retain their own
 mapping owners. The host explicitly retries allocation; relinquishing alone
 cannot make still-held storage reusable. The arena stamps `config_generation`
@@ -113,25 +113,25 @@ the new transport alone does not fix the older daemon path.
 
 `ffi_acquisition::producer` exposes one `ArenaProducer` per stream. The host
 chooses sources and tracks; the C boundary maintains no parallel registry or
-lease table. `ft_cpu_producer_config` requires resource capacity, history,
+lease table. `js_cpu_producer_config` requires resource capacity, history,
 producer reserve, maximum incarnations, payload capacity, total memory budget
-and drain timeout. A fresh `ft_cpu_producer_attach` negotiates a holding limit
-and returns the same `ft_acquisition_consumer` as other setup paths.
+and drain timeout. A fresh `js_cpu_producer_attach` negotiates a holding limit
+and returns the same `js_acquisition_consumer` as other setup paths.
 
-`ft_cpu_producer_publish` copies BGRA/RGBA bytes and stamps CPU-copy readiness.
+`js_cpu_producer_publish` copies BGRA/RGBA bytes and stamps CPU-copy readiness.
 It returns a publication cursor or a distinct dropped result. Replacement and
 idle advancement expose either the installed generation or the pending byte
 requirement and available capacity. Configuration installation checks producer
 and claim scopes before checking whether the consumer is already current.
 
-`ft_cpu_producer_destroy` stops acquisition and publication, then checks actual
+`js_cpu_producer_destroy` stops acquisition and publication, then checks actual
 retirement. Success destroys and clears the handle. Draining or recovery-required
 leaves ownership with the caller, which must finish outstanding use, destroy its
 consumers, continue cleanup and retry. No timeout forces destruction. These
 in-process handles and mappings must not cross a fork or be forwarded to another
 process; remote recipients use the process-bound setup APIs.
 
-ABI 0.5 removes the old `ft_producer`/`ft_consumer` API and its descriptor/event
+ABI 0.5 removes the old `js_producer`/`js_consumer` API and its descriptor/event
 wrappers. Rust removes `video::VideoSlotManager`; callers use the common arena.
 The standalone SDL mode now publishes to this C producer and uses the same
 consumer/render loop as a Porthole CPU session. Tests cover duplicate holding

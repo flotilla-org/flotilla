@@ -3,7 +3,7 @@
 #include <string.h>
 int viewer_scroll_thickness(double drawable_scale) { return (int)ceil(8.0 * drawable_scale); }
 static double clamp(double value, double max) { return fmax(0, fmin(value, max)); }
-int viewer_scroll_geometry_for(ft_aff_axis a, SDL_Rect frame, int vertical, int thickness, viewer_scroll_geometry *g) {
+int viewer_scroll_geometry_for(js_aff_axis a, SDL_Rect frame, int vertical, int thickness, viewer_scroll_geometry *g) {
   memset(g, 0, sizeof(*g));
   if (!a.scrollable || !isfinite(a.content_length) || !isfinite(a.viewport_length) ||
       !isfinite(a.position) || a.viewport_length < 0 || a.content_length <= a.viewport_length ||
@@ -18,12 +18,12 @@ int viewer_scroll_geometry_for(ft_aff_axis a, SDL_Rect frame, int vertical, int 
     (clamp(a.position, a.content_length - a.viewport_length) / (a.content_length - a.viewport_length));
   return 1;
 }
-double viewer_scroll_position(ft_aff_axis a, viewer_scroll_geometry g, double pointer, double grab) {
+double viewer_scroll_position(js_aff_axis a, viewer_scroll_geometry g, double pointer, double grab) {
   double travel = g.length - g.thumb_length;
   if (travel <= 0 || a.content_length <= a.viewport_length || !a.scrollable) return 0;
   return clamp((pointer - grab - g.start) / travel, 1) * (a.content_length - a.viewport_length);
 }
-void viewer_scroll_snapshot(viewer_scroll *s, const ft_aff_scroll *snapshot, Uint32 now) {
+void viewer_scroll_snapshot(viewer_scroll *s, const js_aff_scroll *snapshot, Uint32 now) {
   if (!snapshot) {
     s->present = s->pending = s->dragging = s->changed = 0;
     memset(&s->snapshot, 0, sizeof(s->snapshot));
@@ -35,8 +35,8 @@ void viewer_scroll_snapshot(viewer_scroll *s, const ft_aff_scroll *snapshot, Uin
   }
   s->snapshot = *snapshot; s->present = 1;
   int axis = s->dragging ? s->dragging - 1 : s->pending_axis;
-  ft_aff_axis a = axis == 0 ? snapshot->x : snapshot->y;
-  if (!(snapshot->capabilities & FT_AFF_SCROLL_SET_POSITION) || !a.scrollable || a.content_length <= a.viewport_length) {
+  js_aff_axis a = axis == 0 ? snapshot->x : snapshot->y;
+  if (!(snapshot->capabilities & JS_AFF_SCROLL_SET_POSITION) || !a.scrollable || a.content_length <= a.viewport_length) {
     s->pending = s->dragging = 0;
   }
 }
@@ -46,7 +46,7 @@ int viewer_scroll_visible(const viewer_scroll *s, Uint32 now) {
 static int contains(SDL_Rect r, double x, double y) {
   return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
-int viewer_scroll_event(viewer_scroll *s, ft_affordances_host *host, const SDL_Event *e,
+int viewer_scroll_event(viewer_scroll *s, js_affordances_host *host, const SDL_Event *e,
                         SDL_Rect frame, double sx, double sy, int content_drag, Uint32 now) {
   if (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_LEAVE ||
       e->window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
@@ -76,7 +76,7 @@ int viewer_scroll_event(viewer_scroll *s, ft_affordances_host *host, const SDL_E
     if (s->dragging && (e->type == SDL_MOUSEMOTION ||
         (e->type == SDL_MOUSEBUTTONUP && e->button.button == SDL_BUTTON_LEFT))) {
       int vertical = s->dragging == 2;
-      ft_aff_axis a = vertical ? s->snapshot.y : s->snapshot.x;
+      js_aff_axis a = vertical ? s->snapshot.y : s->snapshot.x;
       viewer_scroll_geometry g;
       if (viewer_scroll_geometry_for(a, frame, vertical, viewer_scroll_thickness(sx), &g)) {
         s->position = viewer_scroll_position(a, g, vertical ? y : x, s->grab);
@@ -92,7 +92,7 @@ int viewer_scroll_event(viewer_scroll *s, ft_affordances_host *host, const SDL_E
   /* Vertical owns the shared corner. Button releases without a host-owned down
    * must pass through so producer-held buttons can always be released. */
   for (int vertical = 1; vertical >= 0; vertical--) {
-    ft_aff_axis a = vertical ? s->snapshot.y : s->snapshot.x;
+    js_aff_axis a = vertical ? s->snapshot.y : s->snapshot.x;
     viewer_scroll_geometry g;
     if (!viewer_scroll_geometry_for(a, frame, vertical, viewer_scroll_thickness(sx), &g) || !contains(g.track, x, y)) continue;
     if (e->type == SDL_MOUSEBUTTONUP) return 0;
@@ -101,28 +101,28 @@ int viewer_scroll_event(viewer_scroll *s, ft_affordances_host *host, const SDL_E
       s->owned = e->button.button; SDL_CaptureMouse(SDL_TRUE);
       if (e->button.button != SDL_BUTTON_LEFT) return 1;
       if (pointer >= g.thumb_start && pointer < g.thumb_start + g.thumb_length) {
-        if (s->snapshot.capabilities & FT_AFF_SCROLL_SET_POSITION) {
+        if (s->snapshot.capabilities & JS_AFF_SCROLL_SET_POSITION) {
           s->dragging = vertical + 1; s->grab = pointer - g.thumb_start;
         }
-      } else if (host && (s->snapshot.capabilities & FT_AFF_SCROLL_SCROLL_BY_STEP)) {
-        ft_aff_verb verb = {.domain = FT_AFF_DOMAIN_SCROLL, .verb = FT_AFF_SCROLL_SCROLL_BY_STEP,
+      } else if (host && (s->snapshot.capabilities & JS_AFF_SCROLL_SCROLL_BY_STEP)) {
+        js_aff_verb verb = {.domain = JS_AFF_DOMAIN_SCROLL, .verb = JS_AFF_SCROLL_SCROLL_BY_STEP,
           .axis = vertical, .step = 1, .direction = pointer >= g.thumb_start + g.thumb_length};
-        if (ft_affordances_host_send(host, &verb) != FT_STATUS_OK) return -1;
+        if (js_affordances_host_send(host, &verb) != JS_STATUS_OK) return -1;
       }
     }
     return 1;
   }
   return 0;
 }
-int viewer_scroll_draw(viewer_scroll *s, ft_affordances_host *host, SDL_Renderer *renderer,
+int viewer_scroll_draw(viewer_scroll *s, js_affordances_host *host, SDL_Renderer *renderer,
                        SDL_Rect frame, int thickness, Uint32 now) {
   /* Called once per presented frame: intermediate motion only replaces position. */
   if (s->pending) {
     s->pending = 0;
-    if (host && s->present && (s->snapshot.capabilities & FT_AFF_SCROLL_SET_POSITION)) {
-      ft_aff_verb verb = {.domain = FT_AFF_DOMAIN_SCROLL, .verb = FT_AFF_SCROLL_SET_POSITION,
+    if (host && s->present && (s->snapshot.capabilities & JS_AFF_SCROLL_SET_POSITION)) {
+      js_aff_verb verb = {.domain = JS_AFF_DOMAIN_SCROLL, .verb = JS_AFF_SCROLL_SET_POSITION,
         .axis = s->pending_axis, .number = s->position};
-      if (ft_affordances_host_send(host, &verb) != FT_STATUS_OK) return 1;
+      if (js_affordances_host_send(host, &verb) != JS_STATUS_OK) return 1;
     }
   }
   if (!viewer_scroll_visible(s, now)) return 0;

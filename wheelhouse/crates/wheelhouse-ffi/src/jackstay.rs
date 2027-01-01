@@ -15,10 +15,10 @@ use jackstay::{
         Attach, AttachError, Config, CpuLimits, Incarnation, Link, NativeMedia, Path, Pixels, Publication, Route, Session, State, Taken,
         Text,
     },
-    ffi::{FtStatus, FT_STATUS_ERROR, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_TIMEOUT, FT_STATUS_UNTRUSTED_PEER},
-    ffi_acquisition::{FtAcquiredFrame, FtAcquisitionReleaseTimeline},
-    ffi_input::{FtInputConfig, FtInputEvent},
-    ffi_local::{ft_local_connection_destroy, FtLocalConnection},
+    ffi::{JsStatus, JS_STATUS_ERROR, JS_STATUS_INVALID_ARGUMENT, JS_STATUS_TIMEOUT, JS_STATUS_UNTRUSTED_PEER},
+    ffi_acquisition::{JsAcquiredFrame, JsAcquisitionReleaseTimeline},
+    ffi_input::{JsInputConfig, JsInputEvent},
+    ffi_local::{js_local_connection_destroy, JsLocalConnection},
     frame::{FrameInfo, PixelFormat},
     local::Stream,
 };
@@ -60,7 +60,7 @@ pub struct WhJsState {
     pub resetting: bool,
     pub stopped: bool,
     pub cleanup_confirmed: bool,
-    pub input: FtInputConfig,
+    pub input: JsInputConfig,
     pub media_status: [u8; 128],
     pub input_status: [u8; 128],
     pub path_status: [u8; 256],
@@ -92,7 +92,7 @@ pub struct WhJsFrame {
     pub version: u64,
     pub timestamp_ns: u64,
     pub cursor: u64,
-    pub native: *mut FtAcquiredFrame,
+    pub native: *mut JsAcquiredFrame,
     pub texture: *mut c_void,
     pub readiness: *mut c_void,
     pub incarnation: u64,
@@ -129,11 +129,11 @@ pub struct WhJsRun<'a, 'b>(&'a mut Incarnation<'b>);
 /// when non-null and nulls it when a setup call consumes it.
 pub type WhJsNativeRun = unsafe extern "C" fn(
     run: *mut c_void,
-    link: *mut *mut FtLocalConnection,
+    link: *mut *mut JsLocalConnection,
     gpu: WhJsGpu,
     service: *const c_char,
     token: *const c_char,
-) -> FtStatus;
+) -> JsStatus;
 
 struct CNative {
     live: bool,
@@ -150,20 +150,20 @@ unsafe impl Send for CNative {}
 unsafe impl Sync for CNative {}
 
 impl NativeMedia for CNative {
-    fn run(&self, incarnation: &mut Incarnation<'_>, link: Option<Link>) -> FtStatus {
+    fn run(&self, incarnation: &mut Incarnation<'_>, link: Option<Link>) -> JsStatus {
         if self.live && !incarnation.require_live_presentation() {
-            return FT_STATUS_ERROR;
+            return JS_STATUS_ERROR;
         }
         let mut link = match link.map(Link::into_ffi) {
             None => ptr::null_mut(),
             Some(Some(link)) => link,
-            Some(None) => return FT_STATUS_INVALID_ARGUMENT,
+            Some(None) => return JS_STATUS_INVALID_ARGUMENT,
         };
         let mut run = WhJsRun(incarnation);
         // SAFETY: the run and link outlive the call; the strings are owned.
         let status = unsafe { (self.run)((&raw mut run).cast(), &mut link, self.gpu, self.service.as_ptr(), self.token.as_ptr()) };
         // SAFETY: still owned when no setup call consumed it.
-        unsafe { ft_local_connection_destroy(&mut link) };
+        unsafe { js_local_connection_destroy(&mut link) };
         status
     }
 }
@@ -199,17 +199,17 @@ impl Attach for PortholeAttach {
             Ok((WindowsNativePublication::Cpu, _)) => Ok(Publication::Cpu),
             Err(NativeAttachError::Io(error)) => {
                 let status = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
-                    FT_STATUS_TIMEOUT
+                    JS_STATUS_TIMEOUT
                 } else {
-                    FT_STATUS_ERROR
+                    JS_STATUS_ERROR
                 };
                 Err(AttachError { status, reason: format!("Porthole attach failed ({status})") })
             }
             Err(NativeAttachError::Rejected(message)) => {
-                Err(AttachError { status: FT_STATUS_UNTRUSTED_PEER, reason: format!("Porthole refused: {message}") })
+                Err(AttachError { status: JS_STATUS_UNTRUSTED_PEER, reason: format!("Porthole refused: {message}") })
             }
             Err(NativeAttachError::Protocol(_)) => {
-                Err(AttachError { status: FT_STATUS_UNTRUSTED_PEER, reason: "Porthole refused: unrecognised reply".to_owned() })
+                Err(AttachError { status: JS_STATUS_UNTRUSTED_PEER, reason: "Porthole refused: unrecognised reply".to_owned() })
             }
         }
     }
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn wh_js_navigate(session: *mut Session, verb: u32, url: *
 /// `session` is live; `event` is a live event whose text is readable for
 /// `text_len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wh_js_send(session: *mut Session, event: *const FtInputEvent) -> bool {
+pub unsafe extern "C" fn wh_js_send(session: *mut Session, event: *const JsInputEvent) -> bool {
     // SAFETY: the caller's guarantee.
     unsafe { (*session).send(&*event) }
 }
@@ -630,7 +630,7 @@ pub unsafe extern "C" fn wh_js_run_post_pixels(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wh_js_run_post_frame(
     r: *mut c_void,
-    frame: *mut *mut FtAcquiredFrame,
+    frame: *mut *mut JsAcquiredFrame,
     d: *const FrameDescriptor,
     texture: *mut c_void,
     readiness: *mut c_void,
@@ -645,7 +645,7 @@ pub unsafe extern "C" fn wh_js_run_post_frame(
 /// # Safety
 /// `r` is live; `*timeline` is an owned timeline.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wh_js_run_timeline(r: *mut c_void, timeline: *mut *mut FtAcquisitionReleaseTimeline) {
+pub unsafe extern "C" fn wh_js_run_timeline(r: *mut c_void, timeline: *mut *mut JsAcquisitionReleaseTimeline) {
     // SAFETY: the caller's guarantee; Jackstay boxed the timeline.
     let (incarnation, timeline) = unsafe { (run(r), Box::from_raw(std::mem::replace(&mut *timeline, ptr::null_mut()))) };
     incarnation.register_timeline(timeline);
@@ -671,7 +671,7 @@ pub unsafe extern "C" fn wh_js_run_cancel(r: *mut c_void, cancel: Option<unsafe 
 /// # Safety
 /// `r` is live; `path_status` is null or NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wh_js_run_setup(r: *mut c_void, result: FtStatus, path: u32, producer_adapter: u64, path_status: *const c_char) {
+pub unsafe extern "C" fn wh_js_run_setup(r: *mut c_void, result: JsStatus, path: u32, producer_adapter: u64, path_status: *const c_char) {
     let path = match path {
         1 => Path::Cpu,
         2 => Path::Import,
@@ -718,7 +718,7 @@ pub unsafe extern "C" fn wh_js_run_wait_ready(
     context: *mut c_void,
     value: u64,
     timeout_us: u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: the caller's guarantee.
     let mut read = || unsafe { read(context) };
     // SAFETY: the caller's guarantee.

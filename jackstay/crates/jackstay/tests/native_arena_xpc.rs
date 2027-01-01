@@ -58,7 +58,7 @@ fn c_native_frames_keep_their_generation_handles_after_replacement_and_api_teard
     let producer = producer();
     let (_server, endpoint) = XpcArenaServer::start_anonymous(None, producer.clone()).unwrap();
     let client = XpcArenaClient::connect_endpoint(&endpoint).unwrap();
-    let (mut connection, mut consumer) = FtMacosAcquisitionConnection::attach(client, 2).unwrap();
+    let (mut connection, mut consumer) = JsMacosAcquisitionConnection::attach(client, 2).unwrap();
     let source = IoSurface::allocate(16, 16, PixelFormat::Bgra8Unorm).unwrap();
     source.write_pixels(&vec![31; 16 * 16 * 4]).unwrap();
     producer
@@ -72,10 +72,10 @@ fn c_native_frames_keep_their_generation_handles_after_replacement_and_api_teard
     unsafe {
         let mut old = ptr::null_mut();
         let mut new = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut old, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut old, &mut range),
+            JS_STATUS_OK
         );
         producer
             .lock()
@@ -88,8 +88,8 @@ fn c_native_frames_keep_their_generation_handles_after_replacement_and_api_teard
                 modifier: 0,
             })
             .unwrap();
-        assert_eq!(ft_acquisition_macos_install_configuration(connection, consumer), FT_STATUS_OK);
-        assert_eq!(ft_acquisition_macos_install_configuration(connection, consumer), FT_STATUS_EMPTY);
+        assert_eq!(js_acquisition_macos_install_configuration(connection, consumer), JS_STATUS_OK);
+        assert_eq!(js_acquisition_macos_install_configuration(connection, consumer), JS_STATUS_EMPTY);
         let source = IoSurface::allocate(17, 19, PixelFormat::Rgba8Unorm).unwrap();
         source.write_pixels(&vec![83; 17 * 19 * 4]).unwrap();
         producer
@@ -98,21 +98,21 @@ fn c_native_frames_keep_their_generation_handles_after_replacement_and_api_teard
             .publish(&MacosCapturedFrame { surface: source }, 2)
             .unwrap();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut new, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut new, &mut range),
+            JS_STATUS_OK
         );
-        ft_acquisition_consumer_destroy(&mut consumer);
-        ft_acquisition_macos_connection_destroy(&mut connection);
+        js_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_macos_connection_destroy(&mut connection);
         let metal = MetalContext::new().unwrap();
         for (frame, expected, generation) in [(&mut old, vec![31; 16 * 16 * 4], 1), (&mut new, vec![83; 17 * 19 * 4], 2)] {
             let mut descriptor = FrameDescriptor::default();
             let mut surface = ptr::null_mut();
             let mut readiness = ptr::null_mut();
-            assert_eq!(ft_acquired_frame_describe(*frame, &mut descriptor), FT_STATUS_OK);
+            assert_eq!(js_acquired_frame_describe(*frame, &mut descriptor), JS_STATUS_OK);
             assert_eq!(descriptor.config_generation, generation);
             assert_eq!(
-                ft_acquired_frame_macos_resources(*frame, &mut surface, &mut readiness),
-                FT_STATUS_OK
+                js_acquired_frame_macos_resources(*frame, &mut surface, &mut readiness),
+                JS_STATUS_OK
             );
             {
                 let surface = IoSurface::from_borrowed(std::ptr::NonNull::new(surface).unwrap());
@@ -124,7 +124,7 @@ fn c_native_frames_keep_their_generation_handles_after_replacement_and_api_teard
                     expected
                 );
             }
-            assert_eq!(ft_acquired_frame_release(frame), FT_STATUS_OK);
+            assert_eq!(js_acquired_frame_release(frame), JS_STATUS_OK);
         }
     }
 }
@@ -237,7 +237,7 @@ fn xpc_registers_the_consumers_actual_gpu_completion_event_through_c() {
     let producer = producer();
     let (_server, endpoint) = XpcArenaServer::start_anonymous(None, producer.clone()).unwrap();
     let client = XpcArenaClient::connect_endpoint(&endpoint).unwrap();
-    let (mut connection, mut consumer) = FtMacosAcquisitionConnection::attach(client, 1).unwrap();
+    let (mut connection, mut consumer) = JsMacosAcquisitionConnection::attach(client, 1).unwrap();
     let metal = MetalContext::new().unwrap();
     let release = ConsumerFence::new(&metal).unwrap();
     let exported = release.export_handle().unwrap();
@@ -246,8 +246,8 @@ fn xpc_registers_the_consumers_actual_gpu_completion_event_through_c() {
     // live through registration; the library must then retain its own observer.
     unsafe {
         assert_eq!(
-            ft_acquisition_macos_register_release(connection, consumer, exported.as_raw(), &mut binding),
-            FT_STATUS_OK
+            js_acquisition_macos_register_release(connection, consumer, exported.as_raw(), &mut binding),
+            JS_STATUS_OK
         );
         drop(exported);
         let source = IoSurface::allocate(16, 16, PixelFormat::Bgra8Unorm).unwrap();
@@ -258,25 +258,25 @@ fn xpc_registers_the_consumers_actual_gpu_completion_event_through_c() {
             .publish(&MacosCapturedFrame { surface: source }, 1)
             .unwrap();
         let mut frame = ptr::null_mut();
-        let mut range = FtAcquisitionRange::default();
+        let mut range = JsAcquisitionRange::default();
         assert_eq!(
-            ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range),
-            FT_STATUS_OK
+            js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut frame, &mut range),
+            JS_STATUS_OK
         );
         let mut descriptor = FrameDescriptor::default();
         let mut raw_surface = ptr::null_mut();
         let mut raw_readiness = ptr::null_mut();
-        assert_eq!(ft_acquired_frame_describe(frame, &mut descriptor), FT_STATUS_OK);
+        assert_eq!(js_acquired_frame_describe(frame, &mut descriptor), JS_STATUS_OK);
         assert_eq!(
-            ft_acquired_frame_macos_resources(frame, &mut raw_surface, &mut raw_readiness),
-            FT_STATUS_OK
+            js_acquired_frame_macos_resources(frame, &mut raw_surface, &mut raw_readiness),
+            JS_STATUS_OK
         );
         let readiness = ConsumerFence::from_borrowed_handle(&metal, std::ptr::NonNull::new(raw_readiness).unwrap()).unwrap();
         let surface = IoSurface::from_borrowed(std::ptr::NonNull::new(raw_surface).unwrap());
         let gate = ConsumerFence::new(&metal).unwrap();
         let submitted = ConsumerFence::new(&metal).unwrap();
         let mut cancellation = ptr::null_mut();
-        assert_eq!(ft_acquisition_cancellation_create(&mut cancellation), FT_STATUS_OK);
+        assert_eq!(js_acquisition_cancellation_create(&mut cancellation), JS_STATUS_OK);
         std::thread::scope(|scope| {
             struct OpenOnDrop<'a>(&'a ConsumerFence);
             impl Drop for OpenOnDrop<'_> {
@@ -301,31 +301,31 @@ fn xpc_registers_the_consumers_actual_gpu_completion_event_through_c() {
                 )
             });
             assert!(submitted.wait(1, 5000));
-            assert_eq!(ft_acquired_frame_defer_release(&mut frame, binding, 1), FT_STATUS_OK);
+            assert_eq!(js_acquired_frame_defer_release(&mut frame, binding, 1), JS_STATUS_OK);
             assert!(frame.is_null());
             assert_eq!(release.signaled_value(), 0);
             assert_eq!(producer.lock().unwrap().poll_cleanup().unwrap(), 0);
             let mut unavailable = ptr::null_mut();
             assert_eq!(
-                ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut unavailable, &mut range),
-                FT_STATUS_HOLDING_LIMIT
+                js_acquisition_acquire(consumer, JS_ACQUIRE_LATEST, 0, &mut unavailable, &mut range),
+                JS_STATUS_HOLDING_LIMIT
             );
-            let mut before = FtAcquisitionEvents::default();
-            let mut after = FtAcquisitionEvents::default();
-            assert_eq!(ft_acquisition_snapshot(consumer, &mut before), FT_STATUS_OK);
+            let mut before = JsAcquisitionEvents::default();
+            let mut after = JsAcquisitionEvents::default();
+            assert_eq!(js_acquisition_snapshot(consumer, &mut before), JS_STATUS_OK);
             gate.signal_cpu(1);
             assert_eq!(
-                ft_acquisition_wait(consumer, &before, FT_WAIT_CAPACITY, cancellation, 5_000_000_000, &mut after),
-                FT_STATUS_OK
+                js_acquisition_wait(consumer, &before, JS_WAIT_CAPACITY, cancellation, 5_000_000_000, &mut after),
+                JS_STATUS_OK
             );
             assert!(after.capacity_epoch > before.capacity_epoch);
             assert_eq!(sample.join().unwrap().unwrap(), vec![68; 16 * 16 * 4]);
             assert_eq!(producer.lock().unwrap().poll_cleanup().unwrap(), 1);
         });
-        ft_acquisition_cancellation_destroy(&mut cancellation);
-        ft_acquisition_release_timeline_destroy(&mut binding);
-        ft_acquisition_consumer_destroy(&mut consumer);
-        ft_acquisition_macos_connection_destroy(&mut connection);
+        js_acquisition_cancellation_destroy(&mut cancellation);
+        js_acquisition_release_timeline_destroy(&mut binding);
+        js_acquisition_consumer_destroy(&mut consumer);
+        js_acquisition_macos_connection_destroy(&mut connection);
     }
 }
 

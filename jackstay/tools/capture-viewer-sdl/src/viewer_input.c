@@ -23,13 +23,13 @@ void *viewer_native_scroll_install(viewer_input *input, SDL_Window *window);
 void viewer_native_scroll_remove(void *monitor);
 #endif
 
-static int send_event(viewer_input *input, ft_input_event *event) {
+static int send_event(viewer_input *input, js_input_event *event) {
   uint64_t sequence = 0;
-  ft_status s = ft_input_client_send(input->client, event, &sequence);
+  js_status s = js_input_client_send(input->client, event, &sequence);
   /* Geometry can advance before the viewer polls its reset notification.
    * Drop the rejected action without recording a hold or replaying it. */
-  if (s == FT_STATUS_STALE) { fprintf(stderr, "input send: stale action dropped\n"); return 0; }
-  if (s != FT_STATUS_OK) { fprintf(stderr, "input send: %d\n", s); input->failed = 1; return 0; }
+  if (s == JS_STATUS_STALE) { fprintf(stderr, "input send: stale action dropped\n"); return 0; }
+  if (s != JS_STATUS_OK) { fprintf(stderr, "input send: %d\n", s); input->failed = 1; return 0; }
   return 1;
 }
 int viewer_input_open(viewer_input *input, const char *path) {
@@ -40,12 +40,12 @@ int viewer_input_open(viewer_input *input, const char *path) {
   if (fd < 0) return -1;
   if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return -1; }
   int32_t owned = fd;
-  ft_status status = ft_input_client_connect(&owned, FT_INPUT_MODE_COOPERATIVE, &input->client);
+  js_status status = js_input_client_connect(&owned, JS_INPUT_MODE_COOPERATIVE, &input->client);
   if (owned >= 0) close(owned);
-  if (status != FT_STATUS_OK) return -1;
+  if (status != JS_STATUS_OK) return -1;
   uint64_t controller, epoch;
-  if (ft_input_client_describe(input->client, &input->config, &controller, &epoch) != FT_STATUS_OK) return -1;
-  input->mode = FT_INPUT_MODE_COOPERATIVE; SDL_StartTextInput(); return 0;
+  if (js_input_client_describe(input->client, &input->config, &controller, &epoch) != JS_STATUS_OK) return -1;
+  input->mode = JS_INPUT_MODE_COOPERATIVE; SDL_StartTextInput(); return 0;
 }
 /* DOM code vocabulary at the SDL adapter, never SDL numeric values on the wire. */
 static int key_name(SDL_Scancode key, char out[64]) {
@@ -73,17 +73,17 @@ static int key_name(SDL_Scancode key, char out[64]) {
   snprintf(out, 64, "%s", name); return 1;
 }
 static uint32_t modifiers(SDL_Keymod m) {
-  return ((m & KMOD_SHIFT) ? FT_INPUT_SHIFT : 0) | ((m & KMOD_CTRL) ? FT_INPUT_CONTROL : 0) |
-    ((m & KMOD_ALT) ? FT_INPUT_ALT : 0) | ((m & KMOD_GUI) ? FT_INPUT_SUPER : 0) |
-    ((m & KMOD_MODE) ? FT_INPUT_ALT_GRAPH : 0) | ((m & KMOD_CAPS) ? FT_INPUT_CAPS_LOCK : 0) |
-    ((m & KMOD_NUM) ? FT_INPUT_NUM_LOCK : 0);
+  return ((m & KMOD_SHIFT) ? JS_INPUT_SHIFT : 0) | ((m & KMOD_CTRL) ? JS_INPUT_CONTROL : 0) |
+    ((m & KMOD_ALT) ? JS_INPUT_ALT : 0) | ((m & KMOD_GUI) ? JS_INPUT_SUPER : 0) |
+    ((m & KMOD_MODE) ? JS_INPUT_ALT_GRAPH : 0) | ((m & KMOD_CAPS) ? JS_INPUT_CAPS_LOCK : 0) |
+    ((m & KMOD_NUM) ? JS_INPUT_NUM_LOCK : 0);
 }
 static SDL_Rect input_fit(viewer_input *input, SDL_Window *window, int *w, int *h, int *dw, int *dh) {
   SDL_GetWindowSize(window, w, h); *dw = *w; *dh = *h;
   if (input->renderer) SDL_GetRendererOutputSize(input->renderer, dw, dh);
   return input->frame_width ? viewer_navigation_fit(*dw, *dh, input->frame_width, input->frame_height, viewer_navigation_strip_height(*dh, *h, input->strip_height != 0)) : (SDL_Rect){0, 0, *dw, *dh};
 }
-static int position(viewer_input *input, SDL_Window *window, int x, int y, ft_input_event *e) {
+static int position(viewer_input *input, SDL_Window *window, int x, int y, js_input_event *e) {
   int w, h, dw, dh; SDL_Rect r = input_fit(input, window, &w, &h, &dw, &dh);
   if (w <= 0 || h <= 0) return 0;
   e->geometry_revision = input->config.geometry.revision;
@@ -94,13 +94,13 @@ static void scroll_sample(viewer_input *input, SDL_Window *window, double x, dou
                           uint32_t unit, uint32_t phase, uint32_t momentum, uint32_t inversion,
                           int pointer_x, int pointer_y) {
   if (!input || !input->client || input->failed || input->resetting) return;
-  int start = phase == FT_INPUT_SCROLL_PHASE_MAY_BEGIN || phase == FT_INPUT_SCROLL_PHASE_BEGAN;
-  int continuation = phase >= FT_INPUT_SCROLL_PHASE_STATIONARY || momentum >= FT_INPUT_MOMENTUM_PHASE_BEGAN;
+  int start = phase == JS_INPUT_SCROLL_PHASE_MAY_BEGIN || phase == JS_INPUT_SCROLL_PHASE_BEGAN;
+  int continuation = phase >= JS_INPUT_SCROLL_PHASE_STATIONARY || momentum >= JS_INPUT_MOMENTUM_PHASE_BEGAN;
   if (!input->scroll_ready && !start && continuation) return;
-  ft_input_event e = {0};
+  js_input_event e = {0};
   if (!position(input, window, pointer_x, pointer_y, &e)) return;
-  e.kind = FT_INPUT_SCROLL; e.scroll_unit = unit; e.pointer_x = e.x; e.pointer_y = e.y;
-  if (unit == FT_INPUT_SCROLL_PIXEL) {
+  e.kind = JS_INPUT_SCROLL; e.scroll_unit = unit; e.pointer_x = e.x; e.pointer_y = e.y;
+  if (unit == JS_INPUT_SCROLL_PIXEL) {
     int w, h, dw, dh; SDL_Rect r = input_fit(input, window, &w, &h, &dw, &dh);
     x *= w > 0 && r.w > 0 ? input->config.geometry.width * dw / (w * (double)r.w) : 0;
     y *= h > 0 && r.h > 0 ? input->config.geometry.height * dh / (h * (double)r.h) : 0;
@@ -120,13 +120,13 @@ void viewer_input_scroll(viewer_input *input, SDL_Window *window, double x, doub
  * The native shim statically checks these values against the SDK's named constants. */
 static uint32_t native_phase(unsigned long value, int momentum) {
   switch (value) {
-    case 0: return momentum ? FT_INPUT_MOMENTUM_PHASE_NONE : FT_INPUT_SCROLL_PHASE_NONE;
-    case 1: return momentum ? FT_INPUT_MOMENTUM_PHASE_BEGAN : FT_INPUT_SCROLL_PHASE_BEGAN;
-    case 4: return momentum ? FT_INPUT_MOMENTUM_PHASE_CHANGED : FT_INPUT_SCROLL_PHASE_CHANGED;
-    case 8: return momentum ? FT_INPUT_MOMENTUM_PHASE_ENDED : FT_INPUT_SCROLL_PHASE_ENDED;
-    case 2: return momentum ? 0 : FT_INPUT_SCROLL_PHASE_STATIONARY;
-    case 16: return momentum ? 0 : FT_INPUT_SCROLL_PHASE_CANCELLED;
-    case 32: return momentum ? 0 : FT_INPUT_SCROLL_PHASE_MAY_BEGIN;
+    case 0: return momentum ? JS_INPUT_MOMENTUM_PHASE_NONE : JS_INPUT_SCROLL_PHASE_NONE;
+    case 1: return momentum ? JS_INPUT_MOMENTUM_PHASE_BEGAN : JS_INPUT_SCROLL_PHASE_BEGAN;
+    case 4: return momentum ? JS_INPUT_MOMENTUM_PHASE_CHANGED : JS_INPUT_SCROLL_PHASE_CHANGED;
+    case 8: return momentum ? JS_INPUT_MOMENTUM_PHASE_ENDED : JS_INPUT_SCROLL_PHASE_ENDED;
+    case 2: return momentum ? 0 : JS_INPUT_SCROLL_PHASE_STATIONARY;
+    case 16: return momentum ? 0 : JS_INPUT_SCROLL_PHASE_CANCELLED;
+    case 32: return momentum ? 0 : JS_INPUT_SCROLL_PHASE_MAY_BEGIN;
     default: return 0;
   }
 }
@@ -135,14 +135,14 @@ int viewer_input_capture_scroll(viewer_input *input, SDL_Window *window, double 
                                 int inverted, double pointer_x, double pointer_y) {
   native_wheel wheel = {input->native_scroll_type, SDL_GetTicks(), SDL_GetWindowID(window), unit,
     native_phase(phase, 0), native_phase(momentum, 1),
-    inverted ? FT_INPUT_SCROLL_INVERSION_TRUE : FT_INPUT_SCROLL_INVERSION_FALSE,
+    inverted ? JS_INPUT_SCROLL_INVERSION_TRUE : JS_INPUT_SCROLL_INVERSION_FALSE,
     x, y, (int32_t)lround(pointer_x), (int32_t)lround(pointer_y)};
   SDL_Event event = {0}; memcpy(&event, &wheel, sizeof(wheel));
   if (SDL_PushEvent(&event) != 1) { input->failed = 1; return 0; }
   return 1;
 }
 static void reset_input(viewer_input *input) {
-  if (ft_input_client_reset(input->client) != FT_STATUS_OK) input->failed = 1;
+  if (js_input_client_reset(input->client) != JS_STATUS_OK) input->failed = 1;
   input->resetting = 1; input->scroll_ready = 0; input->buttons = 0; memset(input->keys, 0, sizeof(input->keys));
 }
 void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window *window) {
@@ -151,7 +151,7 @@ void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window 
     reset_input(input); return;
   }
   if (input->resetting) return;
-  ft_input_event e = {0};
+  js_input_event e = {0};
   if (event->type == input->native_scroll_type) {
     native_wheel wheel; memcpy(&wheel, event, sizeof(wheel));
     if (wheel.window_id == SDL_GetWindowID(window))
@@ -161,23 +161,23 @@ void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window 
   }
   switch (event->type) {
     case SDL_KEYDOWN: case SDL_KEYUP: {
-      if (input->mode == FT_INPUT_MODE_SOURCE_TEXT) return;
-      if (input->mode == FT_INPUT_MODE_PHYSICAL && event->key.repeat) return;
+      if (input->mode == JS_INPUT_MODE_SOURCE_TEXT) return;
+      if (input->mode == JS_INPUT_MODE_PHYSICAL && event->key.repeat) return;
       SDL_Scancode sc = event->key.keysym.scancode;
       if (sc <= SDL_SCANCODE_UNKNOWN || sc >= SDL_NUM_SCANCODES || !key_name(sc, e.key)) {
         fprintf(stderr, "unmapped SDL physical key: %d\n", sc); return;
       }
       if (event->type == SDL_KEYUP && !input->keys[sc]) return;
-      e.kind = FT_INPUT_KEY; e.key_kind = FT_INPUT_PHYSICAL_KEY; e.press = (uint64_t)sc + 1;
-      e.action = event->type == SDL_KEYUP ? FT_INPUT_UP : event->key.repeat ? FT_INPUT_REPEAT : FT_INPUT_DOWN;
+      e.kind = JS_INPUT_KEY; e.key_kind = JS_INPUT_PHYSICAL_KEY; e.press = (uint64_t)sc + 1;
+      e.action = event->type == SDL_KEYUP ? JS_INPUT_UP : event->key.repeat ? JS_INPUT_REPEAT : JS_INPUT_DOWN;
       e.modifiers = modifiers((SDL_Keymod)event->key.keysym.mod);
       if (send_event(input, &e)) input->keys[sc] = event->type == SDL_KEYDOWN;
       return;
     }
-    case SDL_TEXTINPUT: if (input->mode == FT_INPUT_MODE_PHYSICAL) return; e.kind = FT_INPUT_TEXT; e.text = (const uint8_t *)event->text.text; e.text_len = strlen(event->text.text); break;
-    case SDL_MOUSEMOTION: e.kind = FT_INPUT_MOTION; if (!position(input, window, event->motion.x, event->motion.y, &e)) return; break;
+    case SDL_TEXTINPUT: if (input->mode == JS_INPUT_MODE_PHYSICAL) return; e.kind = JS_INPUT_TEXT; e.text = (const uint8_t *)event->text.text; e.text_len = strlen(event->text.text); break;
+    case SDL_MOUSEMOTION: e.kind = JS_INPUT_MOTION; if (!position(input, window, event->motion.x, event->motion.y, &e)) return; break;
     case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
-      e.kind = FT_INPUT_BUTTON; e.action = event->type == SDL_MOUSEBUTTONDOWN ? FT_INPUT_DOWN : FT_INPUT_UP;
+      e.kind = JS_INPUT_BUTTON; e.action = event->type == SDL_MOUSEBUTTONDOWN ? JS_INPUT_DOWN : JS_INPUT_UP;
       /* Canonical buttons: primary=1, secondary=2, auxiliary=3, back=4, forward=5. */
       e.button = event->button.button == SDL_BUTTON_RIGHT ? 2 : event->button.button == SDL_BUTTON_MIDDLE ? 3 : event->button.button;
       if (!position(input, window, event->button.x, event->button.y, &e)) {
@@ -187,13 +187,13 @@ void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window 
         return;
       }
       if (send_event(input, &e) && e.button < 32) {
-        if (e.action == FT_INPUT_DOWN) input->buttons |= 1u << e.button;
+        if (e.action == JS_INPUT_DOWN) input->buttons |= 1u << e.button;
         else input->buttons &= ~(1u << e.button);
       }
       return;
       break;
     case SDL_MOUSEWHEEL: {
-      double x, y; uint32_t unit = FT_INPUT_SCROLL_LINE;
+      double x, y; uint32_t unit = JS_INPUT_SCROLL_LINE;
 #if SDL_VERSION_ATLEAST(2, 0, 18)
       x = event->wheel.preciseX; y = -event->wheel.preciseY;
 #else
@@ -203,7 +203,7 @@ void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window 
       /* SDL2 has no portable device-unit flag. Fractional wheel values are the
        * best available continuous-device signal outside Cocoa; integral values
        * remain lines. This fallback cannot identify integral precise deltas. */
-      if (x != trunc(x) || y != trunc(y)) unit = FT_INPUT_SCROLL_PIXEL;
+      if (x != trunc(x) || y != trunc(y)) unit = JS_INPUT_SCROLL_PIXEL;
 #endif
       viewer_input_scroll(input, window, x, y, unit, event->wheel.direction);
       return;
@@ -225,18 +225,18 @@ void viewer_input_install_scroll_capture(viewer_input *input, SDL_Window *window
 #endif
 }
 static void take_statuses(viewer_input *input) {
-  ft_input_status s;
-  while (ft_input_client_poll(input->client, &s) == FT_STATUS_OK) {
-    if (s.kind == FT_INPUT_COALESCED) {
+  js_input_status s;
+  while (js_input_client_poll(input->client, &s) == JS_STATUS_OK) {
+    if (s.kind == JS_INPUT_COALESCED) {
       /* Count-only notification: the C ABI stores the count in sequence and
        * carries no failure result. The surviving latest motion completes separately. */
       continue;
     }
-    if (s.kind == FT_INPUT_RESET) { input->config.geometry = s.geometry; input->resetting = 0; input->scroll_ready = 0; }
-    if (s.kind == FT_INPUT_REFUSED || (s.kind == FT_INPUT_COMPLETED && s.result != FT_INPUT_EXECUTED)) {
+    if (s.kind == JS_INPUT_RESET) { input->config.geometry = s.geometry; input->resetting = 0; input->scroll_ready = 0; }
+    if (s.kind == JS_INPUT_REFUSED || (s.kind == JS_INPUT_COMPLETED && s.result != JS_INPUT_EXECUTED)) {
       fprintf(stderr, "input operation %llu result=%d\n", (unsigned long long)s.sequence, s.result);
     }
-    if (s.kind == FT_INPUT_CLOSED) { input->closed = 1; input->closed_clean = s.clean != 0; input->closed_reason = s.reason; }
+    if (s.kind == JS_INPUT_CLOSED) { input->closed = 1; input->closed_clean = s.clean != 0; input->closed_reason = s.reason; }
   }
 }
 void viewer_input_poll(viewer_input *input) {
@@ -252,15 +252,15 @@ int viewer_input_close(viewer_input *input) {
   /* Let the source finish what was sent, then close. One limit covers both, for a
    * source that has stopped. */
   uint32_t start = SDL_GetTicks();
-  ft_input_client_finish(input->client);
+  js_input_client_finish(input->client);
   take_statuses(input);
   while (!input->closed && SDL_GetTicks() - start < 3000) { SDL_Delay(2); take_statuses(input); }
-  uint64_t unsettled = ft_input_client_unsettled(input->client);
+  uint64_t unsettled = js_input_client_unsettled(input->client);
   if (unsettled) {
     fprintf(stderr, "input close: %llu sent events have no outcome\n", (unsigned long long)unsettled);
     input->failed = 1;
   }
-  ft_input_client_destroy(&input->client);
+  js_input_client_destroy(&input->client);
   printf("input_cleanup=%s\n", input->closed_clean ? "completed" : "unconfirmed");
   return input->failed || !input->closed_clean;
 }
@@ -274,5 +274,5 @@ void viewer_input_self_test(viewer_input *input, SDL_Window *window) {
   memset(&e, 0, sizeof(e)); e.type = SDL_KEYDOWN; e.key.state = SDL_PRESSED; e.key.windowID = SDL_GetWindowID(window); e.key.keysym.scancode = SDL_SCANCODE_LSHIFT; SDL_PushEvent(&e);
   memset(&e, 0, sizeof(e)); e.type = SDL_MOUSEBUTTONDOWN; e.button.button = SDL_BUTTON_LEFT; e.button.x = 20; e.button.y = 30; SDL_PushEvent(&e);
   uint8_t text[1024]; memset(text, 'x', sizeof(text));
-  ft_input_event long_text = {.kind = FT_INPUT_TEXT, .text = text, .text_len = sizeof(text)}; if (input->mode != FT_INPUT_MODE_PHYSICAL) send_event(input, &long_text);
+  js_input_event long_text = {.kind = JS_INPUT_TEXT, .text = text, .text_len = sizeof(text)}; if (input->mode != JS_INPUT_MODE_PHYSICAL) send_event(input, &long_text);
 }

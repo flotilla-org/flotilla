@@ -27,25 +27,25 @@ capability flag, presentation hint or enqueue success grants desktop authority.
 ## C ABI parity
 
 ABI 0.12 adds `jackstay_affordances.h`, backed by the same Rust channel
-implementation, with opaque owned `ft_affordances_producer` and
-`ft_affordances_host` handles. Producer and host are application roles, not a
-requirement that transport remain one-way. `ft_handshake_accept_local` returns
+implementation, with opaque owned `js_affordances_producer` and
+`js_affordances_host` handles. Producer and host are application roles, not a
+requirement that transport remain one-way. `js_handshake_accept_local` returns
 the producer handle beside media and input-server ownership;
-`ft_handshake_select` returns the host handle beside media and input-client
+`js_handshake_select` returns the host handle beside media and input-client
 ownership. An unadmitted track returns null, with its refusal in the admissions.
 
 | Operation names | Handle and ownership shape |
 |---|---|
-| `ft_affordances_producer_publish` | Producer handle + borrowed typed snapshot; copies data before return |
-| `ft_affordances_producer_poll` | Producer handle; receives host snapshot or typed verb |
-| `ft_affordances_host_publish` | Host handle + borrowed presentation snapshot; copies before return |
-| `ft_affordances_host_send` | Host handle + typed domain/verb body; enqueue success only, even if the channel later closes before delivery |
-| `ft_affordances_host_poll` | Host handle; receives producer snapshot or closure |
-| `ft_affordances_event_destroy` | Owned `ft_affordances_event`; releases borrowed payload views |
-| `ft_affordances_producer_close`, `ft_affordances_host_close` | Begin channel close; do not confirm input cleanup |
-| `ft_affordances_producer_destroy`, `ft_affordances_host_destroy` | Pointer-to-handle; end worker and null owned handle |
+| `js_affordances_producer_publish` | Producer handle + borrowed typed snapshot; copies data before return |
+| `js_affordances_producer_poll` | Producer handle; receives host snapshot or typed verb |
+| `js_affordances_host_publish` | Host handle + borrowed presentation snapshot; copies before return |
+| `js_affordances_host_send` | Host handle + typed domain/verb body; enqueue success only, even if the channel later closes before delivery |
+| `js_affordances_host_poll` | Host handle; receives producer snapshot or closure |
+| `js_affordances_event_destroy` | Owned `js_affordances_event`; releases borrowed payload views |
+| `js_affordances_producer_close`, `js_affordances_host_close` | Begin channel close; do not confirm input cleanup |
+| `js_affordances_producer_destroy`, `js_affordances_host_destroy` | Pointer-to-handle; end worker and null owned handle |
 
-Poll yields an opaque owned `ft_affordances_event`; its typed discriminator and
+Poll yields an opaque owned `js_affordances_event`; its typed discriminator and
 payload view remain valid until event destruction. Rust enums map to C domain and
 verb tags plus typed structs, UTF-8 pointer/length strings and explicit nullable
 fields. C callers never serialize JSON. Constructors, event-view accessor names,

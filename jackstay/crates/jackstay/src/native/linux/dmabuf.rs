@@ -16,7 +16,7 @@ use crate::{
     native::linux::{LinuxDmabufPlaneHandle, LinuxSurfaceHandle},
 };
 
-pub const FT_NATIVE_HANDLE_DMABUF: u32 = 2;
+pub const JS_NATIVE_HANDLE_DMABUF: u32 = 2;
 
 mod ffi {
     unsafe extern "C" {
@@ -109,7 +109,7 @@ impl DmaBuf {
 
     pub fn into_bgra_surface_handle(self, width: u32, height: u32, pixel_format: u32, modifier: u64, stride: u32) -> LinuxSurfaceHandle {
         LinuxSurfaceHandle {
-            handle_kind: FT_NATIVE_HANDLE_DMABUF,
+            handle_kind: JS_NATIVE_HANDLE_DMABUF,
             width,
             height,
             pixel_format,

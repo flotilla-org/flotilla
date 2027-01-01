@@ -94,7 +94,7 @@ with a holding reservation; optional authorization precedes attachment. Native
 replacement verifies the original connection/incarnation and installs the native
 handles with their resource mapping through the common installer.
 
-`ft_acquired_frame_macos_resources` borrows the particular acquired generation's
+`js_acquired_frame_macos_resources` borrows the particular acquired generation's
 IOSurface and readiness handle. It does not export a separate pool cache. The
 common immutable descriptor provides dimensions, format and the readiness value.
 Caller imports must remain within the lease's declared lifetime.

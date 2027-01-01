@@ -6,7 +6,7 @@
 #include "viewer_navigation.h"
 #include "viewer_input.h"
 typedef struct {
-  ft_affordances_host *host; int closed;
+  js_affordances_host *host; int closed;
   viewer_scroll scroll;
   viewer_navigation navigation;
   viewer_input *input;
@@ -24,7 +24,7 @@ SDL_Rect viewer_affordances_fit(viewer_affordances *a, int fw, int fh);
 SDL_SystemCursor viewer_cursor_shape(uint32_t tag);
 void viewer_affordances_cursor_init(viewer_affordances *a);
 void viewer_affordances_cursor_update(viewer_affordances *a);
-void viewer_affordances_snapshot(viewer_affordances *a, const ft_aff_snapshot *snapshot);
+void viewer_affordances_snapshot(viewer_affordances *a, const js_aff_snapshot *snapshot);
 void viewer_affordances_event(viewer_affordances *a, const SDL_Event *event);
 int viewer_affordances_tick(viewer_affordances *a);
 int viewer_affordances_poll(viewer_affordances *affordances, int log_snapshots);

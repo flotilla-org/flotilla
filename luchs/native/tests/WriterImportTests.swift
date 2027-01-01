@@ -4,7 +4,7 @@ import Jackstay
 @main
 struct WriterImportTests {
     static func main() throws {
-        var config = ft_cpu_producer_config()
+        var config = js_cpu_producer_config()
         config.resource_capacity = 8
         config.retained_history = 1
         config.producer_reserve = 1
@@ -13,15 +13,15 @@ struct WriterImportTests {
         config.memory_budget = 1 << 20
         config.drain_timeout_ns = 1_000_000_000
         var producer: OpaquePointer?
-        precondition(ft_cpu_producer_create(&config, &producer) == FT_STATUS_OK)
-        defer { precondition(ft_cpu_producer_destroy(&producer) == FT_STATUS_OK) }
+        precondition(js_cpu_producer_create(&config, &producer) == JS_STATUS_OK)
+        defer { precondition(js_cpu_producer_destroy(&producer) == JS_STATUS_OK) }
         var export: OpaquePointer?
-        var descriptor = ft_cpu_writer_descriptor()
-        var object: ft_os_object = FT_OS_OBJECT_NONE
-        precondition(ft_cpu_producer_export_writer(producer, &export, &descriptor, &object) == FT_STATUS_OK)
+        var descriptor = js_cpu_writer_descriptor()
+        var object: js_os_object = JS_OS_OBJECT_NONE
+        precondition(js_cpu_producer_export_writer(producer, &export, &descriptor, &object) == JS_STATUS_OK)
         defer {
             close(object)
-            precondition(ft_cpu_writer_export_destroy(&export) == FT_STATUS_OK)
+            precondition(js_cpu_writer_export_destroy(&export) == JS_STATUS_OK)
         }
         let scope = withUnsafeBytes(of: descriptor.arena_scope) { Array($0) }
         let valid = WriterLayout(arena_scope: scope, generation: descriptor.generation,
@@ -29,7 +29,7 @@ struct WriterImportTests {
         let importedFD = dup(object)
         precondition(importedFD >= 0)
         var writer: OpaquePointer? = try importWriter(valid, fd: importedFD)
-        precondition(ft_cpu_writer_destroy(&writer) == FT_STATUS_OK && writer == nil)
+        precondition(js_cpu_writer_destroy(&writer) == JS_STATUS_OK && writer == nil)
         precondition(fcntl(importedFD, F_GETFD) == -1 && errno == EBADF)
 
         // A malformed JSON scope fails before C import; invalid layout fields
@@ -61,14 +61,14 @@ struct WriterImportTests {
         precondition(fd >= 0)
         do {
             var writer: OpaquePointer? = try importWriter(layout, fd: fd)
-            ft_cpu_writer_destroy(&writer)
+            js_cpu_writer_destroy(&writer)
             preconditionFailure("invalid writer offer was accepted")
         } catch let error as WriterImportError {
             switch error {
             case .malformedScope: precondition(malformedScope)
             case .status(let status):
-                precondition(!malformedScope && status == FT_STATUS_ERROR)
-                precondition(error.description == "Jackstay writer import failed (FT_STATUS_ERROR \(status))")
+                precondition(!malformedScope && status == JS_STATUS_ERROR)
+                precondition(error.description == "Jackstay writer import failed (JS_STATUS_ERROR \(status))")
             }
         }
         precondition(fcntl(fd, F_GETFD) == -1 && errno == EBADF, "rejected import leaked the received fd")

@@ -16,7 +16,7 @@ struct mp_presenter { void *retained; };
 
 @interface JackstayFrameUse : NSObject {
 @public
-  ft_acquired_frame *frame;
+  js_acquired_frame *frame;
 }
 @property(nonatomic, strong) id<MTLTexture> texture;
 @property(nonatomic, strong) id<MTLSharedEvent> readiness;
@@ -98,16 +98,16 @@ mp_presenter *mp_create(void *ca_metal_layer) {
 // the completion callback run. The returned command buffer retains no resources;
 // `use` and `p` explicitly own everything it needs until that callback.
 static id<MTLCommandBuffer> prepare(JackstayMetalPresenter *p, JackstayFrameUse *use,
-                                    const ft_acquired_frame_descriptor *descriptor,
+                                    const js_acquired_frame_descriptor *descriptor,
                                     void *surface, void *readiness) {
   @autoreleasepool {
     MTLPixelFormat format;
     switch (descriptor->pixel_format) {
-      case FT_PIXEL_FORMAT_BGRA8_UNORM: format = MTLPixelFormatBGRA8Unorm; break;
-      case FT_PIXEL_FORMAT_RGBA8_UNORM: format = MTLPixelFormatRGBA8Unorm; break;
+      case JS_PIXEL_FORMAT_BGRA8_UNORM: format = MTLPixelFormatBGRA8Unorm; break;
+      case JS_PIXEL_FORMAT_RGBA8_UNORM: format = MTLPixelFormatRGBA8Unorm; break;
       default: fprintf(stderr, "mp_present: unsupported pixel format %u\n", descriptor->pixel_format); return nil;
     }
-    if (descriptor->width == 0 || descriptor->height == 0 || descriptor->sync_kind != FT_FRAME_SYNC_NATIVE_TIMELINE) return nil;
+    if (descriptor->width == 0 || descriptor->height == 0 || descriptor->sync_kind != JS_FRAME_SYNC_NATIVE_TIMELINE) return nil;
     MTLTextureDescriptor *texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
         width:descriptor->width height:descriptor->height mipmapped:NO];
     texture.usage = MTLTextureUsageShaderRead;
@@ -136,16 +136,16 @@ static id<MTLCommandBuffer> prepare(JackstayMetalPresenter *p, JackstayFrameUse 
   }
 }
 
-int mp_present(mp_presenter *presenter, ft_acquired_frame **frame) {
+int mp_present(mp_presenter *presenter, js_acquired_frame **frame) {
   if (presenter == NULL || frame == NULL || *frame == NULL) return 1;
   @autoreleasepool {
     JackstayMetalPresenter *p = (__bridge JackstayMetalPresenter *)presenter->retained;
     if (atomic_load(&p->failed)) return 1;
-    ft_acquired_frame_descriptor descriptor = {0};
+    js_acquired_frame_descriptor descriptor = {0};
     void *surface = NULL;
     void *readiness = NULL;
-    if (ft_acquired_frame_describe(*frame, &descriptor) != FT_STATUS_OK ||
-        ft_acquired_frame_macos_resources(*frame, &surface, &readiness) != FT_STATUS_OK) return 1;
+    if (js_acquired_frame_describe(*frame, &descriptor) != JS_STATUS_OK ||
+        js_acquired_frame_macos_resources(*frame, &surface, &readiness) != JS_STATUS_OK) return 1;
     JackstayFrameUse *use = [[JackstayFrameUse alloc] init];
     id<MTLCommandBuffer> command = prepare(p, use, &descriptor, surface, readiness);
     if (command == nil) {
@@ -163,8 +163,8 @@ int mp_present(mp_presenter *presenter, ft_acquired_frame **frame) {
         use.texture = nil;
         use.readiness = nil;
         use.drawable = nil;
-        ft_status released = ft_acquired_frame_release(&use->frame);
-        if (completed.status != MTLCommandBufferStatusCompleted || released != FT_STATUS_OK) {
+        js_status released = js_acquired_frame_release(&use->frame);
+        if (completed.status != MTLCommandBufferStatusCompleted || released != JS_STATUS_OK) {
           atomic_store(&p->failed, true);
           fprintf(stderr, "mp_present: GPU completion failed (status %lu, release %d)\n",
                   (unsigned long)completed.status, released);

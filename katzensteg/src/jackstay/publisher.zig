@@ -25,7 +25,7 @@ pub const Publisher = struct {
         server: ?media.Server = null,
         fd: i32 = -1,
         /// The playback track as this consumer last heard of it: nothing yet.
-        notices: ?*c.ft_track_notices = null,
+        notices: ?*c.js_track_notices = null,
         announced_id: u64 = 0,
         announced_version: u64 = 0,
 
@@ -65,22 +65,22 @@ pub const Publisher = struct {
                 defer track.mutex.unlock();
                 if (self.announced_version == track.version) break :blk true;
                 if (self.announced_id != 0 and self.announced_id != track.id) {
-                    if (c.ft_track_notices_remove(notices, self.announced_id) != c.FT_STATUS_OK) break :blk false;
+                    if (c.js_track_notices_remove(notices, self.announced_id) != c.JS_STATUS_OK) break :blk false;
                 }
                 if (track.id != 0) {
                     const offer = track.offer();
-                    const status = if (self.announced_id == track.id) c.ft_track_notices_update(notices, &offer) else c.ft_track_notices_add(notices, &offer, track.playback);
-                    if (status != c.FT_STATUS_OK) break :blk false;
+                    const status = if (self.announced_id == track.id) c.js_track_notices_update(notices, &offer) else c.js_track_notices_add(notices, &offer, track.playback);
+                    if (status != c.JS_STATUS_OK) break :blk false;
                 }
                 self.announced_id = track.id;
                 self.announced_version = track.version;
                 break :blk true;
             };
-            if (announced) switch (c.ft_track_notices_serve(notices, 0)) {
-                c.FT_STATUS_OK, c.FT_STATUS_EMPTY => return,
+            if (announced) switch (c.js_track_notices_serve(notices, 0)) {
+                c.JS_STATUS_OK, c.JS_STATUS_EMPTY => return,
                 else => {},
             };
-            c.ft_track_notices_destroy(&self.notices);
+            c.js_track_notices_destroy(&self.notices);
         }
 
         fn finished(self: *Setup) bool {
@@ -90,9 +90,9 @@ pub const Publisher = struct {
         fn retire(self: *Setup) void {
             if (self.thread) |thread| thread.join();
             // A consumer still listening at shutdown hears the track withdrawn.
-            if (self.notices != null and self.announced_id != 0) _ = c.ft_track_notices_remove(self.notices, self.announced_id);
+            if (self.notices != null and self.announced_id != 0) _ = c.js_track_notices_remove(self.notices, self.announced_id);
             if (self.server) |*server| server.close();
-            c.ft_track_notices_destroy(&self.notices);
+            c.js_track_notices_destroy(&self.notices);
             self.* = .{};
         }
     };

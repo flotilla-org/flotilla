@@ -120,7 +120,7 @@ buck2 run //jackstay:jackstay-producer-example-minimal -- &
 ./build/viewer/capture-viewer-sdl --source-endpoint minimal-producer --log-affordances
 ```
 
-`--source-endpoint NAME` uses `ft_local_connect`; add `--session-scope` when the
+`--source-endpoint NAME` uses `js_local_connect`; add `--session-scope` when the
 producer uses a session endpoint. The viewer always requires the video track.
 `--affordances none|optional|required` defaults to `optional`. A required track
 the source does not offer, or refuses, fails setup; optional absence or refusal
@@ -132,7 +132,7 @@ preferred size. Media, input and affordances are independently owned and closed;
 affordances closure does not confirm input cleanup. Affordances are not rendered.
 
 `--source-socket PATH` runs the same handshake on an arbitrary POSIX path,
-adopted with `ft_local_connection_adopt`. Start the interactive source in a
+adopted with `js_local_connection_adopt`. Start the interactive source in a
 private directory:
 
 ```sh

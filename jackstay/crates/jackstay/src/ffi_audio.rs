@@ -5,48 +5,48 @@ use std::{ptr, slice, time::Duration};
 use crate::{
     audio::{Descriptor, Doorbell, Format, Layout, Playback, PlaybackReader, PlaybackRing, PlaybackWriter, Sample, Settings},
     ffi::*,
-    ffi_acquisition::FtAcquisitionCancellation,
+    ffi_acquisition::JsAcquisitionCancellation,
 };
 
-pub const FT_AUDIO_BLOCK_DISCONTINUITY: u32 = 1;
-pub const FT_AUDIO_BLOCK_RECONFIGURATION: u32 = 2;
-pub const FT_AUDIO_BLOCK_GAP: u32 = 4;
+pub const JS_AUDIO_BLOCK_DISCONTINUITY: u32 = 1;
+pub const JS_AUDIO_BLOCK_RECONFIGURATION: u32 = 2;
+pub const JS_AUDIO_BLOCK_GAP: u32 = 4;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtAudioFormat {
+pub struct JsAudioFormat {
     pub rate: u32,
     pub channels: u16,
-    /// `FT_AUDIO_LAYOUT_*`: [`Layout`] as `u8`.
+    /// `JS_AUDIO_LAYOUT_*`: [`Layout`] as `u8`.
     pub layout: u8,
-    /// `FT_AUDIO_SAMPLE_*`: [`Sample`] as `u8`.
+    /// `JS_AUDIO_SAMPLE_*`: [`Sample`] as `u8`.
     pub sample: u8,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtAudioDescriptor {
-    pub format: FtAudioFormat,
+pub struct JsAudioDescriptor {
+    pub format: JsAudioFormat,
     pub block_frames: u32,
     pub blocks: u32,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct FtAudioBlock {
+pub struct JsAudioBlock {
     pub cursor: u64,
     pub sample_position: u64,
     pub host_time_ns: u64,
     pub samples: *const u8,
     pub samples_len: usize,
-    pub format: FtAudioFormat,
+    pub format: JsAudioFormat,
     pub frames: u32,
     pub generation: u32,
     pub flags: u32,
     pub reserved: u32,
 }
 
-impl From<Format> for FtAudioFormat {
+impl From<Format> for JsAudioFormat {
     fn from(format: Format) -> Self {
         Self {
             rate: format.rate,
@@ -57,10 +57,10 @@ impl From<Format> for FtAudioFormat {
     }
 }
 
-impl TryFrom<FtAudioFormat> for Format {
+impl TryFrom<JsAudioFormat> for Format {
     type Error = ();
 
-    fn try_from(format: FtAudioFormat) -> Result<Self, ()> {
+    fn try_from(format: JsAudioFormat) -> Result<Self, ()> {
         use Layout::*;
         let layout = [Mono, Stereo, Surround21, Quad, Surround51, Surround71, Discrete];
         let sample = [Sample::U8, Sample::S16, Sample::S32, Sample::F32];
@@ -73,7 +73,7 @@ impl TryFrom<FtAudioFormat> for Format {
     }
 }
 
-impl From<Descriptor> for FtAudioDescriptor {
+impl From<Descriptor> for JsAudioDescriptor {
     fn from(descriptor: Descriptor) -> Self {
         Self {
             format: descriptor.format.into(),
@@ -83,10 +83,10 @@ impl From<Descriptor> for FtAudioDescriptor {
     }
 }
 
-impl TryFrom<FtAudioDescriptor> for Descriptor {
+impl TryFrom<JsAudioDescriptor> for Descriptor {
     type Error = ();
 
-    fn try_from(descriptor: FtAudioDescriptor) -> Result<Self, ()> {
+    fn try_from(descriptor: JsAudioDescriptor) -> Result<Self, ()> {
         Ok(Self {
             format: descriptor.format.try_into()?,
             block_frames: descriptor.block_frames,
@@ -95,11 +95,11 @@ impl TryFrom<FtAudioDescriptor> for Descriptor {
     }
 }
 
-pub struct FtPlaybackWriter(PlaybackWriter);
-pub struct FtPlayback(pub(crate) Playback);
-pub struct FtPlaybackRing(pub(crate) PlaybackRing);
-pub struct FtPlaybackReader(PlaybackReader);
-pub struct FtPlaybackDoorbell(pub(crate) Doorbell);
+pub struct JsPlaybackWriter(PlaybackWriter);
+pub struct JsPlayback(pub(crate) Playback);
+pub struct JsPlaybackRing(pub(crate) PlaybackRing);
+pub struct JsPlaybackReader(PlaybackReader);
+pub struct JsPlaybackDoorbell(pub(crate) Doorbell);
 
 /// Box `value` into an output slot that must start null.
 pub(crate) fn emit<T>(out: &mut *mut T, value: T) {
@@ -109,25 +109,25 @@ pub(crate) fn emit<T>(out: &mut *mut T, value: T) {
 /// # Safety
 /// Pointers are valid and disjoint; handle outputs start null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_writer_create(
+pub unsafe extern "C" fn js_playback_writer_create(
     track_id: u64,
-    format: *const FtAudioFormat,
+    format: *const JsAudioFormat,
     block_frames: u32,
     depth_ns: u64,
-    out_writer: *mut *mut FtPlaybackWriter,
-    out_playback: *mut *mut FtPlayback,
-) -> FtStatus {
+    out_writer: *mut *mut JsPlaybackWriter,
+    out_playback: *mut *mut JsPlayback,
+) -> JsStatus {
     // SAFETY: caller supplies valid, disjoint pointers.
     let (Some(format), Some(writer), Some(playback)) = (unsafe { format.as_ref() }, unsafe { out_writer.as_mut() }, unsafe {
         out_playback.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(format) = Format::try_from(*format) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !writer.is_null() || !playback.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let settings = Settings {
         format,
@@ -136,25 +136,25 @@ pub unsafe extern "C" fn ft_playback_writer_create(
     };
     match PlaybackWriter::new(track_id, settings) {
         Ok(created) => {
-            emit(playback, FtPlayback(created.playback()));
-            emit(writer, FtPlaybackWriter(created));
-            FT_STATUS_OK
+            emit(playback, JsPlayback(created.playback()));
+            emit(writer, JsPlaybackWriter(created));
+            JS_STATUS_OK
         }
-        Err(crate::audio::Error::Invalid(_)) => FT_STATUS_INVALID_ARGUMENT,
-        Err(_) => FT_STATUS_ERROR,
+        Err(crate::audio::Error::Invalid(_)) => JS_STATUS_INVALID_ARGUMENT,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
 /// # Safety
 /// `writer` is live and not in use elsewhere; `out` is writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_writer_descriptor(writer: *const FtPlaybackWriter, out: *mut FtAudioDescriptor) -> FtStatus {
+pub unsafe extern "C" fn js_playback_writer_descriptor(writer: *const JsPlaybackWriter, out: *mut JsAudioDescriptor) -> JsStatus {
     // SAFETY: caller supplies valid pointers.
     let (Some(writer), Some(out)) = (unsafe { writer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     *out = writer.0.descriptor().into();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Never waits or allocates. Every failure maps to INVALID_ARGUMENT, since
@@ -164,19 +164,19 @@ pub unsafe extern "C" fn ft_playback_writer_descriptor(writer: *const FtPlayback
 /// `writer` is live and used by one thread at a time; `samples` holds `len`
 /// readable bytes; `out_cursor` is null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_writer_write(
-    writer: *mut FtPlaybackWriter,
+pub unsafe extern "C" fn js_playback_writer_write(
+    writer: *mut JsPlaybackWriter,
     samples: *const u8,
     len: usize,
     host_time_ns: u64,
     out_cursor: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies a live, exclusively used writer.
     let Some(writer) = (unsafe { writer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if samples.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller guarantees `len` readable bytes.
     match writer.0.write(unsafe { slice::from_raw_parts(samples, len) }, host_time_ns) {
@@ -185,58 +185,58 @@ pub unsafe extern "C" fn ft_playback_writer_write(
             if let Some(out) = unsafe { out_cursor.as_mut() } {
                 *out = cursor;
             }
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_INVALID_ARGUMENT,
+        Err(_) => JS_STATUS_INVALID_ARGUMENT,
     }
 }
 
 /// # Safety
 /// `writer` is live and used by one thread at a time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_writer_discontinuity(writer: *mut FtPlaybackWriter) -> FtStatus {
+pub unsafe extern "C" fn js_playback_writer_discontinuity(writer: *mut JsPlaybackWriter) -> JsStatus {
     // SAFETY: as above.
     let Some(writer) = (unsafe { writer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     writer.0.discontinuity();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// # Safety
 /// `writer` is live and used by one thread at a time; `format` is readable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_writer_reconfigure(writer: *mut FtPlaybackWriter, format: *const FtAudioFormat) -> FtStatus {
+pub unsafe extern "C" fn js_playback_writer_reconfigure(writer: *mut JsPlaybackWriter, format: *const JsAudioFormat) -> JsStatus {
     // SAFETY: as above.
     let (Some(writer), Some(format)) = (unsafe { writer.as_mut() }, unsafe { format.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match Format::try_from(*format).map(|format| writer.0.reconfigure(format)) {
-        Ok(Ok(())) => FT_STATUS_OK,
-        _ => FT_STATUS_INVALID_ARGUMENT,
+        Ok(Ok(())) => JS_STATUS_OK,
+        _ => JS_STATUS_INVALID_ARGUMENT,
     }
 }
 
 /// # Safety
 /// `ring` is live; `out` is writable and starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_reader_create(
-    ring: *const FtPlaybackRing,
+pub unsafe extern "C" fn js_playback_reader_create(
+    ring: *const JsPlaybackRing,
     latency_ns: u64,
-    out: *mut *mut FtPlaybackReader,
-) -> FtStatus {
+    out: *mut *mut JsPlaybackReader,
+) -> JsStatus {
     // SAFETY: caller supplies valid pointers.
     let (Some(ring), Some(out)) = (unsafe { ring.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     emit(
         out,
-        FtPlaybackReader(PlaybackReader::new(ring.0.clone(), Duration::from_nanos(latency_ns))),
+        JsPlaybackReader(PlaybackReader::new(ring.0.clone(), Duration::from_nanos(latency_ns))),
     );
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// `out.samples` borrows the reader's buffer: valid until its next read or
@@ -245,16 +245,16 @@ pub unsafe extern "C" fn ft_playback_reader_create(
 /// # Safety
 /// `reader` is live and used by one thread at a time; `out` is writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_reader_read(reader: *mut FtPlaybackReader, out: *mut FtAudioBlock) -> FtStatus {
+pub unsafe extern "C" fn js_playback_reader_read(reader: *mut JsPlaybackReader, out: *mut JsAudioBlock) -> JsStatus {
     // SAFETY: caller supplies valid pointers.
     let (Some(reader), Some(out)) = (unsafe { reader.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Some(block) = reader.0.read() else {
-        return FT_STATUS_EMPTY;
+        return JS_STATUS_EMPTY;
     };
     let flag = |set, flag| if set { flag } else { 0 };
-    *out = FtAudioBlock {
+    *out = JsAudioBlock {
         cursor: block.cursor,
         sample_position: block.sample_position,
         host_time_ns: block.host_time_ns,
@@ -263,23 +263,23 @@ pub unsafe extern "C" fn ft_playback_reader_read(reader: *mut FtPlaybackReader, 
         format: block.format.into(),
         frames: block.frames,
         generation: block.generation,
-        flags: flag(block.discontinuity, FT_AUDIO_BLOCK_DISCONTINUITY)
-            | flag(block.reconfiguration, FT_AUDIO_BLOCK_RECONFIGURATION)
-            | flag(block.gap, FT_AUDIO_BLOCK_GAP),
+        flags: flag(block.discontinuity, JS_AUDIO_BLOCK_DISCONTINUITY)
+            | flag(block.reconfiguration, JS_AUDIO_BLOCK_RECONFIGURATION)
+            | flag(block.gap, JS_AUDIO_BLOCK_GAP),
         reserved: 0,
     };
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// # Safety
 /// `reader` is live; outputs are writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_reader_counters(
-    reader: *const FtPlaybackReader,
+pub unsafe extern "C" fn js_playback_reader_counters(
+    reader: *const JsPlaybackReader,
     out_available: *mut u64,
     out_gaps: *mut u64,
     out_underruns: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies valid, disjoint pointers.
     let (Some(reader), Some(available), Some(gaps), Some(underruns)) = (
         unsafe { reader.as_ref() },
@@ -287,10 +287,10 @@ pub unsafe extern "C" fn ft_playback_reader_counters(
         unsafe { out_gaps.as_mut() },
         unsafe { out_underruns.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     (*available, *gaps, *underruns) = (reader.0.available(), reader.0.gaps(), reader.0.underruns());
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Take and clear the changed-track hint; zero for null.
@@ -298,7 +298,7 @@ pub unsafe extern "C" fn ft_playback_reader_counters(
 /// # Safety
 /// `doorbell` is null or live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_doorbell_take(doorbell: *const FtPlaybackDoorbell) -> u64 {
+pub unsafe extern "C" fn js_playback_doorbell_take(doorbell: *const JsPlaybackDoorbell) -> u64 {
     // SAFETY: caller supplies null or a live doorbell.
     unsafe { doorbell.as_ref() }.map_or(0, |doorbell| doorbell.0.take())
 }
@@ -311,27 +311,27 @@ pub unsafe extern "C" fn ft_playback_doorbell_take(doorbell: *const FtPlaybackDo
 /// Pointers are live and disjoint; one waiter per doorbell; cancellation may
 /// run concurrently and outlives this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_playback_doorbell_wait(
-    doorbell: *mut FtPlaybackDoorbell,
-    cancel: *const FtAcquisitionCancellation,
+pub unsafe extern "C" fn js_playback_doorbell_wait(
+    doorbell: *mut JsPlaybackDoorbell,
+    cancel: *const JsAcquisitionCancellation,
     timeout_ns: u64,
     out_hint: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies valid, disjoint pointers.
     let (Some(doorbell), Some(cancel), Some(hint)) = (unsafe { doorbell.as_mut() }, unsafe { cancel.as_ref() }, unsafe {
         out_hint.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let timeout = (timeout_ns != u64::MAX).then(|| Duration::from_nanos(timeout_ns));
     match doorbell.0.wait(&cancel.0, timeout) {
-        Ok(0) if cancel.0.is_cancelled() => FT_STATUS_CANCELLED,
-        Ok(0) => FT_STATUS_TIMEOUT,
+        Ok(0) if cancel.0.is_cancelled() => JS_STATUS_CANCELLED,
+        Ok(0) => JS_STATUS_TIMEOUT,
         Ok(changed) => {
             *hint = changed;
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
@@ -356,11 +356,11 @@ macro_rules! destroy {
 pub(crate) use destroy;
 
 destroy!(
-    ft_playback_writer_destroy: FtPlaybackWriter,
-    ft_playback_destroy: FtPlayback,
-    ft_playback_ring_destroy: FtPlaybackRing,
-    ft_playback_reader_destroy: FtPlaybackReader,
-    ft_playback_doorbell_destroy: FtPlaybackDoorbell,
+    js_playback_writer_destroy: JsPlaybackWriter,
+    js_playback_destroy: JsPlayback,
+    js_playback_ring_destroy: JsPlaybackRing,
+    js_playback_reader_destroy: JsPlaybackReader,
+    js_playback_doorbell_destroy: JsPlaybackDoorbell,
 );
 
 #[cfg(test)]
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn layouts_match_the_c_header() {
         use std::mem::size_of;
-        assert_eq!((size_of::<FtAudioFormat>(), size_of::<FtAudioDescriptor>()), (8, 16));
-        assert_eq!(size_of::<FtAudioBlock>(), 48 + 2 * size_of::<usize>());
+        assert_eq!((size_of::<JsAudioFormat>(), size_of::<JsAudioDescriptor>()), (8, 16));
+        assert_eq!(size_of::<JsAudioBlock>(), 48 + 2 * size_of::<usize>());
     }
 }

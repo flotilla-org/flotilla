@@ -55,9 +55,9 @@ struct UIShell_JackstayMedia
 typedef struct UIShell_JackstayButton UIShell_JackstayButton;
 struct UIShell_JackstayButton { UI_SignalFlags down, up; U32 button; };
 read_only global UIShell_JackstayButton uishell_jackstay_buttons[]={
-  {UI_SignalFlag_LeftPressed,UI_SignalFlag_LeftReleased,FT_INPUT_BUTTON_PRIMARY},
-  {UI_SignalFlag_RightPressed,UI_SignalFlag_RightReleased,FT_INPUT_BUTTON_SECONDARY},
-  {UI_SignalFlag_MiddlePressed,UI_SignalFlag_MiddleReleased,FT_INPUT_BUTTON_AUXILIARY}};
+  {UI_SignalFlag_LeftPressed,UI_SignalFlag_LeftReleased,JS_INPUT_BUTTON_PRIMARY},
+  {UI_SignalFlag_RightPressed,UI_SignalFlag_RightReleased,JS_INPUT_BUTTON_SECONDARY},
+  {UI_SignalFlag_MiddlePressed,UI_SignalFlag_MiddleReleased,JS_INPUT_BUTTON_AUXILIARY}};
 struct UIShell_JackstayView
 {
   UIShell_JackstayView *next;
@@ -238,8 +238,8 @@ internal void uishell_jackstay_store_address(String8 role,String8 address)
 }
 internal U32 uishell_jackstay_modifiers(WM_Modifiers flags)
 {
-  return ((flags&WM_Modifier_Ctrl)?FT_INPUT_CONTROL:0)|((flags&WM_Modifier_Shift)?FT_INPUT_SHIFT:0)|
-         ((flags&WM_Modifier_Alt)?FT_INPUT_ALT:0)|((flags&WM_Modifier_Super)?FT_INPUT_SUPER:0);
+  return ((flags&WM_Modifier_Ctrl)?JS_INPUT_CONTROL:0)|((flags&WM_Modifier_Shift)?JS_INPUT_SHIFT:0)|
+         ((flags&WM_Modifier_Alt)?JS_INPUT_ALT:0)|((flags&WM_Modifier_Super)?JS_INPUT_SUPER:0);
 }
 internal B32 uishell_jackstay_release_event(RD_ViewAddress view,WM_Event *event)
 {
@@ -263,11 +263,11 @@ internal B32 uishell_jackstay_event(RD_ViewAddress view,WM_Event *event)
   if(mouse)return 0;
   WH_JS_State state;wh_js_snapshot(v->media.session,&state,0,0);
   if(v->epoch!=state.input_epoch) {MemoryZeroArray(v->keys);v->buttons=0;v->epoch=state.input_epoch;}
-  ft_input_event input={.modifiers=uishell_jackstay_modifiers(event->modifiers)};
+  js_input_event input={.modifiers=uishell_jackstay_modifiers(event->modifiers)};
   if(event->kind==WM_EventKind_Text)
   {
     U8 text[8]={0};U32 length=utf8_encode(text,event->character);
-    input.kind=FT_INPUT_TEXT;input.text=text;input.text_len=length;
+    input.kind=JS_INPUT_TEXT;input.text=text;input.text_len=length;
     if(state.control && !state.resetting)wh_js_send(v->media.session,&input);
     return 1;
   }
@@ -299,9 +299,9 @@ internal B32 uishell_jackstay_event(RD_ViewAddress view,WM_Event *event)
   if(event->key>=WM_Key_F1 && event->key<=WM_Key_F24){snprintf(generated,sizeof(generated),"F%d",event->key-WM_Key_F1+1);code=generated;}
   if(!code)return 1;
   U64 *press=&v->keys[event->key][!!event->right_sided];
-  input.kind=FT_INPUT_KEY;input.key_kind=FT_INPUT_PHYSICAL_KEY;snprintf(input.key,sizeof(input.key),"%s",code);
-  if(event->kind==WM_EventKind_Release) {if(!*press)return 1;input.action=FT_INPUT_UP;input.press=*press;*press=0;}
-  else {input.action=*press?FT_INPUT_REPEAT:FT_INPUT_DOWN;if(!*press)*press=++v->press_serial;input.press=*press;}
+  input.kind=JS_INPUT_KEY;input.key_kind=JS_INPUT_PHYSICAL_KEY;snprintf(input.key,sizeof(input.key),"%s",code);
+  if(event->kind==WM_EventKind_Release) {if(!*press)return 1;input.action=JS_INPUT_UP;input.press=*press;*press=0;}
+  else {input.action=*press?JS_INPUT_REPEAT:JS_INPUT_DOWN;if(!*press)*press=++v->press_serial;input.press=*press;}
   if(!wh_js_send(v->media.session,&input))*press=0;
   return 1;
 }
@@ -569,7 +569,7 @@ internal void uishell_web_address_bar(UIShell_JackstayView *v,char *reached)
   if(!ui_committed(signal))return;
   Temp scratch=scratch_begin(0,0);
   String8 url=wh_url_from_address(scratch.arena,str8(v->address,v->address_size));
-  if(url.size && v->media.session)wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_LOAD,(char *)push_str8_copy(scratch.arena,url).str);
+  if(url.size && v->media.session)wh_js_navigate(v->media.session,JS_AFF_NAVIGATION_LOAD,(char *)push_str8_copy(scratch.arena,url).str);
   else if(url.size && v->failure[0])
   {
     // Started afresh on the new page.
@@ -604,7 +604,7 @@ internal R_Handle uishell_jackstay_cpu_texture(WH_JS_Frame *frame)
   // still gets a fresh texture, immutable until normal GPU retirement.
   kind=R_ResourceKind_Dynamic;
 #endif
-  R_Tex2DFormat format=frame->pixel_format==FT_PIXEL_FORMAT_BGRA8_UNORM?R_Tex2DFormat_BGRA8:R_Tex2DFormat_RGBA8;
+  R_Tex2DFormat format=frame->pixel_format==JS_PIXEL_FORMAT_BGRA8_UNORM?R_Tex2DFormat_BGRA8:R_Tex2DFormat_RGBA8;
   return r_tex2d_alloc(kind,v2s32(frame->width,frame->height),format,frame->pixels);
 }
 internal B32 uishell_jackstay_take_frame(UIShell_JackstayMedia *v, WH_JS_Frame *frame)
@@ -661,14 +661,14 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     U32 caps=state.navigation_capabilities;
     UI_PrefWidth(ui_em(2.2f,1))
     {
-      if(caps&(1u<<(FT_AFF_NAVIGATION_BACK-1))) UI_Flags(state.can_go_back?0:UI_BoxFlag_Disabled)
-      if(ui_clicked(rd_icon_button(RD_IconKind_LeftArrow,0,str8_lit("###back"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_BACK,0);
-      if(caps&(1u<<(FT_AFF_NAVIGATION_FORWARD-1))) UI_Flags(state.can_go_forward?0:UI_BoxFlag_Disabled)
-      if(ui_clicked(rd_icon_button(RD_IconKind_RightArrow,0,str8_lit("###forward"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_FORWARD,0);
-      if(caps&(1u<<(FT_AFF_NAVIGATION_RELOAD-1)))
-      if(ui_clicked(rd_icon_button(RD_IconKind_Refresh,0,str8_lit("###reload"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_RELOAD,0);
+      if(caps&(1u<<(JS_AFF_NAVIGATION_BACK-1))) UI_Flags(state.can_go_back?0:UI_BoxFlag_Disabled)
+      if(ui_clicked(rd_icon_button(RD_IconKind_LeftArrow,0,str8_lit("###back"))))wh_js_navigate(v->media.session,JS_AFF_NAVIGATION_BACK,0);
+      if(caps&(1u<<(JS_AFF_NAVIGATION_FORWARD-1))) UI_Flags(state.can_go_forward?0:UI_BoxFlag_Disabled)
+      if(ui_clicked(rd_icon_button(RD_IconKind_RightArrow,0,str8_lit("###forward"))))wh_js_navigate(v->media.session,JS_AFF_NAVIGATION_FORWARD,0);
+      if(caps&(1u<<(JS_AFF_NAVIGATION_RELOAD-1)))
+      if(ui_clicked(rd_icon_button(RD_IconKind_Refresh,0,str8_lit("###reload"))))wh_js_navigate(v->media.session,JS_AFF_NAVIGATION_RELOAD,0);
     }
-    if(v->web || (caps&(1u<<(FT_AFF_NAVIGATION_LOAD-1))))
+    if(v->web || (caps&(1u<<(JS_AFF_NAVIGATION_LOAD-1))))
     {
       UI_PrefWidth(ui_pct(1,0)) uishell_web_address_bar(v,state.url[0]?state.url:v->page);
       if(state.loading || !state.ready)UI_PrefWidth(ui_em(6,1)) ui_label(str8_lit("Loading…"));
@@ -750,21 +750,21 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
   B32 inside=mouse.x>=image.x0 && mouse.x<image.x1 && mouse.y>=image.y0 && mouse.y<image.y1;
   if(focused && state.control && !state.resetting && scale>0)
   {
-    ft_input_event input={.geometry_revision=state.input.geometry.revision,.modifiers=uishell_jackstay_modifiers(signal.event_flags)};
+    js_input_event input={.geometry_revision=state.input.geometry.revision,.modifiers=uishell_jackstay_modifiers(signal.event_flags)};
     input.x=Clamp(0,(mouse.x-image.x0)/(image.x1-image.x0),1)*state.input.geometry.width;
     input.y=Clamp(0,(mouse.y-image.y0)/(image.y1-image.y0),1)*state.input.geometry.height;
-    if((inside || v->buttons) && (mouse.x!=v->mouse.x || mouse.y!=v->mouse.y)) {input.kind=FT_INPUT_MOTION;wh_js_send(v->media.session,&input);}
+    if((inside || v->buttons) && (mouse.x!=v->mouse.x || mouse.y!=v->mouse.y)) {input.kind=JS_INPUT_MOTION;wh_js_send(v->media.session,&input);}
     for(U64 i=0;i<ArrayCount(uishell_jackstay_buttons);++i) {
       UIShell_JackstayButton *button=&uishell_jackstay_buttons[i];
       U32 bit=1u<<i;
-      input.kind=FT_INPUT_BUTTON;input.button=button->button;
+      input.kind=JS_INPUT_BUTTON;input.button=button->button;
       // A quick click can deliver both transitions in one shell frame.
       if(inside && (signal.f&button->down)) {
-        input.action=FT_INPUT_DOWN;
+        input.action=JS_INPUT_DOWN;
         if(wh_js_send(v->media.session,&input))v->buttons|=bit;
       }
       if((v->buttons&bit) && (signal.f&button->up)) {
-        input.action=FT_INPUT_UP;
+        input.action=JS_INPUT_UP;
         if(wh_js_send(v->media.session,&input))v->buttons&=~bit;
       }
     }
@@ -772,9 +772,9 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
       if(event->kind==UI_EventKind_Scroll && inside) {
         // A precise delta is in points, which the page then moves by.
         F64 unit=event->scroll_is_precise?1.0:30.0;
-        ft_input_event scroll={.kind=FT_INPUT_SCROLL,.geometry_revision=state.input.geometry.revision,
+        js_input_event scroll={.kind=JS_INPUT_SCROLL,.geometry_revision=state.input.geometry.revision,
           .pointer_x=input.x,.pointer_y=input.y,.x=event->delta_2f32.x/unit,.y=event->delta_2f32.y/unit,
-          .scroll_unit=event->scroll_is_precise?FT_INPUT_SCROLL_PIXEL:FT_INPUT_SCROLL_LINE,.modifiers=uishell_jackstay_modifiers(event->modifiers)};
+          .scroll_unit=event->scroll_is_precise?JS_INPUT_SCROLL_PIXEL:JS_INPUT_SCROLL_LINE,.modifiers=uishell_jackstay_modifiers(event->modifiers)};
         wh_js_send(v->media.session,&scroll);ui_eat_event(event);
       }
     }

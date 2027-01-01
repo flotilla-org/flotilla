@@ -15,7 +15,7 @@ use std::{
 
 use jackstay_frame::{
     frame::{ColorSpace, Damage, FrameInfo, PixelFormat, Readiness},
-    linked::abi::{FT_NATIVE_SYNC_NONE, FtLinkedFrame, FtLinkedImage, FtLinkedSync},
+    linked::abi::{JS_NATIVE_SYNC_NONE, JsLinkedFrame, JsLinkedImage, JsLinkedSync},
 };
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
 
 /// Where a linked source's images come from: the viewer's GPU device.
 pub trait Images: Send + Sync {
-    /// What [`Image::texture`] is (`FT_NATIVE_HANDLE_*`).
+    /// What [`Image::texture`] is (`JS_NATIVE_HANDLE_*`).
     fn handle_kind(&self) -> u32;
 
     /// The system's own device handle, given to the source.
@@ -53,7 +53,7 @@ pub trait Image: Send + Sync {
 /// A GPU signal's borrowed handles.
 #[derive(Debug, Clone, Copy)]
 pub struct Signal {
-    /// `FT_NATIVE_SYNC_*`.
+    /// `JS_NATIVE_SYNC_*`.
     pub kind: u32,
     /// The live signal, for the source.
     pub object: *mut c_void,
@@ -221,10 +221,10 @@ impl Pool {
     }
 
     /// `begin` in jackstay_linked.h.
-    pub(crate) fn begin(&self, generation: u64) -> std::result::Result<FtLinkedImage, FtStatus> {
+    pub(crate) fn begin(&self, generation: u64) -> std::result::Result<JsLinkedImage, JsStatus> {
         let mut inner = lock(&self.inner);
         if !inner.open || generation != inner.generation || inner.width == 0 {
-            return Err(FT_STATUS_STALE);
+            return Err(JS_STATUS_STALE);
         }
         let free = inner
             .slots
@@ -239,7 +239,7 @@ impl Pool {
                 let image = self
                     .images
                     .allocate(inner.width, inner.height, self.pixel_format)
-                    .map_err(|_| FT_STATUS_ERROR)?;
+                    .map_err(|_| JS_STATUS_ERROR)?;
                 inner.next_id += 1;
                 let id = inner.next_id;
                 inner.slots.push(Slot {
@@ -253,7 +253,7 @@ impl Pool {
             }
             None => {
                 inner.starved = true;
-                return Err(FT_STATUS_HOLDING_LIMIT);
+                return Err(JS_STATUS_HOLDING_LIMIT);
             }
         };
         let slot = &mut inner.slots[index];
@@ -261,15 +261,15 @@ impl Pool {
         let signal = slot.image.ready();
         // A discarded drawing never raises its value; the next one passes it.
         slot.ready_value += u64::from(signal.is_some());
-        Ok(FtLinkedImage {
-            struct_size: size_of::<FtLinkedImage>() as u32,
+        Ok(JsLinkedImage {
+            struct_size: size_of::<JsLinkedImage>() as u32,
             handle_kind: self.images.handle_kind(),
             image_id: slot.id,
             generation,
             texture: slot.image.texture(),
-            ready: FtLinkedSync {
-                struct_size: size_of::<FtLinkedSync>() as u32,
-                sync_kind: signal.map_or(FT_NATIVE_SYNC_NONE, |signal| signal.kind),
+            ready: JsLinkedSync {
+                struct_size: size_of::<JsLinkedSync>() as u32,
+                sync_kind: signal.map_or(JS_NATIVE_SYNC_NONE, |signal| signal.kind),
                 sync_id: signal.map_or(0, |_| slot.id),
                 object: signal.map_or(std::ptr::null_mut(), |signal| signal.object),
             },
@@ -278,15 +278,15 @@ impl Pool {
     }
 
     /// `publish` in jackstay_linked.h: the lease the viewer gets.
-    pub(crate) fn publish(self: &Arc<Self>, frame: &FtLinkedFrame) -> std::result::Result<LinkedLease, FtStatus> {
+    pub(crate) fn publish(self: &Arc<Self>, frame: &JsLinkedFrame) -> std::result::Result<LinkedLease, JsStatus> {
         if frame.flags != 0 {
-            return Err(FT_STATUS_INVALID_ARGUMENT);
+            return Err(JS_STATUS_INVALID_ARGUMENT);
         }
         let mut inner = lock(&self.inner);
         if !inner.open || frame.generation != inner.generation {
             drop(inner);
             self.free(frame.image_id, Use::Source);
-            return Err(FT_STATUS_STALE);
+            return Err(JS_STATUS_STALE);
         }
         let late = inner.published.is_some_and(|last| frame.sequence <= last);
         let (width, height) = (inner.width, inner.height);
@@ -295,12 +295,12 @@ impl Pool {
             .iter_mut()
             .find(|slot| slot.id == frame.image_id && slot.used == Use::Source)
         else {
-            return Err(FT_STATUS_INVALID_ARGUMENT);
+            return Err(JS_STATUS_INVALID_ARGUMENT);
         };
         if late {
             drop(inner);
             self.free(frame.image_id, Use::Source);
-            return Err(FT_STATUS_STALE);
+            return Err(JS_STATUS_STALE);
         }
         slot.used = Use::Viewer;
         let signal = slot.image.ready();

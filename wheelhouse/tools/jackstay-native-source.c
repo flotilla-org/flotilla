@@ -11,13 +11,13 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-static void ok(ft_status status)
+static void ok(js_status status)
 {
-  assert(status == FT_STATUS_OK);
+  assert(status == JS_STATUS_OK);
 }
 int main(int argc, char **argv)
 {
-  assert(argc == 2 && ft_abi_version() == FT_ABI_VERSION);
+  assert(argc == 2 && js_abi_version() == JS_ABI_VERSION);
   signal(SIGPIPE, SIG_IGN);
   umask(0077);
   setbuf(stdout, NULL);
@@ -34,34 +34,34 @@ int main(int argc, char **argv)
     H = 180,
     N = W * H * 4
   };
-  ft_cpu_producer_config mc = {6, 2, 1, 2, N, 8 * 1024 * 1024, 5000000000ull};
-  ft_cpu_producer *producer = NULL;
-  ft_cpu_setup_server *media = NULL;
-  ft_input_config ic;
-  ft_input_config_default(&ic);
+  js_cpu_producer_config mc = {6, 2, 1, 2, N, 8 * 1024 * 1024, 5000000000ull};
+  js_cpu_producer *producer = NULL;
+  js_cpu_setup_server *media = NULL;
+  js_input_config ic;
+  js_input_config_default(&ic);
   ic.independent_contributions = 1;
   ic.interaction_cancel = 1;
-  ft_input_target *target = NULL;
-  ft_input_server *input = NULL;
-  ok(ft_cpu_producer_create(&mc, &producer));
-  ok(ft_input_target_create(&ic, &target));
+  js_input_target *target = NULL;
+  js_input_server *input = NULL;
+  ok(js_cpu_producer_create(&mc, &producer));
+  ok(js_input_target_create(&ic, &target));
   puts("ready");
   int fd = accept(listener, NULL, NULL);
   assert(fd >= 0);
   puts("accepted");
   assert(getchar() != EOF);
   // The v3 track handshake: video, and input this source authorizes.
-  ft_local_connection *connection = NULL;
-  ft_track_offer tracks[2] = {
-      {.id = 1, .kind = FT_TRACK_KIND_VIDEO, .label = "default", .direction = FT_TRACK_FROM_SOURCE},
-      {.id = 2, .kind = FT_TRACK_KIND_INPUT, .label = "default", .direction = FT_TRACK_TO_SOURCE}};
-  ft_track_admission admissions[2];
+  js_local_connection *connection = NULL;
+  js_track_offer tracks[2] = {
+      {.id = 1, .kind = JS_TRACK_KIND_VIDEO, .label = "default", .direction = JS_TRACK_FROM_SOURCE},
+      {.id = 2, .kind = JS_TRACK_KIND_INPUT, .label = "default", .direction = JS_TRACK_TO_SOURCE}};
+  js_track_admission admissions[2];
   size_t admitted = 0;
-  ft_affordances_producer *affordances = NULL;
-  ok(ft_local_connection_adopt(&fd, &connection));
-  ok(ft_handshake_accept_local(&connection, "native input fixture", FT_CLOCK_DOMAIN_UNKNOWN, tracks, 2,
+  js_affordances_producer *affordances = NULL;
+  ok(js_local_connection_adopt(&fd, &connection));
+  ok(js_handshake_accept_local(&connection, "native input fixture", JS_CLOCK_DOMAIN_UNKNOWN, tracks, 2,
                                NULL, 0, target, admissions, &admitted, &input, &affordances, NULL));
-  ok(ft_cpu_producer_serve_local(producer, &connection, &media));
+  ok(js_cpu_producer_serve_local(producer, &connection, &media));
   close(listener);
   unlink(argv[1]);
   puts("connected");
@@ -79,15 +79,15 @@ int main(int argc, char **argv)
   }
   for (uint64_t sequence = 1; !done; ++sequence)
   {
-    ft_input_work *work = NULL;
-    while (ft_input_target_next(target, &work) == FT_STATUS_OK)
+    js_input_work *work = NULL;
+    while (js_input_target_next(target, &work) == JS_STATUS_OK)
     {
-      ft_input_operation op;
-      ok(ft_input_work_describe(work, &op));
-      ft_input_event *e = &op.event;
-      if (e->kind == FT_INPUT_BUTTON)
+      js_input_operation op;
+      ok(js_input_work_describe(work, &op));
+      js_input_event *e = &op.event;
+      if (e->kind == JS_INPUT_BUTTON)
       {
-        if (e->action == FT_INPUT_DOWN)
+        if (e->action == JS_INPUT_DOWN)
         {
           downs++;
           buttons |= 1u << e->button;
@@ -98,29 +98,29 @@ int main(int argc, char **argv)
           buttons &= ~(1u << e->button);
         }
       }
-      if (e->kind == FT_INPUT_KEY)
+      if (e->kind == JS_INPUT_KEY)
       {
-        if (e->action == FT_INPUT_DOWN)
+        if (e->action == JS_INPUT_DOWN)
         {
           held++;
           keys++;
         }
-        else if (e->action == FT_INPUT_UP && held)
+        else if (e->action == JS_INPUT_UP && held)
           held--;
       }
-      if (e->kind == FT_INPUT_TEXT)
+      if (e->kind == JS_INPUT_TEXT)
         text += (unsigned)e->text_len;
-      if (e->kind == FT_INPUT_CLEANUP)
+      if (e->kind == JS_INPUT_CLEANUP)
       {
         buttons = 0;
-        if (op.scope == FT_INPUT_SCOPE_ALL)
+        if (op.scope == JS_INPUT_SCOPE_ALL)
           held = 0;
         cleanup++;
-        if (op.reason != FT_INPUT_REASON_FOCUS &&
-            op.reason != FT_INPUT_REASON_GEOMETRY)
+        if (op.reason != JS_INPUT_REASON_FOCUS &&
+            op.reason != JS_INPUT_REASON_GEOMETRY)
           done = 1;
       }
-      ok(ft_input_work_complete(&work, FT_INPUT_EXECUTED));
+      ok(js_input_work_complete(&work, JS_INPUT_EXECUTED));
       printf("state %u %u %u %u %u %u %u\n", downs, ups, buttons, held, cleanup,
              keys, text);
     }
@@ -132,30 +132,30 @@ int main(int argc, char **argv)
         printf("snapshot %u %u %u %u %u %u %u\n", downs, ups, buttons, held,
                cleanup, keys, text);
     }
-    ft_acquired_frame_descriptor desc = {.sequence = sequence,
+    js_acquired_frame_descriptor desc = {.sequence = sequence,
                                          .width = W,
                                          .height = H,
                                          .stride = W * 4,
                                          .pixel_format =
-                                             FT_PIXEL_FORMAT_RGBA8_UNORM};
+                                             JS_PIXEL_FORMAT_RGBA8_UNORM};
     uint64_t cursor;
-    ft_status status =
-        ft_cpu_producer_publish(producer, &desc, pixels, N, &cursor);
-    assert(status == FT_STATUS_OK || status == FT_STATUS_DROPPED);
+    js_status status =
+        js_cpu_producer_publish(producer, &desc, pixels, N, &cursor);
+    assert(status == JS_STATUS_OK || status == JS_STATUS_DROPPED);
     usleep(16000);
   }
-  for (int i = 0; i < 2000 && ft_input_server_poll(input) == FT_STATUS_EMPTY;
+  for (int i = 0; i < 2000 && js_input_server_poll(input) == JS_STATUS_EMPTY;
        i++)
     usleep(1000);
-  ft_input_server_destroy(&input);
-  ok(ft_input_target_destroy(&target));
-  ft_cpu_setup_server_destroy(&media);
+  js_input_server_destroy(&input);
+  ok(js_input_target_destroy(&target));
+  js_cpu_setup_server_destroy(&media);
   for (int i = 0; i < 2000; i++)
   {
-    ft_status s = ft_cpu_producer_destroy(&producer);
-    if (s == FT_STATUS_OK)
+    js_status s = js_cpu_producer_destroy(&producer);
+    if (s == JS_STATUS_OK)
       return 0;
-    assert(s == FT_STATUS_DRAINING);
+    assert(s == JS_STATUS_DRAINING);
     usleep(5000);
   }
   return 1;

@@ -10,10 +10,10 @@ use std::{
 use crate::{
     audio::Descriptor,
     ffi::*,
-    ffi_affordances::{FtAffordancesHost, FtAffordancesProducer},
-    ffi_audio::{FtAudioDescriptor, FtPlayback, FtPlaybackDoorbell, FtPlaybackRing, destroy, emit},
-    ffi_input::{self, FtInputClient, FtInputServer, FtInputTarget},
-    ffi_local::{FtLocalConnection, restore_connection, take_connection},
+    ffi_affordances::{JsAffordancesHost, JsAffordancesProducer},
+    ffi_audio::{JsAudioDescriptor, JsPlayback, JsPlaybackDoorbell, JsPlaybackRing, destroy, emit},
+    ffi_input::{self, JsInputClient, JsInputServer, JsInputTarget},
+    ffi_local::{JsLocalConnection, restore_connection, take_connection},
     handshake::{
         self, Admission, Bytes, Direction, Form, Kind, Notice, Notices, Offer, Offered, Refusal, Selected, Track, Tracks,
         video::{self, Format},
@@ -23,64 +23,64 @@ use crate::{
     model::ClockDomain,
 };
 
-pub const FT_TRACK_FROM_SOURCE: u32 = 0;
-pub const FT_TRACK_TO_SOURCE: u32 = 1;
-pub const FT_TRACK_BOTH: u32 = 2;
+pub const JS_TRACK_FROM_SOURCE: u32 = 0;
+pub const JS_TRACK_TO_SOURCE: u32 = 1;
+pub const JS_TRACK_BOTH: u32 = 2;
 
-pub const FT_TRACK_ADMITTED: u32 = 0;
-pub const FT_TRACK_REFUSED_UNKNOWN: u32 = 1;
-pub const FT_TRACK_REFUSED_UNAVAILABLE: u32 = 2;
-pub const FT_TRACK_REFUSED_NOT_WRITABLE: u32 = 3;
+pub const JS_TRACK_ADMITTED: u32 = 0;
+pub const JS_TRACK_REFUSED_UNKNOWN: u32 = 1;
+pub const JS_TRACK_REFUSED_UNAVAILABLE: u32 = 2;
+pub const JS_TRACK_REFUSED_NOT_WRITABLE: u32 = 3;
 
 /// No form: on a selection, CPU frames; on an admission, not admitted video.
-pub const FT_VIDEO_FORM_NONE: u32 = 0;
-pub const FT_VIDEO_FORM_CPU: u32 = 1;
-pub const FT_VIDEO_FORM_D3D11: u32 = 2;
-pub const FT_VIDEO_FORM_IOSURFACE: u32 = 3;
-pub const FT_VIDEO_FORM_DMABUF: u32 = 4;
+pub const JS_VIDEO_FORM_NONE: u32 = 0;
+pub const JS_VIDEO_FORM_CPU: u32 = 1;
+pub const JS_VIDEO_FORM_D3D11: u32 = 2;
+pub const JS_VIDEO_FORM_IOSURFACE: u32 = 3;
+pub const JS_VIDEO_FORM_DMABUF: u32 = 4;
 
-pub const FT_VIDEO_FORMAT_BGRA8: u32 = 1 << 0;
-pub const FT_VIDEO_FORMAT_RGBA8: u32 = 1 << 1;
+pub const JS_VIDEO_FORMAT_BGRA8: u32 = 1 << 0;
+pub const JS_VIDEO_FORMAT_RGBA8: u32 = 1 << 1;
 
-pub const FT_VIDEO_MAX_FORMS: usize = video::MAX_FORMS;
+pub const JS_VIDEO_MAX_FORMS: usize = video::MAX_FORMS;
 
-pub const FT_TRACK_NOTICE_ADDED: u32 = 1;
-pub const FT_TRACK_NOTICE_REMOVED: u32 = 2;
-pub const FT_TRACK_NOTICE_UPDATED: u32 = 3;
+pub const JS_TRACK_NOTICE_ADDED: u32 = 1;
+pub const JS_TRACK_NOTICE_REMOVED: u32 = 2;
+pub const JS_TRACK_NOTICE_UPDATED: u32 = 3;
 
 fn form_code(form: Form) -> u32 {
     match form {
-        Form::Cpu => FT_VIDEO_FORM_CPU,
-        Form::D3d11 => FT_VIDEO_FORM_D3D11,
-        Form::Iosurface => FT_VIDEO_FORM_IOSURFACE,
-        Form::Dmabuf => FT_VIDEO_FORM_DMABUF,
+        Form::Cpu => JS_VIDEO_FORM_CPU,
+        Form::D3d11 => JS_VIDEO_FORM_D3D11,
+        Form::Iosurface => JS_VIDEO_FORM_IOSURFACE,
+        Form::Dmabuf => JS_VIDEO_FORM_DMABUF,
     }
 }
 
-/// None for a code that names no form, including FT_VIDEO_FORM_NONE.
+/// None for a code that names no form, including JS_VIDEO_FORM_NONE.
 fn form(code: u32) -> Option<Form> {
     Some(match code {
-        FT_VIDEO_FORM_CPU => Form::Cpu,
-        FT_VIDEO_FORM_D3D11 => Form::D3d11,
-        FT_VIDEO_FORM_IOSURFACE => Form::Iosurface,
-        FT_VIDEO_FORM_DMABUF => Form::Dmabuf,
+        JS_VIDEO_FORM_CPU => Form::Cpu,
+        JS_VIDEO_FORM_D3D11 => Form::D3d11,
+        JS_VIDEO_FORM_IOSURFACE => Form::Iosurface,
+        JS_VIDEO_FORM_DMABUF => Form::Dmabuf,
         _ => return None,
     })
 }
 
-const FORMATS: [(Format, u32); 2] = [(Format::Bgra8, FT_VIDEO_FORMAT_BGRA8), (Format::Rgba8, FT_VIDEO_FORMAT_RGBA8)];
+const FORMATS: [(Format, u32); 2] = [(Format::Bgra8, JS_VIDEO_FORMAT_BGRA8), (Format::Rgba8, JS_VIDEO_FORMAT_RGBA8)];
 
 /// One form a video track offers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtVideoForm {
-    /// One FT_VIDEO_FORM_* value other than NONE.
+pub struct JsVideoForm {
+    /// One JS_VIDEO_FORM_* value other than NONE.
     pub form: u32,
-    /// FT_VIDEO_FORMAT_* bits; zero when the form's setup settles the format.
+    /// JS_VIDEO_FORMAT_* bits; zero when the form's setup settles the format.
     pub formats: u32,
-    /// FT_VIDEO_FORM_D3D11 only: the adapter's LUID, as Jackstay prints it.
+    /// JS_VIDEO_FORM_D3D11 only: the adapter's LUID, as Jackstay prints it.
     pub adapter: [u8; 8],
-    /// FT_VIDEO_FORM_DMABUF only: the DRM render node's dev_t.
+    /// JS_VIDEO_FORM_DMABUF only: the DRM render node's dev_t.
     pub render_node: u64,
 }
 
@@ -90,16 +90,16 @@ pub struct FtVideoForm {
 /// zero forms means none was one this library can import.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtVideoDescriptor {
+pub struct JsVideoDescriptor {
     pub form_count: u32,
     pub reserved: u32,
-    pub forms: [FtVideoForm; FT_VIDEO_MAX_FORMS],
+    pub forms: [JsVideoForm; JS_VIDEO_MAX_FORMS],
 }
 
-impl TryFrom<&FtVideoDescriptor> for video::Descriptor {
+impl TryFrom<&JsVideoDescriptor> for video::Descriptor {
     type Error = ();
 
-    fn try_from(c: &FtVideoDescriptor) -> Result<Self, ()> {
+    fn try_from(c: &JsVideoDescriptor) -> Result<Self, ()> {
         let count = usize::try_from(c.form_count).map_err(drop)?;
         let entries = c.forms.get(..count).ok_or(())?;
         let forms = entries
@@ -129,12 +129,12 @@ impl TryFrom<&FtVideoDescriptor> for video::Descriptor {
     }
 }
 
-impl From<&video::Descriptor> for FtVideoDescriptor {
-    /// Forms past FT_VIDEO_MAX_FORMS are left out; hosts offer no more.
+impl From<&video::Descriptor> for JsVideoDescriptor {
+    /// Forms past JS_VIDEO_MAX_FORMS are left out; hosts offer no more.
     fn from(descriptor: &video::Descriptor) -> Self {
         let mut c = Self::default();
         for (slot, offered) in c.forms.iter_mut().zip(&descriptor.forms) {
-            *slot = FtVideoForm {
+            *slot = JsVideoForm {
                 form: form_code(offered.form),
                 formats: offered
                     .formats
@@ -153,7 +153,7 @@ impl From<&video::Descriptor> for FtVideoDescriptor {
 /// One offered track. Strings are NUL-terminated UTF-8.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct FtTrackOffer {
+pub struct JsTrackOffer {
     pub id: u64,
     /// A core kind or a reverse-domain app kind.
     pub kind: *const c_char,
@@ -164,12 +164,12 @@ pub struct FtTrackOffer {
     pub direction: u32,
     pub reserved: u32,
     /// Playback only; zero otherwise.
-    pub audio: FtAudioDescriptor,
+    pub audio: JsAudioDescriptor,
     /// Video only; zero otherwise.
-    pub video: FtVideoDescriptor,
+    pub video: JsVideoDescriptor,
 }
 
-impl Default for FtTrackOffer {
+impl Default for JsTrackOffer {
     fn default() -> Self {
         Self {
             id: 0,
@@ -177,90 +177,90 @@ impl Default for FtTrackOffer {
             label: ptr::null(),
             descriptor: ptr::null(),
             descriptor_len: 0,
-            direction: FT_TRACK_FROM_SOURCE,
+            direction: JS_TRACK_FROM_SOURCE,
             reserved: 0,
-            audio: FtAudioDescriptor::default(),
-            video: FtVideoDescriptor::default(),
+            audio: JsAudioDescriptor::default(),
+            video: JsVideoDescriptor::default(),
         }
     }
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-pub struct FtTrackNotice {
-    /// One FT_TRACK_NOTICE_* value.
+pub struct JsTrackNotice {
+    /// One JS_TRACK_NOTICE_* value.
     pub r#type: u32,
     pub reserved: u32,
-    pub track: FtTrackOffer,
+    pub track: JsTrackOffer,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtTrackSelection {
+pub struct JsTrackSelection {
     pub id: u64,
     pub required: u32,
     pub write: u32,
-    /// Video only: one FT_VIDEO_FORM_* value, or NONE for CPU frames.
+    /// Video only: one JS_VIDEO_FORM_* value, or NONE for CPU frames.
     pub form: u32,
     pub reserved: u32,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FtTrackAdmission {
+pub struct JsTrackAdmission {
     pub id: u64,
-    /// FT_TRACK_ADMITTED or one FT_TRACK_REFUSED_* value.
+    /// JS_TRACK_ADMITTED or one JS_TRACK_REFUSED_* value.
     pub result: u32,
-    /// An admitted video track's FT_VIDEO_FORM_* value; NONE otherwise.
+    /// An admitted video track's JS_VIDEO_FORM_* value; NONE otherwise.
     pub form: u32,
 }
 
-impl TryFrom<&FtTrackSelection> for Selected {
+impl TryFrom<&JsTrackSelection> for Selected {
     type Error = ();
 
-    fn try_from(s: &FtTrackSelection) -> Result<Self, ()> {
+    fn try_from(s: &JsTrackSelection) -> Result<Self, ()> {
         Ok(Self {
             id: s.id,
             required: s.required != 0,
             write: s.write != 0,
             form: match s.form {
-                FT_VIDEO_FORM_NONE => None,
+                JS_VIDEO_FORM_NONE => None,
                 code => Some(form(code).ok_or(())?),
             },
         })
     }
 }
 
-impl From<Admission> for FtTrackAdmission {
+impl From<Admission> for JsTrackAdmission {
     fn from(admission: Admission) -> Self {
         Self {
             id: admission.id,
             result: match admission.refusal {
-                None => FT_TRACK_ADMITTED,
-                Some(Refusal::Unknown) => FT_TRACK_REFUSED_UNKNOWN,
-                Some(Refusal::Unavailable) => FT_TRACK_REFUSED_UNAVAILABLE,
-                Some(Refusal::NotWritable) => FT_TRACK_REFUSED_NOT_WRITABLE,
+                None => JS_TRACK_ADMITTED,
+                Some(Refusal::Unknown) => JS_TRACK_REFUSED_UNKNOWN,
+                Some(Refusal::Unavailable) => JS_TRACK_REFUSED_UNAVAILABLE,
+                Some(Refusal::NotWritable) => JS_TRACK_REFUSED_NOT_WRITABLE,
             },
-            form: admission.form.map_or(FT_VIDEO_FORM_NONE, form_code),
+            form: admission.form.map_or(JS_VIDEO_FORM_NONE, form_code),
         }
     }
 }
 
 /// A received offer awaiting selection, with C views of its tracks.
-pub struct FtHandshakeOffer {
+pub struct JsHandshakeOffer {
     offered: Offered,
     peer: PeerIdentity,
     source: CString,
     _strings: Vec<CString>,
-    tracks: Vec<FtTrackOffer>,
+    tracks: Vec<JsTrackOffer>,
 }
 
-pub(crate) fn status(error: handshake::Error) -> FtStatus {
+pub(crate) fn status(error: handshake::Error) -> JsStatus {
     match error {
         handshake::Error::Input(error) => ffi_input::status(error),
-        handshake::Error::Refused { .. } => FT_STATUS_UNSUPPORTED,
-        handshake::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => FT_STATUS_TIMEOUT,
-        _ => FT_STATUS_ERROR,
+        handshake::Error::Refused { .. } => JS_STATUS_UNSUPPORTED,
+        handshake::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => JS_STATUS_TIMEOUT,
+        _ => JS_STATUS_ERROR,
     }
 }
 
@@ -287,7 +287,7 @@ unsafe fn text(text: *const c_char) -> Option<String> {
 ///
 /// # Safety
 /// `track` fields reference live strings and `descriptor_len` readable bytes.
-unsafe fn track(track: &FtTrackOffer) -> Option<Track> {
+unsafe fn track(track: &JsTrackOffer) -> Option<Track> {
     // SAFETY: caller guarantees live strings.
     let kind = Kind::from(unsafe { text(track.kind) }?);
     let descriptor = match track.descriptor_len {
@@ -308,9 +308,9 @@ unsafe fn track(track: &FtTrackOffer) -> Option<Track> {
         id: track.id,
         kind,
         direction: match track.direction {
-            FT_TRACK_FROM_SOURCE => Direction::FromSource,
-            FT_TRACK_TO_SOURCE => Direction::ToSource,
-            FT_TRACK_BOTH => Direction::Both,
+            JS_TRACK_FROM_SOURCE => Direction::FromSource,
+            JS_TRACK_TO_SOURCE => Direction::ToSource,
+            JS_TRACK_BOTH => Direction::Both,
             _ => return None,
         },
         // SAFETY: as above.
@@ -322,11 +322,11 @@ unsafe fn track(track: &FtTrackOffer) -> Option<Track> {
 /// A C view of `track` whose strings `strings` keeps alive. A playback
 /// descriptor is decoded into `audio` and a video one into `video`, listing
 /// only the forms this build knows; their bytes stay hidden.
-fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
+fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<JsTrackOffer> {
     let (kind, label) = (CString::new(track.kind.as_str()).ok()?, CString::new(track.label.as_str()).ok()?);
     let playback = track.kind == Kind::Playback;
     let is_video = track.kind == Kind::Video;
-    let view = FtTrackOffer {
+    let view = JsTrackOffer {
         id: track.id,
         kind: kind.as_ptr(),
         label: label.as_ptr(),
@@ -337,9 +337,9 @@ fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
         },
         descriptor_len: if playback || is_video { 0 } else { track.descriptor.0.len() },
         direction: match track.direction {
-            Direction::FromSource => FT_TRACK_FROM_SOURCE,
-            Direction::ToSource => FT_TRACK_TO_SOURCE,
-            Direction::Both => FT_TRACK_BOTH,
+            Direction::FromSource => JS_TRACK_FROM_SOURCE,
+            Direction::ToSource => JS_TRACK_TO_SOURCE,
+            Direction::Both => JS_TRACK_BOTH,
         },
         reserved: 0,
         audio: if playback {
@@ -363,7 +363,7 @@ fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
 /// the number written, in selection order. On success the same connection is
 /// returned in `*connection`: serve CPU setup on it when a video track was
 /// admitted. After basic checks the connection is consumed on failure,
-/// including a required refusal (FT_STATUS_UNSUPPORTED).
+/// including a required refusal (JS_STATUS_UNSUPPORTED).
 ///
 /// # Safety
 /// Pointers are valid and disjoint; `tracks` holds `track_count` live entries
@@ -371,31 +371,31 @@ fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
 /// exclusively owned; outputs start null and `out_notices` may be null; the
 /// target is null or live until return and its executor keeps pumping.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_handshake_accept_local(
-    connection: *mut *mut FtLocalConnection,
+pub unsafe extern "C" fn js_handshake_accept_local(
+    connection: *mut *mut JsLocalConnection,
     source_label: *const c_char,
     clock_domain: u32,
-    tracks: *const FtTrackOffer,
+    tracks: *const JsTrackOffer,
     track_count: usize,
-    playback: *const *const FtPlayback,
+    playback: *const *const JsPlayback,
     playback_count: usize,
-    authorized_input: *mut FtInputTarget,
-    out_admissions: *mut FtTrackAdmission,
+    authorized_input: *mut JsInputTarget,
+    out_admissions: *mut JsTrackAdmission,
     out_admission_count: *mut usize,
-    out_input: *mut *mut FtInputServer,
-    out_affordances: *mut *mut FtAffordancesProducer,
-    out_notices: *mut *mut FtTrackNotices,
-) -> FtStatus {
+    out_input: *mut *mut JsInputServer,
+    out_affordances: *mut *mut JsAffordancesProducer,
+    out_notices: *mut *mut JsTrackNotices,
+) -> JsStatus {
     // SAFETY: caller supplies valid, disjoint outputs.
     let (Some(count), Some(input), Some(affordances)) = (unsafe { out_admission_count.as_mut() }, unsafe { out_input.as_mut() }, unsafe {
         out_affordances.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let clock = match clock_domain {
-        FT_CLOCK_DOMAIN_UNKNOWN => ClockDomain::Unknown,
-        FT_CLOCK_DOMAIN_HOST_TIME => ClockDomain::HostTime,
-        _ => return FT_STATUS_INVALID_ARGUMENT,
+        JS_CLOCK_DOMAIN_UNKNOWN => ClockDomain::Unknown,
+        JS_CLOCK_DOMAIN_HOST_TIME => ClockDomain::HostTime,
+        _ => return JS_STATUS_INVALID_ARGUMENT,
     };
     // SAFETY: null or writable.
     let mut notices = unsafe { out_notices.as_mut() };
@@ -404,7 +404,7 @@ pub unsafe extern "C" fn ft_handshake_accept_local(
         || notices.as_ref().is_some_and(|n| !n.is_null())
         || (track_count > 0 && (tracks.is_null() || out_admissions.is_null()))
     {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller guarantees `track_count` live entries.
     let entries = unsafe { items(tracks, track_count) };
@@ -414,18 +414,18 @@ pub unsafe extern "C" fn ft_handshake_accept_local(
         .map(|p| unsafe { p.as_ref() }.map(|p| p.0.clone()))
         .collect::<Option<Vec<_>>>()
     else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: entries reference live strings and descriptors.
     let (Some(source), Some(tracks)) = (unsafe { text(source_label) }, entries.iter().map(|t| unsafe { track(t) }).collect()) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let target = unsafe { authorized_input.as_ref() }.map(|target| target.0.clone());
     // SAFETY: the slot is valid; ownership moves exactly once.
     let Some(taken) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    let FtLocalConnection { stream, peer, .. } = *taken;
+    let JsLocalConnection { stream, peer, .. } = *taken;
     match handshake::accept(stream, &Offer { source, clock, tracks }, target, &rings) {
         Ok(accepted) => {
             for (index, admission) in accepted.admissions.iter().enumerate() {
@@ -435,31 +435,31 @@ pub unsafe extern "C" fn ft_handshake_accept_local(
             *count = accepted.admissions.len();
             *input = accepted
                 .input
-                .map_or(ptr::null_mut(), |server| Box::into_raw(Box::new(FtInputServer { _server: server })));
+                .map_or(ptr::null_mut(), |server| Box::into_raw(Box::new(JsInputServer { _server: server })));
             *affordances = accepted
                 .affordances
-                .map_or(ptr::null_mut(), |p| Box::into_raw(Box::new(FtAffordancesProducer(p))));
+                .map_or(ptr::null_mut(), |p| Box::into_raw(Box::new(JsAffordancesProducer(p))));
             if let Some(out) = notices.as_mut() {
-                emit(out, FtTrackNotices(accepted.notices));
+                emit(out, JsTrackNotices(accepted.notices));
             }
             // SAFETY: take_connection nulled this valid slot above.
             unsafe {
                 restore_connection(
                     connection,
-                    FtLocalConnection {
+                    JsLocalConnection {
                         stream: accepted.media,
                         peer,
                         video_bell: accepted.video_bell,
                     },
                 )
             };
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
 }
 
-/// Receive the source's offer on a connection from `ft_local_connect`. After
+/// Receive the source's offer on a connection from `js_local_connect`. After
 /// basic checks the connection moves into `*out_offer` (nulled on success and
 /// consumed on failure). The five-second bound covers the selection too.
 ///
@@ -467,56 +467,56 @@ pub unsafe extern "C" fn ft_handshake_accept_local(
 /// `*connection` is live and exclusively owned; `out_offer` is writable,
 /// disjoint and starts null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_handshake_connect_local(
-    connection: *mut *mut FtLocalConnection,
-    out_offer: *mut *mut FtHandshakeOffer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_handshake_connect_local(
+    connection: *mut *mut JsLocalConnection,
+    out_offer: *mut *mut JsHandshakeOffer,
+) -> JsStatus {
     // SAFETY: caller supplies valid output storage.
     let Some(out) = (unsafe { out_offer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: the slot is valid; ownership moves exactly once.
     let Some(taken) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    let FtLocalConnection { stream, peer, .. } = *taken;
+    let JsLocalConnection { stream, peer, .. } = *taken;
     let offered = match handshake::connect(stream) {
         Ok(offered) => offered,
         Err(error) => return status(error),
     };
     let Ok(source) = CString::new(offered.offer().source.as_str()) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     let mut strings = Vec::new();
     let Some(tracks) = offered.offer().tracks.iter().map(|t| c_track(t, &mut strings)).collect() else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
-    *out = Box::into_raw(Box::new(FtHandshakeOffer {
+    *out = Box::into_raw(Box::new(JsHandshakeOffer {
         offered,
         peer,
         source,
         _strings: strings,
         tracks,
     }));
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Borrow the offer's source label and tracks, valid until the offer is
-/// selected or destroyed, and copy its FT_CLOCK_DOMAIN_* value.
+/// selected or destroyed, and copy its JS_CLOCK_DOMAIN_* value.
 ///
 /// # Safety
 /// `offer` is live; outputs are writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_handshake_offer_describe(
-    offer: *const FtHandshakeOffer,
+pub unsafe extern "C" fn js_handshake_offer_describe(
+    offer: *const JsHandshakeOffer,
     out_source_label: *mut *const c_char,
     out_clock_domain: *mut u32,
-    out_tracks: *mut *const FtTrackOffer,
+    out_tracks: *mut *const JsTrackOffer,
     out_track_count: *mut usize,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: caller supplies live, disjoint pointers.
     let (Some(offer), Some(source), Some(clock), Some(tracks), Some(count)) = (
         unsafe { offer.as_ref() },
@@ -525,23 +525,23 @@ pub unsafe extern "C" fn ft_handshake_offer_describe(
         unsafe { out_tracks.as_mut() },
         unsafe { out_track_count.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     *source = offer.source.as_ptr();
     *clock = offer.offered.offer().clock as u32;
     *tracks = offer.tracks.as_ptr();
     *count = offer.tracks.len();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
-/// Select tracks; `input_mode` is one FT_INPUT_MODE_* value, or zero when no
+/// Select tracks; `input_mode` is one JS_INPUT_MODE_* value, or zero when no
 /// input track is selected. `out_admissions` receives `count` entries in
 /// selection order. On success the media connection is returned in
 /// `*out_connection` for CPU setup, and channels for admitted input and
 /// affordances tracks in their outputs. `*out_input_status` is EMPTY without
 /// input, OK with an admitted client, or an optional input's clean admission
 /// rejection. After basic checks the offer is consumed and nulled on every
-/// outcome; a required refusal fails with that status or FT_STATUS_UNSUPPORTED.
+/// outcome; a required refusal fails with that status or JS_STATUS_UNSUPPORTED.
 /// `out_playback` (`count` entries), `out_doorbell` and `out_tracks` may be
 /// null to decline them.
 ///
@@ -549,20 +549,20 @@ pub unsafe extern "C" fn ft_handshake_offer_describe(
 /// `*offer` is live and exclusively owned; `selections` holds `count` entries;
 /// outputs are writable, disjoint and handle outputs start null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_handshake_select(
-    offer: *mut *mut FtHandshakeOffer,
-    selections: *const FtTrackSelection,
+pub unsafe extern "C" fn js_handshake_select(
+    offer: *mut *mut JsHandshakeOffer,
+    selections: *const JsTrackSelection,
     count: usize,
     input_mode: u32,
-    out_admissions: *mut FtTrackAdmission,
-    out_connection: *mut *mut FtLocalConnection,
-    out_input: *mut *mut FtInputClient,
-    out_input_status: *mut FtStatus,
-    out_affordances: *mut *mut FtAffordancesHost,
-    out_playback: *mut *mut FtPlaybackRing,
-    out_doorbell: *mut *mut FtPlaybackDoorbell,
-    out_tracks: *mut *mut FtTracks,
-) -> FtStatus {
+    out_admissions: *mut JsTrackAdmission,
+    out_connection: *mut *mut JsLocalConnection,
+    out_input: *mut *mut JsInputClient,
+    out_input_status: *mut JsStatus,
+    out_affordances: *mut *mut JsAffordancesHost,
+    out_playback: *mut *mut JsPlaybackRing,
+    out_doorbell: *mut *mut JsPlaybackDoorbell,
+    out_tracks: *mut *mut JsTracks,
+) -> JsStatus {
     // SAFETY: null or writable, disjoint outputs.
     let (mut doorbell_out, mut tracks_out) = (unsafe { out_doorbell.as_mut() }, unsafe { out_tracks.as_mut() });
     // SAFETY: caller supplies valid, disjoint outputs.
@@ -573,7 +573,7 @@ pub unsafe extern "C" fn ft_handshake_select(
         unsafe { out_input_status.as_mut() },
         unsafe { out_affordances.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if slot.is_null()
         || !connection.is_null()
@@ -583,7 +583,7 @@ pub unsafe extern "C" fn ft_handshake_select(
         || tracks_out.as_ref().is_some_and(|t| !t.is_null())
         || (count > 0 && (selections.is_null() || out_admissions.is_null()))
     {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: checked non-null; the caller owns this live offer exclusively.
     let tracks = &unsafe { &**slot }.offered.offer().tracks;
@@ -593,18 +593,18 @@ pub unsafe extern "C" fn ft_handshake_select(
         .map(Selected::try_from)
         .collect::<Result<Vec<_>, _>>()
     else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let input_selected = selection
         .iter()
         .any(|s| tracks.iter().any(|t| t.id == s.id && t.kind == Kind::Input));
     // Without input selected the mode is unused.
     let Some(mode) = ffi_input::mode(input_mode).or((!input_selected && input_mode == 0).then_some(Mode::Cooperative)) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: this API allocated the box; ownership moves exactly once.
-    let FtHandshakeOffer { offered, peer, .. } = *unsafe { Box::from_raw(std::mem::replace(slot, ptr::null_mut())) };
-    *input_status = FT_STATUS_EMPTY;
+    let JsHandshakeOffer { offered, peer, .. } = *unsafe { Box::from_raw(std::mem::replace(slot, ptr::null_mut())) };
+    *input_status = JS_STATUS_EMPTY;
     match offered.select(&selection, mode) {
         Ok(connected) => {
             for (index, admission) in connected.admissions.iter().enumerate() {
@@ -612,36 +612,36 @@ pub unsafe extern "C" fn ft_handshake_select(
                 unsafe { *out_admissions.add(index) = (*admission).into() };
             }
             *input_status = connected.input_error.map_or(
-                if connected.input.is_some() { FT_STATUS_OK } else { FT_STATUS_EMPTY },
+                if connected.input.is_some() { JS_STATUS_OK } else { JS_STATUS_EMPTY },
                 ffi_input::status,
             );
             *input = connected
                 .input
-                .map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(FtInputClient(c))));
+                .map_or(ptr::null_mut(), |c| Box::into_raw(Box::new(JsInputClient(c))));
             *affordances = connected
                 .affordances
-                .map_or(ptr::null_mut(), |h| Box::into_raw(Box::new(FtAffordancesHost(h))));
+                .map_or(ptr::null_mut(), |h| Box::into_raw(Box::new(JsAffordancesHost(h))));
             if !out_playback.is_null() {
                 let mut rings = connected.playback.into_iter().peekable();
                 for (index, selected) in selection.iter().enumerate() {
                     let ring = rings.next_if(|r| r.id() == selected.id);
-                    let ring = ring.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(FtPlaybackRing(r))));
+                    let ring = ring.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(JsPlaybackRing(r))));
                     // SAFETY: the caller supplies `count` writable entries.
                     unsafe { *out_playback.add(index) = ring };
                 }
             }
             if let (Some(out), Some(doorbell)) = (doorbell_out.as_mut(), connected.doorbell) {
-                emit(out, FtPlaybackDoorbell(doorbell));
+                emit(out, JsPlaybackDoorbell(doorbell));
             }
             if let Some(out) = tracks_out.as_mut() {
-                emit(out, FtTracks(connected.tracks, None, Vec::new()));
+                emit(out, JsTracks(connected.tracks, None, Vec::new()));
             }
-            *connection = Box::into_raw(Box::new(FtLocalConnection {
+            *connection = Box::into_raw(Box::new(JsLocalConnection {
                 stream: connected.media,
                 peer,
                 video_bell: None,
             }));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
@@ -652,7 +652,7 @@ pub unsafe extern "C" fn ft_handshake_select(
 /// # Safety
 /// `offer` is null or points to null or a live, exclusively owned offer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_handshake_offer_destroy(offer: *mut *mut FtHandshakeOffer) {
+pub unsafe extern "C" fn js_handshake_offer_destroy(offer: *mut *mut JsHandshakeOffer) {
     // SAFETY: caller guarantees a valid slot; ownership moves exactly once.
     if let Some(slot) = unsafe { offer.as_mut() }
         && !slot.is_null()
@@ -662,18 +662,18 @@ pub unsafe extern "C" fn ft_handshake_offer_destroy(offer: *mut *mut FtHandshake
 }
 
 /// A host's notices and late selections for one incarnation.
-pub struct FtTrackNotices(Notices);
+pub struct JsTrackNotices(Notices);
 
 /// A consumer's tracks channel, and its last notice with that view's strings.
-pub struct FtTracks(Tracks, Option<Notice>, Vec<CString>);
+pub struct JsTracks(Tracks, Option<Notice>, Vec<CString>);
 
-destroy!(ft_track_notices_destroy: FtTrackNotices, ft_tracks_destroy: FtTracks);
+destroy!(js_track_notices_destroy: JsTrackNotices, js_tracks_destroy: JsTracks);
 
 /// Validation failures of the host's own edits are argument errors.
-fn edit(result: Result<(), handshake::Error>) -> FtStatus {
+fn edit(result: Result<(), handshake::Error>) -> JsStatus {
     match result {
-        Ok(()) => FT_STATUS_OK,
-        Err(handshake::Error::Protocol(_)) => FT_STATUS_INVALID_ARGUMENT,
+        Ok(()) => JS_STATUS_OK,
+        Err(handshake::Error::Protocol(_)) => JS_STATUS_INVALID_ARGUMENT,
         Err(error) => status(error),
     }
 }
@@ -682,32 +682,32 @@ fn edit(result: Result<(), handshake::Error>) -> FtStatus {
 /// `notices` is live with serialized calls; `track` references live strings
 /// and bytes; `playback` is null or live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_track_notices_add(
-    notices: *mut FtTrackNotices,
-    track: *const FtTrackOffer,
-    playback: *const FtPlayback,
-) -> FtStatus {
+pub unsafe extern "C" fn js_track_notices_add(
+    notices: *mut JsTrackNotices,
+    track: *const JsTrackOffer,
+    playback: *const JsPlayback,
+) -> JsStatus {
     // SAFETY: caller supplies valid pointers and live track fields.
     let (Some(notices), Some(Some(track))) = (
         unsafe { notices.as_mut() },
         unsafe { track.as_ref() }.map(|t| unsafe { self::track(t) }),
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: null or live.
     edit(notices.0.add(track, unsafe { playback.as_ref() }.map(|p| p.0.clone())))
 }
 
 /// # Safety
-/// As [`ft_track_notices_add`].
+/// As [`js_track_notices_add`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_track_notices_update(notices: *mut FtTrackNotices, track: *const FtTrackOffer) -> FtStatus {
+pub unsafe extern "C" fn js_track_notices_update(notices: *mut JsTrackNotices, track: *const JsTrackOffer) -> JsStatus {
     // SAFETY: as above.
     let (Some(notices), Some(Some(track))) = (
         unsafe { notices.as_mut() },
         unsafe { track.as_ref() }.map(|t| unsafe { self::track(t) }),
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     edit(notices.0.update(track))
 }
@@ -715,10 +715,10 @@ pub unsafe extern "C" fn ft_track_notices_update(notices: *mut FtTrackNotices, t
 /// # Safety
 /// `notices` is live with serialized calls.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_track_notices_remove(notices: *mut FtTrackNotices, id: u64) -> FtStatus {
+pub unsafe extern "C" fn js_track_notices_remove(notices: *mut JsTrackNotices, id: u64) -> JsStatus {
     // SAFETY: as above.
     let Some(notices) = (unsafe { notices.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     edit(notices.0.remove(id))
 }
@@ -728,14 +728,14 @@ pub unsafe extern "C" fn ft_track_notices_remove(notices: *mut FtTrackNotices, i
 /// # Safety
 /// `notices` is live with serialized calls.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_track_notices_serve(notices: *mut FtTrackNotices, timeout_ms: u32) -> FtStatus {
+pub unsafe extern "C" fn js_track_notices_serve(notices: *mut JsTrackNotices, timeout_ms: u32) -> JsStatus {
     // SAFETY: as above.
     let Some(notices) = (unsafe { notices.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match notices.0.serve(Duration::from_millis(timeout_ms.into())) {
-        Ok(true) => FT_STATUS_OK,
-        Ok(false) => FT_STATUS_EMPTY,
+        Ok(true) => JS_STATUS_OK,
+        Ok(false) => JS_STATUS_EMPTY,
         Err(error) => status(error),
     }
 }
@@ -746,51 +746,51 @@ pub unsafe extern "C" fn ft_track_notices_serve(notices: *mut FtTrackNotices, ti
 /// # Safety
 /// `tracks` is live with serialized calls; `out` is writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_tracks_next(tracks: *mut FtTracks, timeout_ms: u32, out: *mut FtTrackNotice) -> FtStatus {
+pub unsafe extern "C" fn js_tracks_next(tracks: *mut JsTracks, timeout_ms: u32, out: *mut JsTrackNotice) -> JsStatus {
     // SAFETY: caller supplies valid pointers.
-    let (Some(FtTracks(tracks, last, strings)), Some(out)) = (unsafe { tracks.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+    let (Some(JsTracks(tracks, last, strings)), Some(out)) = (unsafe { tracks.as_mut() }, unsafe { out.as_mut() }) else {
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let notice = match tracks.next(Duration::from_millis(timeout_ms.into())) {
         Ok(Some(notice)) => last.insert(notice),
-        Ok(None) => return FT_STATUS_EMPTY,
+        Ok(None) => return JS_STATUS_EMPTY,
         Err(error) => return status(error),
     };
     strings.clear();
     let (r#type, track) = match notice {
-        Notice::Added { track } => (FT_TRACK_NOTICE_ADDED, c_track(track, strings)),
-        Notice::Updated { track } => (FT_TRACK_NOTICE_UPDATED, c_track(track, strings)),
+        Notice::Added { track } => (JS_TRACK_NOTICE_ADDED, c_track(track, strings)),
+        Notice::Updated { track } => (JS_TRACK_NOTICE_UPDATED, c_track(track, strings)),
         Notice::Removed { id } => (
-            FT_TRACK_NOTICE_REMOVED,
-            Some(FtTrackOffer {
+            JS_TRACK_NOTICE_REMOVED,
+            Some(JsTrackOffer {
                 id: *id,
                 ..Default::default()
             }),
         ),
     };
     let Some(track) = track else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
-    *out = FtTrackNotice {
+    *out = JsTrackNotice {
         r#type,
         reserved: 0,
         track,
     };
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// # Safety
 /// `tracks` is live with serialized calls; pointers are valid and disjoint;
 /// handle outputs start null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_tracks_select(
-    tracks: *mut FtTracks,
-    selection: *const FtTrackSelection,
-    out_admission: *mut FtTrackAdmission,
+pub unsafe extern "C" fn js_tracks_select(
+    tracks: *mut JsTracks,
+    selection: *const JsTrackSelection,
+    out_admission: *mut JsTrackAdmission,
     out_position: *mut u32,
-    out_ring: *mut *mut FtPlaybackRing,
-    out_doorbell: *mut *mut FtPlaybackDoorbell,
-) -> FtStatus {
+    out_ring: *mut *mut JsPlaybackRing,
+    out_doorbell: *mut *mut JsPlaybackDoorbell,
+) -> JsStatus {
     // SAFETY: caller supplies valid, disjoint pointers.
     let (Some(tracks), Some(selection), Some(admission), Some(position), Some(ring), Some(doorbell)) = (
         unsafe { tracks.as_mut() },
@@ -800,25 +800,25 @@ pub unsafe extern "C" fn ft_tracks_select(
         unsafe { out_ring.as_mut() },
         unsafe { out_doorbell.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Ok(selection) = Selected::try_from(selection) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !ring.is_null() || !doorbell.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     match tracks.0.select(selection) {
         Ok(late) => {
             *admission = late.admission.into();
             *position = late.position as u32;
             if let Some(r) = late.playback {
-                emit(ring, FtPlaybackRing(r));
+                emit(ring, JsPlaybackRing(r));
             }
             if let Some(d) = late.doorbell {
-                emit(doorbell, FtPlaybackDoorbell(d));
+                emit(doorbell, JsPlaybackDoorbell(d));
             }
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }

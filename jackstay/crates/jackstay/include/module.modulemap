@@ -1,5 +1,5 @@
 module Jackstay {
-    header "capture_transfer.h"
+    header "jackstay.h"
     header "jackstay_ring.h"
     header "jackstay_input.h"
     header "jackstay_handshake.h"

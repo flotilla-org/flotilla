@@ -10,31 +10,31 @@ use std::{
     },
 };
 
-use super::{FtAcquisitionConsumer, status};
+use super::{JsAcquisitionConsumer, status};
 use crate::{
     acquisition::{arena::ConfigurationInstall, socket::CpuSetupClient},
     ffi::*,
-    ffi_local::{FtLocalConnection, take_connection},
+    ffi_local::{JsLocalConnection, take_connection},
 };
 
-pub struct FtCpuAcquisitionConnection {
+pub struct JsCpuAcquisitionConnection {
     client: Mutex<CpuSetupClient>,
     shutdown: crate::local::ShutdownHandle,
     cancelled: AtomicBool,
 }
 
-impl FtCpuAcquisitionConnection {
+impl JsCpuAcquisitionConnection {
     // A completed operation keeps its result, even if cancellation arrives
     // before we return it. Cancellation interrupts failures and future calls;
     // it cannot undo an installed configuration or a transferred consumer.
-    fn with_client<T>(&self, operation: impl FnOnce(&mut CpuSetupClient) -> Result<T, FtStatus>) -> Result<T, FtStatus> {
+    fn with_client<T>(&self, operation: impl FnOnce(&mut CpuSetupClient) -> Result<T, JsStatus>) -> Result<T, JsStatus> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(FT_STATUS_CANCELLED);
+            return Err(JS_STATUS_CANCELLED);
         }
-        let mut client = self.client.lock().map_err(|_| FT_STATUS_ERROR)?;
+        let mut client = self.client.lock().map_err(|_| JS_STATUS_ERROR)?;
         operation(&mut client).map_err(|error| {
             if self.cancelled.load(Ordering::Acquire) {
-                FT_STATUS_CANCELLED
+                JS_STATUS_CANCELLED
             } else {
                 error
             }
@@ -61,30 +61,30 @@ impl FtCpuAcquisitionConnection {
 /// replay is allowed. After basic checks fd is consumed/set to -1 on all outcomes.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connection_create(fd: *mut i32, out: *mut *mut FtCpuAcquisitionConnection) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cpu_connection_create(fd: *mut i32, out: *mut *mut JsCpuAcquisitionConnection) -> JsStatus {
     // SAFETY: caller supplies valid disjoint writable storage.
     let (Some(fd), Some(out)) = (unsafe { fd.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if *fd < 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller transfers sole ownership and grants are bound to this peer.
     let Ok(stream) = (unsafe { super::setup_server::take_stream(fd) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     // SAFETY: caller guarantees the trusted producer and sole-recipient contract.
     let client = unsafe { CpuSetupClient::from_stream(stream) };
-    match FtCpuAcquisitionConnection::new(client) {
+    match JsCpuAcquisitionConnection::new(client) {
         Ok(connection) => {
             *out = Box::into_raw(Box::new(connection));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
-/// Own a connection from `ft_local_connect` (optionally after the track handshake)
+/// Own a connection from `js_local_connect` (optionally after the track handshake)
 /// for CPU setup. Its server was verified when connecting. No admission I/O
 /// happens until attach, so cancellation can be installed first.
 ///
@@ -94,30 +94,30 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connection_create(fd: *mut i32, out:
 /// producer; this process is the sole recipient of its grants (no forwarding or
 /// replay). After basic checks the connection is consumed/nulled on all outcomes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connection_create_local(
-    connection: *mut *mut FtLocalConnection,
-    out: *mut *mut FtCpuAcquisitionConnection,
-) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cpu_connection_create_local(
+    connection: *mut *mut JsLocalConnection,
+    out: *mut *mut JsCpuAcquisitionConnection,
+) -> JsStatus {
     // SAFETY: caller supplies valid disjoint writable storage.
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller transfers the exclusively owned connection handle.
     let Some(connection) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: local::connect verified the server; the caller guarantees the
     // trusted producer and sole-recipient contract.
     let client = unsafe { CpuSetupClient::from_stream(connection.stream) };
-    match FtCpuAcquisitionConnection::new(client) {
+    match JsCpuAcquisitionConnection::new(client) {
         Ok(connection) => {
             *out = Box::into_raw(Box::new(connection));
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
@@ -130,20 +130,20 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connection_create_local(
 /// Connection is live until this call returns. May run concurrently with other
 /// calls on the connection except destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connection_alive(connection: *const FtCpuAcquisitionConnection) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cpu_connection_alive(connection: *const JsCpuAcquisitionConnection) -> JsStatus {
     // SAFETY: caller keeps the handle alive for this call.
     let Some(connection) = (unsafe { connection.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if connection.cancelled.load(Ordering::Acquire) {
-        return FT_STATUS_CANCELLED;
+        return JS_STATUS_CANCELLED;
     }
     match connection.client.try_lock() {
-        Ok(client) if client.is_alive() => FT_STATUS_OK,
-        Ok(_) => FT_STATUS_CLOSED,
+        Ok(client) if client.is_alive() => JS_STATUS_OK,
+        Ok(_) => JS_STATUS_CLOSED,
         // A setup call owns the stream now; it reports failure itself.
-        Err(std::sync::TryLockError::WouldBlock) => FT_STATUS_OK,
-        Err(std::sync::TryLockError::Poisoned(_)) => FT_STATUS_ERROR,
+        Err(std::sync::TryLockError::WouldBlock) => JS_STATUS_OK,
+        Err(std::sync::TryLockError::Poisoned(_)) => JS_STATUS_ERROR,
     }
 }
 
@@ -154,22 +154,22 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connection_alive(connection: *const 
 /// and configuration operations; cancel may run concurrently. Imported maps and
 /// frames must never be forked, forwarded or replayed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_attach(
-    connection: *mut FtCpuAcquisitionConnection,
+pub unsafe extern "C" fn js_acquisition_cpu_attach(
+    connection: *mut JsCpuAcquisitionConnection,
     holding: u32,
-    out: *mut *mut FtAcquisitionConsumer,
-) -> FtStatus {
+    out: *mut *mut JsAcquisitionConsumer,
+) -> JsStatus {
     // SAFETY: caller supplies live connection and disjoint writable output.
     let (Some(connection), Some(out)) = (unsafe { connection.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if holding == 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
-    match connection.with_client(|client| client.attach(holding).map_err(|_| FT_STATUS_ERROR)) {
+    match connection.with_client(|client| client.attach(holding).map_err(|_| JS_STATUS_ERROR)) {
         Ok(consumer) => {
-            *out = FtAcquisitionConsumer::into_raw(consumer);
-            FT_STATUS_OK
+            *out = JsAcquisitionConsumer::into_raw(consumer);
+            JS_STATUS_OK
         }
         Err(status) => status,
     }
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn ft_acquisition_cpu_attach(
 /// Connection is null or live. May run concurrently with attach/configuration,
 /// but all calls must return before destroying the connection handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connection_cancel(connection: *const FtCpuAcquisitionConnection) {
+pub unsafe extern "C" fn js_acquisition_cpu_connection_cancel(connection: *const JsCpuAcquisitionConnection) {
     // SAFETY: caller keeps the handle alive until this operation returns.
     if let Some(connection) = unsafe { connection.as_ref() } {
         connection.cancelled.store(true, Ordering::Release);
@@ -198,26 +198,26 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connection_cancel(connection: *const
 /// obey the common sole-producer contract. Never fork/forward/replay mappings.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connect_session(
+pub unsafe extern "C" fn js_acquisition_cpu_connect_session(
     control_path: *const c_char,
     session_id: *const c_char,
     token: *const c_char,
     holding: u32,
-    out_connection: *mut *mut FtCpuAcquisitionConnection,
-    out_consumer: *mut *mut FtAcquisitionConsumer,
+    out_connection: *mut *mut JsCpuAcquisitionConnection,
+    out_consumer: *mut *mut JsAcquisitionConsumer,
     out_track: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     if control_path.is_null() || session_id.is_null() || holding == 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: output validity and exclusivity are caller obligations.
     let (Some(connection), Some(consumer), Some(track)) = (unsafe { out_connection.as_mut() }, unsafe { out_consumer.as_mut() }, unsafe {
         out_track.as_mut()
     }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !connection.is_null() || !consumer.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     *track = 0;
     // SAFETY: the caller supplies live NUL-terminated strings.
@@ -225,37 +225,37 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connect_session(
         unsafe { CStr::from_ptr(control_path) }.to_str(),
         unsafe { CStr::from_ptr(session_id) }.to_str(),
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let token = if token.is_null() {
         None
     } else {
         // SAFETY: non-null token is a live string for this call.
         let Ok(token) = unsafe { CStr::from_ptr(token) }.to_str() else {
-            return FT_STATUS_INVALID_ARGUMENT;
+            return JS_STATUS_INVALID_ARGUMENT;
         };
         Some(token.to_owned())
     };
     let Ok(mut info) = crate::daemon::get_session(control_path, session_id) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     info.bearer_token = token;
     // SAFETY: delegated to the caller's trusted daemon / sole-recipient contract.
     let Ok(client) = (unsafe { crate::daemon::open_cpu_setup(&info) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     // Allocate the shutdown descriptor before admission can create map owners.
-    let Ok(setup) = FtCpuAcquisitionConnection::new(client) else {
-        return FT_STATUS_ERROR;
+    let Ok(setup) = JsCpuAcquisitionConnection::new(client) else {
+        return JS_STATUS_ERROR;
     };
-    let admitted = match setup.with_client(|client| client.attach(holding).map_err(|_| FT_STATUS_ERROR)) {
+    let admitted = match setup.with_client(|client| client.attach(holding).map_err(|_| JS_STATUS_ERROR)) {
         Ok(consumer) => consumer,
         Err(status) => return status,
     };
     *track = info.track_id;
     *connection = Box::into_raw(Box::new(setup));
-    *consumer = FtAcquisitionConsumer::into_raw(admitted);
-    FT_STATUS_OK
+    *consumer = JsAcquisitionConsumer::into_raw(admitted);
+    JS_STATUS_OK
 }
 
 /// Install a pending CPU generation on this connection's existing consumer.
@@ -264,23 +264,23 @@ pub unsafe extern "C" fn ft_acquisition_cpu_connect_session(
 /// Handles belong to the matching setup. Consumer is exclusive. Serialize setup
 /// calls; connection cancellation may run concurrently.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_install_configuration(
-    connection: *mut FtCpuAcquisitionConnection,
-    consumer: *mut FtAcquisitionConsumer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cpu_install_configuration(
+    connection: *mut JsCpuAcquisitionConnection,
+    consumer: *mut JsAcquisitionConsumer,
+) -> JsStatus {
     // SAFETY: caller supplies live exclusive handles.
     let (Some(connection), Some(consumer)) = (unsafe { connection.as_ref() }, unsafe { consumer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match connection.with_client(|client| {
         client.install_configuration(&mut consumer.0).map_err(|error| match error {
             crate::acquisition::socket::SocketError::Arena(error) => status(error),
-            _ => FT_STATUS_ERROR,
+            _ => JS_STATUS_ERROR,
         })
     }) {
-        Ok(Some(ConfigurationInstall::Installed)) => FT_STATUS_OK,
-        Ok(Some(ConfigurationInstall::Stale)) => FT_STATUS_STALE,
-        Ok(None) => FT_STATUS_EMPTY,
+        Ok(Some(ConfigurationInstall::Installed)) => JS_STATUS_OK,
+        Ok(Some(ConfigurationInstall::Stale)) => JS_STATUS_STALE,
+        Ok(None) => JS_STATUS_EMPTY,
         Err(status) => status,
     }
 }
@@ -289,7 +289,7 @@ pub unsafe extern "C" fn ft_acquisition_cpu_install_configuration(
 /// Pointer is writable and exclusively owns its handle. No concurrent setup call
 /// may use it. Consumer and acquired-frame handles retain independent ownership.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cpu_connection_destroy(connection: *mut *mut FtCpuAcquisitionConnection) {
+pub unsafe extern "C" fn js_acquisition_cpu_connection_destroy(connection: *mut *mut JsCpuAcquisitionConnection) {
     // SAFETY: exclusive handle ownership is a caller obligation.
     if let Some(connection) = unsafe { connection.as_mut() }
         && !connection.is_null()
@@ -331,16 +331,16 @@ mod tests {
         let worker = thread::spawn(move || serve_cpu(server, served));
         // SAFETY: the conforming producer and recipient are in this process;
         // no grants or mappings are forwarded or inherited through fork.
-        let connection = FtCpuAcquisitionConnection::new(unsafe { CpuSetupClient::from_stream(client) }).unwrap();
+        let connection = JsCpuAcquisitionConnection::new(unsafe { CpuSetupClient::from_stream(client) }).unwrap();
         let mut consumer = connection
             .with_client(|client| {
-                let result = client.attach(1).map_err(|_| FT_STATUS_ERROR);
+                let result = client.attach(1).map_err(|_| JS_STATUS_ERROR);
                 assert!(result.is_ok());
                 if !replace {
                     // Place cancellation precisely after real admission completes,
                     // before the connection owner translates the result for C.
                     // SAFETY: shared cancellation borrows a live connection.
-                    unsafe { ft_acquisition_cpu_connection_cancel(&connection) };
+                    unsafe { js_acquisition_cpu_connection_cancel(&connection) };
                 }
                 result
             })
@@ -349,11 +349,11 @@ mod tests {
             producer.lock().unwrap().reconfigure_cpu(8).unwrap();
             let installed = connection
                 .with_client(|client| {
-                    let result = client.install_configuration(&mut consumer).map_err(|_| FT_STATUS_ERROR);
+                    let result = client.install_configuration(&mut consumer).map_err(|_| JS_STATUS_ERROR);
                     assert!(matches!(result, Ok(Some(ConfigurationInstall::Installed))));
                     // SAFETY: cancellation does not access the exclusively borrowed
                     // consumer and the connection remains alive through this call.
-                    unsafe { ft_acquisition_cpu_connection_cancel(&connection) };
+                    unsafe { js_acquisition_cpu_connection_cancel(&connection) };
                     result
                 })
                 .expect("completed replacement must retain its result");
@@ -361,7 +361,7 @@ mod tests {
         }
         assert_eq!(
             connection.with_client::<()>(|_| panic!("cancelled connection must not start more work")),
-            Err(FT_STATUS_CANCELLED)
+            Err(JS_STATUS_CANCELLED)
         );
         drop(consumer);
         drop(connection);

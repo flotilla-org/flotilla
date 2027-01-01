@@ -53,7 +53,7 @@ def sources(revision):
 def compatibility(jackstay):
     # Both belong to the tree's Jackstay: the C ABI to its library, and the
     # bridge's wire framing to jackstay-net, which crates/jackstay-bridge re-exports.
-    header = (jackstay / "crates/jackstay/include/capture_transfer.h").read_text()
+    header = (jackstay / "crates/jackstay/include/jackstay.h").read_text()
     wire = (jackstay / "crates/jackstay-net/src/wire.rs").read_text()
     def number(pattern, text):
         match = re.search(pattern, text)
@@ -62,8 +62,8 @@ def compatibility(jackstay):
         return int(match[1])
     return {
         "jackstay_c_abi": {
-            "major": number(r"#define\s+FT_ABI_VERSION_MAJOR\s+(\d+)", header),
-            "minor": number(r"#define\s+FT_ABI_VERSION_MINOR\s+(\d+)", header),
+            "major": number(r"#define\s+JS_ABI_VERSION_MAJOR\s+(\d+)", header),
+            "minor": number(r"#define\s+JS_ABI_VERSION_MINOR\s+(\d+)", header),
         },
         "jackstay_bridge_wire": number(r"pub const VERSION: u8 = (\d+);", wire),
     }

@@ -4,7 +4,7 @@
  * control page. The Rust implementation in src/control_page.rs mirrors these
  * structs and static-asserts every offset against the values documented here.
  * Producers and consumers in any language interoperate by agreeing on this
- * file alone; the function-call API lives in capture_transfer.h.
+ * file alone; the function-call API lives in jackstay.h.
  *
  * Layout of the control page (one shared-memory mapping):
  *

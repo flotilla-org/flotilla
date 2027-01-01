@@ -3,7 +3,7 @@ use std::{ffi::c_char, ptr, slice, str, time::Duration};
 
 use crate::{
     ffi::*,
-    ffi_local::{FtLocalConnection, take_connection},
+    ffi_local::{JsLocalConnection, take_connection},
     input::{
         transport::{Client, ConnectError, Server},
         *,
@@ -11,12 +11,12 @@ use crate::{
 };
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct FtInputGeometry {
+pub struct JsInputGeometry {
     pub revision: u64,
     pub width: f64,
     pub height: f64,
 }
-impl From<Geometry> for FtInputGeometry {
+impl From<Geometry> for JsInputGeometry {
     fn from(g: Geometry) -> Self {
         Self {
             revision: g.revision,
@@ -25,8 +25,8 @@ impl From<Geometry> for FtInputGeometry {
         }
     }
 }
-impl From<FtInputGeometry> for Geometry {
-    fn from(g: FtInputGeometry) -> Self {
+impl From<JsInputGeometry> for Geometry {
+    fn from(g: JsInputGeometry) -> Self {
         Self {
             revision: g.revision,
             width: g.width,
@@ -36,7 +36,7 @@ impl From<FtInputGeometry> for Geometry {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct FtInputConfig {
+pub struct JsInputConfig {
     pub modes: u32,
     pub capabilities: u32,
     pub max_events: u32,
@@ -45,9 +45,9 @@ pub struct FtInputConfig {
     pub idle_timeout_ms: u32,
     pub independent_contributions: u32,
     pub interaction_cancel: u32,
-    pub geometry: FtInputGeometry,
+    pub geometry: JsInputGeometry,
 }
-impl From<Config> for FtInputConfig {
+impl From<Config> for JsInputConfig {
     fn from(c: Config) -> Self {
         Self {
             modes: c.modes,
@@ -64,7 +64,7 @@ impl From<Config> for FtInputConfig {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FtInputEvent {
+pub struct JsInputEvent {
     pub kind: u32,
     pub action: u32,
     pub key_kind: u32,
@@ -84,7 +84,7 @@ pub struct FtInputEvent {
     pub scroll_momentum_phase: u32,
     pub scroll_inverted_from_device: u32,
 }
-impl Default for FtInputEvent {
+impl Default for JsInputEvent {
     fn default() -> Self {
         Self {
             kind: 0,
@@ -110,7 +110,7 @@ impl Default for FtInputEvent {
 }
 #[repr(C)]
 #[derive(Default)]
-pub struct FtInputOperation {
+pub struct JsInputOperation {
     pub controller: u64,
     pub epoch: u64,
     pub sequence: u64,
@@ -118,43 +118,43 @@ pub struct FtInputOperation {
     pub reason: u32,
     pub mode: u32,
     pub reserved: u32,
-    pub event: FtInputEvent,
+    pub event: JsInputEvent,
 }
 #[repr(C)]
 #[derive(Default)]
-pub struct FtInputStatus {
+pub struct JsInputStatus {
     pub kind: u32,
     pub result: i32,
     pub sequence: u64,
     pub epoch: u64,
     pub reason: u32,
     pub clean: u32,
-    pub geometry: FtInputGeometry,
+    pub geometry: JsInputGeometry,
 }
-pub struct FtInputTarget(pub(crate) Target);
-pub struct FtInputServer {
+pub struct JsInputTarget(pub(crate) Target);
+pub struct JsInputServer {
     pub(crate) _server: Server,
 }
-pub struct FtInputClient(pub(crate) Client);
-/// A superseded-motion count in `FtInputStatus::sequence`, matching the C header.
-pub const FT_INPUT_COALESCED: u32 = 5;
-pub struct FtInputWork {
+pub struct JsInputClient(pub(crate) Client);
+/// A superseded-motion count in `JsInputStatus::sequence`, matching the C header.
+pub const JS_INPUT_COALESCED: u32 = 5;
+pub struct JsInputWork {
     target: Target,
     work: Work,
 }
-pub(crate) fn status(e: Error) -> FtStatus {
+pub(crate) fn status(e: Error) -> JsStatus {
     match e {
-        Error::Invalid => FT_STATUS_INVALID_ARGUMENT,
-        Error::Unsupported => FT_STATUS_UNSUPPORTED,
-        Error::Busy => FT_STATUS_DRAINING,
-        Error::Closed => FT_STATUS_CLOSED,
-        Error::Stale => FT_STATUS_STALE,
-        Error::Overflow => FT_STATUS_CAPACITY,
-        Error::CleanupFailed => FT_STATUS_RECOVERY_REQUIRED,
+        Error::Invalid => JS_STATUS_INVALID_ARGUMENT,
+        Error::Unsupported => JS_STATUS_UNSUPPORTED,
+        Error::Busy => JS_STATUS_DRAINING,
+        Error::Closed => JS_STATUS_CLOSED,
+        Error::Stale => JS_STATUS_STALE,
+        Error::Overflow => JS_STATUS_CAPACITY,
+        Error::CleanupFailed => JS_STATUS_RECOVERY_REQUIRED,
     }
 }
-fn result(r: Result<(), Error>) -> FtStatus {
-    r.map_or_else(status, |_| FT_STATUS_OK)
+fn result(r: Result<(), Error>) -> JsStatus {
+    r.map_or_else(status, |_| JS_STATUS_OK)
 }
 pub(crate) fn mode(v: u32) -> Option<Mode> {
     match v {
@@ -208,7 +208,7 @@ fn action_code(a: Action) -> u32 {
         Action::Repeat => 3,
     }
 }
-pub(crate) unsafe fn event(e: &FtInputEvent) -> Result<Event, Error> {
+pub(crate) unsafe fn event(e: &JsInputEvent) -> Result<Event, Error> {
     if e.kind != 5 && (e.scroll_phase != 0 || e.scroll_momentum_phase != 0 || e.scroll_inverted_from_device != 0) {
         return Err(Error::Invalid);
     }
@@ -293,8 +293,8 @@ pub(crate) unsafe fn event(e: &FtInputEvent) -> Result<Event, Error> {
         _ => return Err(Error::Invalid),
     })
 }
-fn describe(e: &Event) -> FtInputEvent {
-    let mut out = FtInputEvent::default();
+fn describe(e: &Event) -> JsInputEvent {
+    let mut out = JsInputEvent::default();
     let position = match e {
         Event::Key {
             press,
@@ -386,7 +386,7 @@ fn describe(e: &Event) -> FtInputEvent {
 /// # Safety
 /// `out` is null or writable, correctly aligned storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_config_default(out: *mut FtInputConfig) {
+pub unsafe extern "C" fn js_input_config_default(out: *mut JsInputConfig) {
     if let Some(out) = unsafe { out.as_mut() } {
         *out = Config::default().into();
     }
@@ -394,12 +394,12 @@ pub unsafe extern "C" fn ft_input_config_default(out: *mut FtInputConfig) {
 /// # Safety
 /// Config is readable; out is writable and null. Arguments are disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_create(config: *const FtInputConfig, out: *mut *mut FtInputTarget) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_create(config: *const JsInputConfig, out: *mut *mut JsInputTarget) -> JsStatus {
     let (Some(c), Some(out)) = (unsafe { config.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() || c.independent_contributions > 1 || c.interaction_cancel > 1 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let c = Config {
         modes: c.modes,
@@ -414,8 +414,8 @@ pub unsafe extern "C" fn ft_input_target_create(config: *const FtInputConfig, ou
     };
     match Target::new(c) {
         Ok(t) => {
-            *out = Box::into_raw(Box::new(FtInputTarget(t)));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsInputTarget(t)));
+            JS_STATUS_OK
         }
         Err(e) => status(e),
     }
@@ -425,22 +425,22 @@ pub unsafe extern "C" fn ft_input_target_create(config: *const FtInputConfig, ou
 /// After basic checks, fd is consumed on every outcome. Arguments are disjoint.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_serve(target: *mut FtInputTarget, fd: *mut i32, out: *mut *mut FtInputServer) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_serve(target: *mut JsInputTarget, fd: *mut i32, out: *mut *mut JsInputServer) -> JsStatus {
     let (Some(t), Some(fd), Some(out)) = (unsafe { target.as_ref() }, unsafe { fd.as_mut() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if *fd < 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Ok(stream) = (unsafe { crate::ffi_acquisition::setup_server::take_stream(fd) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     match Server::start(t.0.clone(), stream) {
         Ok(s) => {
-            *out = Box::into_raw(Box::new(FtInputServer { _server: s }));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsInputServer { _server: s }));
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 /// Serve input on a Local Endpoint connection the host accepted and authorized.
@@ -449,54 +449,54 @@ pub unsafe extern "C" fn ft_input_target_serve(target: *mut FtInputTarget, fd: *
 /// handle; out is writable and null. After basic checks the connection is
 /// consumed and nulled on every outcome. Arguments are disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_serve_local(
-    target: *mut FtInputTarget,
-    connection: *mut *mut FtLocalConnection,
-    out: *mut *mut FtInputServer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_serve_local(
+    target: *mut JsInputTarget,
+    connection: *mut *mut JsLocalConnection,
+    out: *mut *mut JsInputServer,
+) -> JsStatus {
     let (Some(t), Some(out)) = (unsafe { target.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Some(connection) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     match Server::start(t.0.clone(), connection.stream) {
         Ok(s) => {
-            *out = Box::into_raw(Box::new(FtInputServer { _server: s }));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsInputServer { _server: s }));
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 /// # Safety
 /// Target is live, out writable and null. Host continues pumping during cleanup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_next(target: *mut FtInputTarget, out: *mut *mut FtInputWork) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_next(target: *mut JsInputTarget, out: *mut *mut JsInputWork) -> JsStatus {
     let (Some(t), Some(out)) = (unsafe { target.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     match t.0.next() {
         Some(work) => {
-            *out = Box::into_raw(Box::new(FtInputWork { target: t.0.clone(), work }));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsInputWork { target: t.0.clone(), work }));
+            JS_STATUS_OK
         }
-        None => FT_STATUS_EMPTY,
+        None => JS_STATUS_EMPTY,
     }
 }
 /// # Safety
 /// Work is live; out writable and disjoint. Returned text borrows work.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_work_describe(work: *const FtInputWork, out: *mut FtInputOperation) -> FtStatus {
+pub unsafe extern "C" fn js_input_work_describe(work: *const JsInputWork, out: *mut JsInputOperation) -> JsStatus {
     let (Some(w), Some(out)) = (unsafe { work.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    *out = FtInputOperation {
+    *out = JsInputOperation {
         mode: w.work.mode.bit(),
         controller: w.work.controller,
         epoch: w.work.epoch,
@@ -514,17 +514,17 @@ pub unsafe extern "C" fn ft_input_work_describe(work: *const FtInputWork, out: *
             out.reason = reason(*r);
         }
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 /// # Safety
 /// Work points to a live, exclusively owned handle. Valid outcome consumes it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_work_complete(work: *mut *mut FtInputWork, value: u32) -> FtStatus {
+pub unsafe extern "C" fn js_input_work_complete(work: *mut *mut JsInputWork, value: u32) -> JsStatus {
     let (Some(slot), Some(outcome)) = (unsafe { work.as_mut() }, outcome(value)) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if slot.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller transfers this unique allocation; null the owning slot.
     let w = unsafe { Box::from_raw(std::mem::replace(slot, ptr::null_mut())) };
@@ -533,43 +533,43 @@ pub unsafe extern "C" fn ft_input_work_complete(work: *mut *mut FtInputWork, val
 /// # Safety
 /// Target is live and geometry readable; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_geometry(target: *mut FtInputTarget, g: *const FtInputGeometry) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_geometry(target: *mut JsInputTarget, g: *const JsInputGeometry) -> JsStatus {
     let (Some(t), Some(g)) = (unsafe { target.as_ref() }, unsafe { g.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     result(t.0.set_geometry((*g).into()))
 }
 /// # Safety
 /// Target is live; host has independently resolved failed executor cleanup.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_resolve(target: *mut FtInputTarget) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_resolve(target: *mut JsInputTarget) -> JsStatus {
     let Some(t) = (unsafe { target.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     result(t.0.resolve_failed_cleanup())
 }
 /// # Safety
 /// Target slot is writable and owns its handle; no concurrent calls on destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_target_destroy(target: *mut *mut FtInputTarget) -> FtStatus {
+pub unsafe extern "C" fn js_input_target_destroy(target: *mut *mut JsInputTarget) -> JsStatus {
     let Some(slot) = (unsafe { target.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    let Some(t) = (unsafe { slot.as_ref() }) else { return FT_STATUS_OK };
+    let Some(t) = (unsafe { slot.as_ref() }) else { return JS_STATUS_OK };
     if t.0.failed() {
-        return FT_STATUS_RECOVERY_REQUIRED;
+        return JS_STATUS_RECOVERY_REQUIRED;
     }
     if !t.0.idle() {
-        return FT_STATUS_DRAINING;
+        return JS_STATUS_DRAINING;
     }
     // SAFETY: idle target, sole C owner; workers retain independent Rust references.
     drop(unsafe { Box::from_raw(std::mem::replace(slot, ptr::null_mut())) });
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 /// # Safety
 /// Slot is writable and exclusively owns a server handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_server_destroy(server: *mut *mut FtInputServer) {
+pub unsafe extern "C" fn js_input_server_destroy(server: *mut *mut JsInputServer) {
     if let Some(slot) = unsafe { server.as_mut() }
         && !slot.is_null()
     {
@@ -581,26 +581,26 @@ pub unsafe extern "C" fn ft_input_server_destroy(server: *mut *mut FtInputServer
 /// fd after basic checks on every outcome. Blocks for bounded admission.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_connect(fd: *mut i32, value: u32, out: *mut *mut FtInputClient) -> FtStatus {
+pub unsafe extern "C" fn js_input_client_connect(fd: *mut i32, value: u32, out: *mut *mut JsInputClient) -> JsStatus {
     let (Some(fd), Some(mode), Some(out)) = (unsafe { fd.as_mut() }, mode(value), unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if *fd < 0 || !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Ok(stream) = (unsafe { crate::ffi_acquisition::setup_server::take_stream(fd) }) else {
-        return FT_STATUS_ERROR;
+        return JS_STATUS_ERROR;
     };
     connect_client(stream, mode, out)
 }
-fn connect_client(stream: crate::local::Stream, mode: Mode, out: &mut *mut FtInputClient) -> FtStatus {
+fn connect_client(stream: crate::local::Stream, mode: Mode, out: &mut *mut JsInputClient) -> JsStatus {
     match Client::connect(stream, mode) {
         Ok(c) => {
-            *out = Box::into_raw(Box::new(FtInputClient(c)));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsInputClient(c)));
+            JS_STATUS_OK
         }
         Err(ConnectError::Admission(e)) => status(e),
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 /// Request input control on a verified Local Endpoint connection.
@@ -609,52 +609,52 @@ fn connect_client(stream: crate::local::Stream, mode: Mode, out: &mut *mut FtInp
 /// writable and null. After basic checks the connection is consumed and nulled
 /// on every outcome. Blocks for bounded admission.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_connect_local(
-    connection: *mut *mut FtLocalConnection,
+pub unsafe extern "C" fn js_input_client_connect_local(
+    connection: *mut *mut JsLocalConnection,
     value: u32,
-    out: *mut *mut FtInputClient,
-) -> FtStatus {
+    out: *mut *mut JsInputClient,
+) -> JsStatus {
     let (Some(mode), Some(out)) = (mode(value), unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let Some(connection) = (unsafe { take_connection(connection) }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     connect_client(connection.stream, mode, out)
 }
 /// # Safety
 /// Client is live; all output pointers are writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_describe(
-    client: *const FtInputClient,
-    out: *mut FtInputConfig,
+pub unsafe extern "C" fn js_input_client_describe(
+    client: *const JsInputClient,
+    out: *mut JsInputConfig,
     controller: *mut u64,
     epoch: *mut u64,
-) -> FtStatus {
+) -> JsStatus {
     let (Some(c), Some(out), Some(id), Some(epoch)) = (
         unsafe { client.as_ref() },
         unsafe { out.as_mut() },
         unsafe { controller.as_mut() },
         unsafe { epoch.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let w = c.0.welcome();
     *out = w.config.into();
     *id = w.controller;
     *epoch = w.epoch;
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 /// # Safety
 /// Client/event are live; text buffer readable for text_len; sequence writable and
 /// disjoint. Event and text are copied before returning.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_send(client: *mut FtInputClient, e: *const FtInputEvent, sequence: *mut u64) -> FtStatus {
+pub unsafe extern "C" fn js_input_client_send(client: *mut JsInputClient, e: *const JsInputEvent, sequence: *mut u64) -> JsStatus {
     let (Some(c), Some(e), Some(sequence)) = (unsafe { client.as_ref() }, unsafe { e.as_ref() }, unsafe { sequence.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let e = match unsafe { event(e) } {
         Ok(e) => e,
@@ -663,7 +663,7 @@ pub unsafe extern "C" fn ft_input_client_send(client: *mut FtInputClient, e: *co
     match c.0.send(e) {
         Ok(s) => {
             *sequence = s;
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(e) => status(e),
     }
@@ -671,15 +671,15 @@ pub unsafe extern "C" fn ft_input_client_send(client: *mut FtInputClient, e: *co
 /// # Safety
 /// Client is live; out writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_poll(client: *mut FtInputClient, out: *mut FtInputStatus) -> FtStatus {
+pub unsafe extern "C" fn js_input_client_poll(client: *mut JsInputClient, out: *mut JsInputStatus) -> JsStatus {
     let (Some(c), Some(out)) = (unsafe { client.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    let Some(s) = c.0.poll() else { return FT_STATUS_EMPTY };
-    *out = FtInputStatus::default();
+    let Some(s) = c.0.poll() else { return JS_STATUS_EMPTY };
+    *out = JsInputStatus::default();
     match s {
         Status::Coalesced { count } => {
-            out.kind = FT_INPUT_COALESCED;
+            out.kind = JS_INPUT_COALESCED;
             out.sequence = count;
         }
         Status::Completed { sequence, outcome } => {
@@ -703,21 +703,21 @@ pub unsafe extern "C" fn ft_input_client_poll(client: *mut FtInputClient, out: *
             out.clean = u32::from(clean);
         }
     }
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 /// # Safety
 /// Client is live; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_reset(client: *mut FtInputClient) -> FtStatus {
+pub unsafe extern "C" fn js_input_client_reset(client: *mut JsInputClient) -> JsStatus {
     let Some(c) = (unsafe { client.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     result(c.0.reset())
 }
 /// # Safety
 /// Client is null or live; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_close(client: *mut FtInputClient) {
+pub unsafe extern "C" fn js_input_client_close(client: *mut JsInputClient) {
     if let Some(c) = unsafe { client.as_ref() } {
         c.0.close();
     }
@@ -725,7 +725,7 @@ pub unsafe extern "C" fn ft_input_client_close(client: *mut FtInputClient) {
 /// # Safety
 /// Client is null or live; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_finish(client: *mut FtInputClient) {
+pub unsafe extern "C" fn js_input_client_finish(client: *mut JsInputClient) {
     if let Some(c) = unsafe { client.as_ref() } {
         c.0.finish();
     }
@@ -733,13 +733,13 @@ pub unsafe extern "C" fn ft_input_client_finish(client: *mut FtInputClient) {
 /// # Safety
 /// Client is null or live; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_unsettled(client: *const FtInputClient) -> u64 {
+pub unsafe extern "C" fn js_input_client_unsettled(client: *const JsInputClient) -> u64 {
     unsafe { client.as_ref() }.map_or(0, |c| c.0.unsettled())
 }
 /// # Safety
 /// Slot is writable and exclusively owns its client handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_client_destroy(client: *mut *mut FtInputClient) {
+pub unsafe extern "C" fn js_input_client_destroy(client: *mut *mut JsInputClient) {
     if let Some(slot) = unsafe { client.as_mut() }
         && !slot.is_null()
     {
@@ -750,9 +750,9 @@ pub unsafe extern "C" fn ft_input_client_destroy(client: *mut *mut FtInputClient
 /// # Safety
 /// Server is live; destruction cannot race this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_input_server_poll(server: *const FtInputServer) -> FtStatus {
+pub unsafe extern "C" fn js_input_server_poll(server: *const JsInputServer) -> JsStatus {
     let Some(s) = (unsafe { server.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    if s._server.finished() { FT_STATUS_OK } else { FT_STATUS_EMPTY }
+    if s._server.finished() { JS_STATUS_OK } else { JS_STATUS_EMPTY }
 }

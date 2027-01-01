@@ -19,7 +19,7 @@ use jackstay::{
     frame::{ColorSpace, PixelFormat, Readiness},
     native::macos::{ConsumerFence, linked::MetalImages},
 };
-use jackstay_frame::linked::{Failure, Image, LinkedSource, Request, Source, abi::FT_NATIVE_HANDLE_MTL_TEXTURE};
+use jackstay_frame::linked::{Failure, Image, LinkedSource, Request, Source, abi::JS_NATIVE_HANDLE_MTL_TEXTURE};
 use jackstay_wgpu::linked::{Arrangement, Gpu, Images};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{
@@ -116,7 +116,7 @@ struct Reading {
 impl Metal {
     /// Submit a reading of the frame, and give the value its end signals.
     fn read(&mut self, frame: &NativeFrame) -> (Reading, u64) {
-        assert_eq!(frame.handle_kind, FT_NATIVE_HANDLE_MTL_TEXTURE);
+        assert_eq!(frame.handle_kind, JS_NATIVE_HANDLE_MTL_TEXTURE);
         let (width, height) = (frame.info.width as usize, frame.info.height as usize);
         // SAFETY: a held linked frame's texture is live.
         let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };

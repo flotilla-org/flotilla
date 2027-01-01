@@ -13,14 +13,14 @@ pub const NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET: u32 = 2;
 /// [`WindowsNativeAttachRequest`] line, reads one [`WindowsNativeAttachReply`]
 /// line, and the same connection then carries Jackstay's D3D11 setup
 /// (`serve_d3d11`) or CPU setup (`serve_cpu`), as the reply names. This is a
-/// Porthole value: Jackstay's C `ft_native_attach_descriptor` has no Windows
+/// Porthole value: Jackstay's C `js_native_attach_descriptor` has no Windows
 /// transport.
 pub const NATIVE_ATTACH_TRANSPORT_WINDOWS_LOCAL_ENDPOINT: u32 = 3;
 
 /// How a consumer reaches a native capture session.
 /// Present only on native sessions; its absence means the CPU-shm fd-socket
 /// path (`fd_socket_path`) applies. On macOS and Linux the transport and
-/// endpoint map directly to `ft_native_attach_descriptor`: macOS uses XPC with
+/// endpoint map directly to `js_native_attach_descriptor`: macOS uses XPC with
 /// the Mach service name as endpoint, Linux uses a Unix-domain socket path.
 /// Windows uses a Local Endpoint name
 /// ([`NATIVE_ATTACH_TRANSPORT_WINDOWS_LOCAL_ENDPOINT`]). `attach_token` is a

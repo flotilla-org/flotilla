@@ -246,7 +246,7 @@ static void native_failure_handling(void) {
   wh_js_connect(s, false);
   WH_JS_State state = {0};
   char expected[64];
-  snprintf(expected, sizeof(expected), "setup %d", FT_STATUS_UNSUPPORTED);
+  snprintf(expected, sizeof(expected), "setup %d", JS_STATUS_UNSUPPORTED);
   for (unsigned i = 0; i < 1000; ++i) {
     wh_js_snapshot(s, &state, 0, 0);
     if (strstr(state.media_status, expected))
@@ -361,18 +361,18 @@ static int session_main(int argc, char **argv) {
     assert(state.ready && !strcmp(state.window_title, "Navigation producer"));
     assert(!strcmp(state.url, "https://example.test/current"));
     assert(state.can_go_back && !state.can_go_forward);
-    assert(state.navigation_capabilities & (1u << (FT_AFF_NAVIGATION_LOAD - 1)));
+    assert(state.navigation_capabilities & (1u << (JS_AFF_NAVIGATION_LOAD - 1)));
     wh_js_present(session, 200, 150, 2.0, true, false);
     AWAIT(state.width == 400 && state.height == 300);
-    assert(wh_js_navigate(session, FT_AFF_NAVIGATION_LOAD, "https://example.test/next"));
+    assert(wh_js_navigate(session, JS_AFF_NAVIGATION_LOAD, "https://example.test/next"));
     AWAIT(!strcmp(state.url, "https://example.test/next"));
-    assert(wh_js_navigate(session, FT_AFF_NAVIGATION_BACK, 0));
+    assert(wh_js_navigate(session, JS_AFF_NAVIGATION_BACK, 0));
     AWAIT(!state.can_go_back && state.can_go_forward);
-    assert(!wh_js_navigate(session, FT_AFF_NAVIGATION_LOAD, ""));
+    assert(!wh_js_navigate(session, JS_AFF_NAVIGATION_LOAD, ""));
     assert(!wh_js_navigate(session, 99, 0));
     static char long_url[70000];
     memset(long_url, 'a', sizeof long_url - 1);
-    assert(!wh_js_navigate(session, FT_AFF_NAVIGATION_LOAD, long_url));
+    assert(!wh_js_navigate(session, JS_AFF_NAVIGATION_LOAD, long_url));
 #undef AWAIT
     wh_js_stop(session);
     wait_state(session, 2);
@@ -410,24 +410,24 @@ static int session_main(int argc, char **argv) {
   wh_js_snapshot(session, &state, &frame, 0);
   assert(frame.pixels && frame.width && frame.height);
   wh_js_pixels_free(frame.pixels);
-  ft_input_event key = {.kind = FT_INPUT_KEY,
-                        .action = FT_INPUT_DOWN,
-                        .key_kind = FT_INPUT_PHYSICAL_KEY,
+  js_input_event key = {.kind = JS_INPUT_KEY,
+                        .action = JS_INPUT_DOWN,
+                        .key_kind = JS_INPUT_PHYSICAL_KEY,
                         .press = 1};
   strcpy(key.key, "KeyA");
   assert(!wh_js_send(session, &key)); // observation cannot emit input
   wh_js_focus(session, true);
   assert(wh_js_send(session, &key));
-  key.action = FT_INPUT_REPEAT;
+  key.action = JS_INPUT_REPEAT;
   assert(wh_js_send(session, &key));
-  key.action = FT_INPUT_UP;
+  key.action = JS_INPUT_UP;
   assert(wh_js_send(session, &key));
-  ft_input_event text = {.kind = FT_INPUT_TEXT,
+  js_input_event text = {.kind = JS_INPUT_TEXT,
                          .text = (const uint8_t *)"Hello \xc3\xa9",
                          .text_len = 8};
   assert(wh_js_send(session, &text));
-  ft_input_event button = {.kind = FT_INPUT_BUTTON,
-                           .action = FT_INPUT_DOWN,
+  js_input_event button = {.kind = JS_INPUT_BUTTON,
+                           .action = JS_INPUT_DOWN,
                            .button = 1,
                            .geometry_revision = state.input.geometry.revision,
                            .x = 12,
@@ -439,7 +439,7 @@ static int session_main(int argc, char **argv) {
   assert(state.control); // reset retains assignment
   assert(!wh_js_send(session, &text));
   wh_js_focus(session, true);
-  key.action = FT_INPUT_DOWN;
+  key.action = JS_INPUT_DOWN;
   key.press = 2;
   assert(wh_js_send(session, &key));
   wait_source("await-key-down");

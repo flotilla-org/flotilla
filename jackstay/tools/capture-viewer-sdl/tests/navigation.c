@@ -46,7 +46,7 @@ int main(void) {
   SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE); assert(renderer);
   viewer_input input = {0};
   viewer_affordances a = {.window = window, .renderer = renderer, .input = &input};
-  ft_aff_snapshot s = {.domain = FT_AFF_DOMAIN_NAVIGATION, .navigation = {
+  js_aff_snapshot s = {.domain = JS_AFF_DOMAIN_NAVIGATION, .navigation = {
     .url = {.present = 1, .value = {.data = (const uint8_t *)"https://example.test", .len = 20}}, .capabilities = 16}};
   /* Duplicate snapshots, withdrawal, and re-publication preserve content size
    * and do not turn resize acknowledgements into user ownership. */

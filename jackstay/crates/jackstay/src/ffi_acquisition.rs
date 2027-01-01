@@ -18,18 +18,18 @@ use crate::{
     linked::LinkedLease,
 };
 
-pub const FT_ACQUIRE_LATEST: u32 = 1;
-pub const FT_ACQUIRE_NEXT: u32 = 2;
-pub const FT_ACQUIRE_EXACT: u32 = 3;
-pub const FT_WAIT_DATA: u32 = 1;
-pub const FT_WAIT_CAPACITY: u32 = 2;
-pub const FT_WAIT_ALL: u32 = 3;
+pub const JS_ACQUIRE_LATEST: u32 = 1;
+pub const JS_ACQUIRE_NEXT: u32 = 2;
+pub const JS_ACQUIRE_EXACT: u32 = 3;
+pub const JS_WAIT_DATA: u32 = 1;
+pub const JS_WAIT_CAPACITY: u32 = 2;
+pub const JS_WAIT_ALL: u32 = 3;
 
-pub struct FtAcquisitionConsumer(ArenaConsumer);
+pub struct JsAcquisitionConsumer(ArenaConsumer);
 
-/// `ft_cpu_grant_descriptor` and `ft_cpu_configuration_descriptor`.
-pub type FtCpuGrantDescriptor = GrantDescriptor;
-pub type FtCpuConfigurationDescriptor = ConfigurationDescriptor;
+/// `js_cpu_grant_descriptor` and `js_cpu_configuration_descriptor`.
+pub type JsCpuGrantDescriptor = GrantDescriptor;
+pub type JsCpuConfigurationDescriptor = ConfigurationDescriptor;
 
 pub mod producer;
 
@@ -40,35 +40,35 @@ pub mod session;
 pub mod setup_server;
 
 /// An owned setup object crossing the C boundary: a file descriptor on POSIX,
-/// a `HANDLE` on Windows (`ft_os_object` in the header).
+/// a `HANDLE` on Windows (`js_os_object` in the header).
 #[cfg(unix)]
-pub type FtOsObject = i32;
+pub type JsOsObject = i32;
 /// An owned setup object crossing the C boundary: a file descriptor on POSIX,
-/// a `HANDLE` on Windows (`ft_os_object` in the header).
+/// a `HANDLE` on Windows (`js_os_object` in the header).
 #[cfg(windows)]
-pub type FtOsObject = *mut std::ffi::c_void;
+pub type JsOsObject = *mut std::ffi::c_void;
 
 /// The value a consumed object slot is set to: -1, or a null `HANDLE`.
 #[cfg(unix)]
-pub const FT_OS_OBJECT_NONE: FtOsObject = -1;
+pub const JS_OS_OBJECT_NONE: JsOsObject = -1;
 /// The value a consumed object slot is set to: -1, or a null `HANDLE`.
 #[cfg(windows)]
-pub const FT_OS_OBJECT_NONE: FtOsObject = ptr::null_mut();
+pub const JS_OS_OBJECT_NONE: JsOsObject = ptr::null_mut();
 
 #[cfg(unix)]
-fn invalid_object(object: FtOsObject) -> bool {
+fn invalid_object(object: JsOsObject) -> bool {
     object < 0
 }
 
 #[cfg(windows)]
-fn invalid_object(object: FtOsObject) -> bool {
+fn invalid_object(object: JsOsObject) -> bool {
     // Null and INVALID_HANDLE_VALUE (also the current-process pseudo handle).
     object.is_null() || object as isize == -1
 }
 
 /// # Safety
 /// `object` is a live object this process exclusively owns; ownership moves.
-unsafe fn own_object(object: FtOsObject) -> OwnedObject {
+unsafe fn own_object(object: JsOsObject) -> OwnedObject {
     // SAFETY: the caller transfers sole ownership of this live object.
     #[cfg(unix)]
     return unsafe { OwnedObject::from_raw_fd(object) };
@@ -77,9 +77,9 @@ unsafe fn own_object(object: FtOsObject) -> OwnedObject {
     return unsafe { OwnedObject::from_raw_handle(object) };
 }
 
-impl FtAcquisitionConsumer {
+impl JsAcquisitionConsumer {
     /// Transfer an admitted consumer to C. Destroy with
-    /// `ft_acquisition_consumer_destroy`; outstanding frames remain valid.
+    /// `js_acquisition_consumer_destroy`; outstanding frames remain valid.
     pub fn into_raw(consumer: ArenaConsumer) -> *mut Self {
         Box::into_raw(Box::new(Self(consumer)))
     }
@@ -87,14 +87,14 @@ impl FtAcquisitionConsumer {
 
 /// A frame its holder must release: a transport's lease on a slot, or a linked
 /// source's on an image. C sees one opaque handle for both.
-pub struct FtAcquiredFrame(Option<Held>);
+pub struct JsAcquiredFrame(Option<Held>);
 
 enum Held {
     Arena(FrameLease),
     Linked(LinkedLease),
 }
 
-impl FtAcquiredFrame {
+impl JsAcquiredFrame {
     pub(crate) fn linked(lease: LinkedLease) -> Self {
         Self(Some(Held::Linked(lease)))
     }
@@ -140,10 +140,10 @@ impl FtAcquiredFrame {
     }
 }
 
-pub struct FtAcquisitionCancellation(pub(crate) Cancellation);
-pub struct FtAcquisitionReleaseTimeline(ConsumerReleaseTimeline);
+pub struct JsAcquisitionCancellation(pub(crate) Cancellation);
+pub struct JsAcquisitionReleaseTimeline(ConsumerReleaseTimeline);
 
-impl FtAcquisitionReleaseTimeline {
+impl JsAcquisitionReleaseTimeline {
     /// Transfer an already registered, consumer-bound completion observer to C.
     pub fn into_raw(timeline: ConsumerReleaseTimeline) -> *mut Self {
         Box::into_raw(Box::new(Self(timeline)))
@@ -152,14 +152,14 @@ impl FtAcquisitionReleaseTimeline {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct FtAcquisitionRange {
+pub struct JsAcquisitionRange {
     pub first: u64,
     pub last: u64,
 }
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct FtAcquisitionEvents {
+pub struct JsAcquisitionEvents {
     pub data_cursor: u64,
     pub capacity_epoch: u64,
     pub reconfiguration_epoch: u64,
@@ -167,7 +167,7 @@ pub struct FtAcquisitionEvents {
     pub reserved: u32,
 }
 
-impl From<WaitEvents> for FtAcquisitionEvents {
+impl From<WaitEvents> for JsAcquisitionEvents {
     fn from(value: WaitEvents) -> Self {
         Self {
             data_cursor: value.data_cursor,
@@ -179,11 +179,11 @@ impl From<WaitEvents> for FtAcquisitionEvents {
     }
 }
 
-pub(crate) fn status(error: ArenaError) -> FtStatus {
+pub(crate) fn status(error: ArenaError) -> JsStatus {
     match error {
-        ArenaError::Closed => FT_STATUS_CLOSED,
-        ArenaError::Configuration(_) => FT_STATUS_INVALID_ARGUMENT,
-        _ => FT_STATUS_ERROR,
+        ArenaError::Closed => JS_STATUS_CLOSED,
+        ArenaError::Configuration(_) => JS_STATUS_INVALID_ARGUMENT,
+        _ => JS_STATUS_ERROR,
     }
 }
 
@@ -191,7 +191,7 @@ pub(crate) fn status(error: ArenaError) -> FtStatus {
 /// six owned setup objects (FDs, or Windows handles with the access listed in
 /// docs/design/acquisition-process-cleanup.md). After argument validation they
 /// are consumed on success OR failure, and their entries become
-/// [`FT_OS_OBJECT_NONE`]. No extra transport copies may remain.
+/// [`JS_OS_OBJECT_NONE`]. No extra transport copies may remain.
 ///
 /// # Safety
 /// The producer must obey ConsumerGrant::from_parts' shared-memory protocol.
@@ -200,35 +200,35 @@ pub(crate) fn status(error: ArenaError) -> FtStatus {
 /// must reference six distinct, exclusively owned live objects; `out` must
 /// point to null. All arguments must be non-aliasing and valid throughout.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_import_cpu(
-    descriptor: *const FtCpuGrantDescriptor,
-    fds: *mut FtOsObject,
-    out: *mut *mut FtAcquisitionConsumer,
-) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_import_cpu(
+    descriptor: *const JsCpuGrantDescriptor,
+    fds: *mut JsOsObject,
+    out: *mut *mut JsAcquisitionConsumer,
+) -> JsStatus {
     // SAFETY: caller supplies a live descriptor when non-null.
     let Some(descriptor) = (unsafe { descriptor.as_ref() }).cloned() else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if fds.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: caller supplies a valid output and a writable array of six FDs.
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: checked non-null; array size/alignment/lifetime are caller obligations.
-    let fds = unsafe { &mut *fds.cast::<[FtOsObject; 6]>() };
+    let fds = unsafe { &mut *fds.cast::<[JsOsObject; 6]>() };
     if fds
         .iter()
         .enumerate()
         .any(|(index, fd)| invalid_object(*fd) || fds[..index].contains(fd))
     {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
-    let owned = std::mem::replace(fds, [FT_OS_OBJECT_NONE; 6]).map(|fd| {
+    let owned = std::mem::replace(fds, [JS_OS_OBJECT_NONE; 6]).map(|fd| {
         // SAFETY: each live object is distinct and its sole ownership moves.
         unsafe { own_object(fd) }
     });
@@ -243,15 +243,15 @@ pub unsafe extern "C" fn ft_acquisition_import_cpu(
     });
     match result {
         Ok(consumer) => {
-            *out = FtAcquisitionConsumer::into_raw(consumer);
-            FT_STATUS_OK
+            *out = JsAcquisitionConsumer::into_raw(consumer);
+            JS_STATUS_OK
         }
         Err(error) => status(error),
     }
 }
 
 /// Install a single-use CPU replacement offer without changing incarnation or
-/// holding credit. Stale offers are disposed and return FT_STATUS_STALE.
+/// holding credit. Stale offers are disposed and return JS_STATUS_STALE.
 ///
 /// # Safety
 /// The producer, recipient and mapping lifetime must obey
@@ -259,26 +259,26 @@ pub unsafe extern "C" fn ft_acquisition_import_cpu(
 /// copies are allowed. `consumer` must be live and exclusively accessed;
 /// `descriptor` must be live and `fd` must point to two distinct exclusively
 /// owned live object. All arguments must be non-aliasing. After basic validation
-/// it is consumed on every outcome and its slot becomes [`FT_OS_OBJECT_NONE`].
+/// it is consumed on every outcome and its slot becomes [`JS_OS_OBJECT_NONE`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_install_cpu_configuration(
-    consumer: *mut FtAcquisitionConsumer,
-    descriptor: *const FtCpuConfigurationDescriptor,
-    fd: *mut FtOsObject,
-) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_install_cpu_configuration(
+    consumer: *mut JsAcquisitionConsumer,
+    descriptor: *const JsCpuConfigurationDescriptor,
+    fd: *mut JsOsObject,
+) -> JsStatus {
     // SAFETY: caller supplies a live descriptor when non-null.
     let Some(descriptor) = (unsafe { descriptor.as_ref() }).cloned() else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: validity, exclusivity and non-aliasing are caller obligations.
-    let (Some(consumer), Some(fd)) = (unsafe { consumer.as_mut() }, unsafe { fd.cast::<[FtOsObject; 2]>().as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+    let (Some(consumer), Some(fd)) = (unsafe { consumer.as_mut() }, unsafe { fd.cast::<[JsOsObject; 2]>().as_mut() }) else {
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if fd.iter().any(|object| invalid_object(*object)) || fd[0] == fd[1] {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: sole ownership of this live object is transferred exactly once.
-    let owned = std::mem::replace(fd, [FT_OS_OBJECT_NONE; 2]).map(|object| unsafe { own_object(object) });
+    let owned = std::mem::replace(fd, [JS_OS_OBJECT_NONE; 2]).map(|object| unsafe { own_object(object) });
     let is_cpu = descriptor.payload_capacity != 0;
     // SAFETY: this consumer is the intended recipient of the conforming
     // producer's single-use replacement as required by the caller contract.
@@ -289,8 +289,8 @@ pub unsafe extern "C" fn ft_acquisition_install_cpu_configuration(
         consumer.0.install_configuration(grant)
     });
     match result {
-        Ok(ConfigurationInstall::Installed) => FT_STATUS_OK,
-        Ok(ConfigurationInstall::Stale) => FT_STATUS_STALE,
+        Ok(ConfigurationInstall::Installed) => JS_STATUS_OK,
+        Ok(ConfigurationInstall::Stale) => JS_STATUS_STALE,
         Err(error) => status(error),
     }
 }
@@ -300,13 +300,13 @@ pub unsafe extern "C" fn ft_acquisition_install_cpu_configuration(
 /// # Safety
 /// `consumer` must be null or a live handle with exclusive access.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_relinquish_configuration(consumer: *mut FtAcquisitionConsumer) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_relinquish_configuration(consumer: *mut JsAcquisitionConsumer) -> JsStatus {
     // SAFETY: caller guarantees live handle and exclusive access.
     let Some(consumer) = (unsafe { consumer.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     consumer.0.relinquish_configuration();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Acquire latest/next after `cursor`, or exactly `cursor`. Miss and gap ranges
@@ -317,69 +317,69 @@ pub unsafe extern "C" fn ft_acquisition_relinquish_configuration(consumer: *mut 
 /// to a null handle. Outputs must not alias inputs or each other. Serialize all
 /// calls using the same consumer, including destruction.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_acquire(
-    consumer: *const FtAcquisitionConsumer,
+pub unsafe extern "C" fn js_acquisition_acquire(
+    consumer: *const JsAcquisitionConsumer,
     mode: u32,
     cursor: u64,
-    out: *mut *mut FtAcquiredFrame,
-    range: *mut FtAcquisitionRange,
-) -> FtStatus {
+    out: *mut *mut JsAcquiredFrame,
+    range: *mut JsAcquisitionRange,
+) -> JsStatus {
     // SAFETY: caller supplies valid, non-aliasing pointers as documented above.
     let (Some(consumer), Some(out), Some(range)) = (unsafe { consumer.as_ref() }, unsafe { out.as_mut() }, unsafe { range.as_mut() })
     else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
-    *range = FtAcquisitionRange::default();
+    *range = JsAcquisitionRange::default();
     let result = match mode {
-        FT_ACQUIRE_LATEST => consumer.0.acquire_latest(cursor),
-        FT_ACQUIRE_NEXT => consumer.0.acquire_next(cursor),
-        FT_ACQUIRE_EXACT => consumer.0.acquire_exact(cursor),
-        _ => return FT_STATUS_INVALID_ARGUMENT,
+        JS_ACQUIRE_LATEST => consumer.0.acquire_latest(cursor),
+        JS_ACQUIRE_NEXT => consumer.0.acquire_next(cursor),
+        JS_ACQUIRE_EXACT => consumer.0.acquire_exact(cursor),
+        _ => return JS_STATUS_INVALID_ARGUMENT,
     };
     match result {
         Ok(AcquireOutcome::Frame(frame)) => {
-            *out = Box::into_raw(Box::new(FtAcquiredFrame(Some(Held::Arena(frame)))));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsAcquiredFrame(Some(Held::Arena(frame)))));
+            JS_STATUS_OK
         }
-        Ok(AcquireOutcome::Empty) => FT_STATUS_EMPTY,
+        Ok(AcquireOutcome::Empty) => JS_STATUS_EMPTY,
         Ok(AcquireOutcome::Miss { cursor }) => {
-            *range = FtAcquisitionRange {
+            *range = JsAcquisitionRange {
                 first: cursor,
                 last: cursor,
             };
-            FT_STATUS_MISS
+            JS_STATUS_MISS
         }
         Ok(AcquireOutcome::Gap { first, last }) => {
-            *range = FtAcquisitionRange { first, last };
-            FT_STATUS_GAP
+            *range = JsAcquisitionRange { first, last };
+            JS_STATUS_GAP
         }
-        Ok(AcquireOutcome::HoldingLimit) => FT_STATUS_HOLDING_LIMIT,
-        Ok(AcquireOutcome::Reconfiguration) => FT_STATUS_RECONFIGURATION,
-        Ok(AcquireOutcome::Closed) => FT_STATUS_CLOSED,
+        Ok(AcquireOutcome::HoldingLimit) => JS_STATUS_HOLDING_LIMIT,
+        Ok(AcquireOutcome::Reconfiguration) => JS_STATUS_RECONFIGURATION,
+        Ok(AcquireOutcome::Closed) => JS_STATUS_CLOSED,
         Err(error) => status(error),
     }
 }
 
 /// Copy the full immutable descriptor, including producer readiness. A linked
-/// source's frame has none (`FT_STATUS_UNSUPPORTED`).
+/// source's frame has none (`JS_STATUS_UNSUPPORTED`).
 ///
 /// # Safety
 /// `frame` must be live and not concurrently released. `out` must be a writable,
 /// non-aliasing descriptor or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquired_frame_describe(frame: *const FtAcquiredFrame, out: *mut FrameDescriptor) -> FtStatus {
+pub unsafe extern "C" fn js_acquired_frame_describe(frame: *const JsAcquiredFrame, out: *mut FrameDescriptor) -> JsStatus {
     // SAFETY: pointer validity and exclusive output are caller obligations.
     let (Some(frame), Some(out)) = (unsafe { frame.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let Some(descriptor) = frame.descriptor() else {
-        return FT_STATUS_UNSUPPORTED;
+        return JS_STATUS_UNSUPPORTED;
     };
     *out = *descriptor;
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Borrow CPU bytes until immediate release or the declared deferred completion.
@@ -389,15 +389,15 @@ pub unsafe extern "C" fn ft_acquired_frame_describe(frame: *const FtAcquiredFram
 /// `frame` must be live and not concurrently released; outputs must be writable,
 /// non-aliasing pointers or null. Satisfy descriptor readiness before reading.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquired_frame_bytes(frame: *const FtAcquiredFrame, data: *mut *const u8, len: *mut usize) -> FtStatus {
+pub unsafe extern "C" fn js_acquired_frame_bytes(frame: *const JsAcquiredFrame, data: *mut *const u8, len: *mut usize) -> JsStatus {
     // SAFETY: caller guarantees validity and non-aliasing of these pointers.
     let (Some(frame), Some(data), Some(len)) = (unsafe { frame.as_ref() }, unsafe { data.as_mut() }, unsafe { len.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let bytes = frame.arena().map_or(&[][..], FrameLease::bytes);
     *data = if bytes.is_empty() { ptr::null() } else { bytes.as_ptr() };
     *len = bytes.len();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Release completed use and null the handle. Consumer liveness is irrelevant.
@@ -406,17 +406,17 @@ pub unsafe extern "C" fn ft_acquired_frame_bytes(frame: *const FtAcquiredFrame, 
 /// `frame` must point to an exclusively owned live handle or null. All use of its
 /// storage, including GPU work, must have finished before immediate release.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquired_frame_release(frame: *mut *mut FtAcquiredFrame) -> FtStatus {
+pub unsafe extern "C" fn js_acquired_frame_release(frame: *mut *mut JsAcquiredFrame) -> JsStatus {
     // SAFETY: caller guarantees pointer validity and sole ownership.
     let Some(frame) = (unsafe { frame.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if frame.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     // SAFETY: this pointer was returned by acquire and is consumed exactly once.
     drop(unsafe { Box::from_raw(std::mem::replace(frame, ptr::null_mut())) });
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Defer release to actual completion. Success nulls the handle; rejection
@@ -426,25 +426,25 @@ pub unsafe extern "C" fn ft_acquired_frame_release(frame: *mut *mut FtAcquiredFr
 /// Pointers must refer to live, non-aliasing handles with exclusive frame access.
 /// `value` must cover all outstanding use on the bound completion timeline.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquired_frame_defer_release(
-    frame: *mut *mut FtAcquiredFrame,
-    timeline: *const FtAcquisitionReleaseTimeline,
+pub unsafe extern "C" fn js_acquired_frame_defer_release(
+    frame: *mut *mut JsAcquiredFrame,
+    timeline: *const JsAcquisitionReleaseTimeline,
     value: u64,
-) -> FtStatus {
+) -> JsStatus {
     // SAFETY: pointer validity and exclusive frame access are caller obligations.
     let (Some(frame), Some(timeline)) = (unsafe { frame.as_mut() }, unsafe { timeline.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     // SAFETY: the caller owns this live frame exclusively.
     let Some(owner) = (unsafe { frame.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     let lease = match owner.0.take().expect("live C frame") {
         Held::Arena(lease) => lease,
         // Its session holds the timeline a linked frame is released on.
         held @ Held::Linked(_) => {
             owner.0 = Some(held);
-            return FT_STATUS_INVALID_ARGUMENT;
+            return JS_STATUS_INVALID_ARGUMENT;
         }
     };
     match lease.defer_release(&timeline.0, value) {
@@ -452,7 +452,7 @@ pub unsafe extern "C" fn ft_acquired_frame_defer_release(
             // SAFETY: the retirement owner now retains storage. Consume only
             // the empty C box, once, and invalidate the caller's handle.
             drop(unsafe { Box::from_raw(std::mem::replace(frame, ptr::null_mut())) });
-            FT_STATUS_OK
+            JS_STATUS_OK
         }
         Err(rejected) => {
             owner.0 = Some(Held::Arena(*rejected.frame));
@@ -466,13 +466,13 @@ pub unsafe extern "C" fn ft_acquired_frame_defer_release(
 /// # Safety
 /// Consumer must be live with serialized calls; `out` writable and non-aliasing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_snapshot(consumer: *const FtAcquisitionConsumer, out: *mut FtAcquisitionEvents) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_snapshot(consumer: *const JsAcquisitionConsumer, out: *mut JsAcquisitionEvents) -> JsStatus {
     // SAFETY: caller guarantees pointer validity and non-aliasing.
     let (Some(consumer), Some(out)) = (unsafe { consumer.as_ref() }, unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     *out = consumer.0.events().into();
-    FT_STATUS_OK
+    JS_STATUS_OK
 }
 
 /// Efficient wait. Reconfiguration and closure always wake; cancellation takes
@@ -482,14 +482,14 @@ pub unsafe extern "C" fn ft_acquisition_snapshot(consumer: *const FtAcquisitionC
 /// All pointers must be live and non-aliasing, with exclusive consumer access.
 /// Cancellation may run concurrently; its handle must outlive this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_wait(
-    consumer: *mut FtAcquisitionConsumer,
-    observed: *const FtAcquisitionEvents,
+pub unsafe extern "C" fn js_acquisition_wait(
+    consumer: *mut JsAcquisitionConsumer,
+    observed: *const JsAcquisitionEvents,
     interest: u32,
-    cancel: *const FtAcquisitionCancellation,
+    cancel: *const JsAcquisitionCancellation,
     timeout_ns: u64,
-    out: *mut FtAcquisitionEvents,
-) -> FtStatus {
+    out: *mut JsAcquisitionEvents,
+) -> JsStatus {
     // SAFETY: caller guarantees valid non-aliasing pointers and exclusive consumer.
     let (Some(consumer), Some(observed), Some(cancel), Some(out)) = (
         unsafe { consumer.as_mut() },
@@ -497,17 +497,17 @@ pub unsafe extern "C" fn ft_acquisition_wait(
         unsafe { cancel.as_ref() },
         unsafe { out.as_mut() },
     ) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    *out = FtAcquisitionEvents::default();
+    *out = JsAcquisitionEvents::default();
     if observed.closed > 1 || observed.reserved != 0 {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     let interest = match interest {
-        FT_WAIT_DATA => WaitInterest::DATA,
-        FT_WAIT_CAPACITY => WaitInterest::CAPACITY,
-        FT_WAIT_ALL => WaitInterest::ALL,
-        _ => return FT_STATUS_INVALID_ARGUMENT,
+        JS_WAIT_DATA => WaitInterest::DATA,
+        JS_WAIT_CAPACITY => WaitInterest::CAPACITY,
+        JS_WAIT_ALL => WaitInterest::ALL,
+        _ => return JS_STATUS_INVALID_ARGUMENT,
     };
     let observed = WaitEvents {
         data_cursor: observed.data_cursor,
@@ -519,10 +519,10 @@ pub unsafe extern "C" fn ft_acquisition_wait(
     match consumer.0.wait(observed, interest, &cancel.0, timeout) {
         Ok(WaitOutcome::Changed(events)) => {
             *out = events.into();
-            if events.closed { FT_STATUS_CLOSED } else { FT_STATUS_OK }
+            if events.closed { JS_STATUS_CLOSED } else { JS_STATUS_OK }
         }
-        Ok(WaitOutcome::Cancelled) => FT_STATUS_CANCELLED,
-        Ok(WaitOutcome::TimedOut) => FT_STATUS_TIMEOUT,
+        Ok(WaitOutcome::Cancelled) => JS_STATUS_CANCELLED,
+        Ok(WaitOutcome::TimedOut) => JS_STATUS_TIMEOUT,
         Err(error) => status(error),
     }
 }
@@ -532,20 +532,20 @@ pub unsafe extern "C" fn ft_acquisition_wait(
 /// # Safety
 /// `out` must be writable and contain a null handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cancellation_create(out: *mut *mut FtAcquisitionCancellation) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cancellation_create(out: *mut *mut JsAcquisitionCancellation) -> JsStatus {
     // SAFETY: caller guarantees a writable output pointer.
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
     if !out.is_null() {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     }
     match Cancellation::new() {
         Ok(cancel) => {
-            *out = Box::into_raw(Box::new(FtAcquisitionCancellation(cancel)));
-            FT_STATUS_OK
+            *out = Box::into_raw(Box::new(JsAcquisitionCancellation(cancel)));
+            JS_STATUS_OK
         }
-        Err(_) => FT_STATUS_ERROR,
+        Err(_) => JS_STATUS_ERROR,
     }
 }
 
@@ -554,12 +554,12 @@ pub unsafe extern "C" fn ft_acquisition_cancellation_create(out: *mut *mut FtAcq
 /// # Safety
 /// `cancel` must remain live throughout this call and all concurrent waits.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ft_acquisition_cancellation_cancel(cancel: *const FtAcquisitionCancellation) -> FtStatus {
+pub unsafe extern "C" fn js_acquisition_cancellation_cancel(cancel: *const JsAcquisitionCancellation) -> JsStatus {
     // SAFETY: caller guarantees the token's lifetime; Cancellation is Sync.
     let Some(cancel) = (unsafe { cancel.as_ref() }) else {
-        return FT_STATUS_INVALID_ARGUMENT;
+        return JS_STATUS_INVALID_ARGUMENT;
     };
-    cancel.0.cancel().map_or(FT_STATUS_ERROR, |()| FT_STATUS_OK)
+    cancel.0.cancel().map_or(JS_STATUS_ERROR, |()| JS_STATUS_OK)
 }
 
 macro_rules! destroy {
@@ -584,18 +584,18 @@ macro_rules! destroy {
 }
 
 destroy!(
-    ft_acquisition_consumer_destroy,
-    FtAcquisitionConsumer,
+    js_acquisition_consumer_destroy,
+    JsAcquisitionConsumer,
     "Close acquisitions without invalidating existing frames."
 );
 destroy!(
-    ft_acquisition_cancellation_destroy,
-    FtAcquisitionCancellation,
+    js_acquisition_cancellation_destroy,
+    JsAcquisitionCancellation,
     "Destroy a cancellation token after all waits return."
 );
 destroy!(
-    ft_acquisition_release_timeline_destroy,
-    FtAcquisitionReleaseTimeline,
+    js_acquisition_release_timeline_destroy,
+    JsAcquisitionReleaseTimeline,
     "Destroy a binding handle; pending use keeps its own completion observer."
 );
 

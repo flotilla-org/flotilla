@@ -290,11 +290,11 @@ mod tests {
     use std::{ffi::CString, ptr, sync::Arc};
 
     use jackstay::{
-        ffi::{FT_STATUS_EMPTY, FT_STATUS_OK, FT_STATUS_TIMEOUT},
+        ffi::{JS_STATUS_EMPTY, JS_STATUS_OK, JS_STATUS_TIMEOUT},
         ffi_native::{
-            FT_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET, FT_NATIVE_HANDLE_DMABUF, FT_NATIVE_RELEASE_NOW, FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
-            FtNativeAttach, FtNativeAttachDescriptor, FtNativeFrame, FtNativeGrant, FtNativeRelease, ft_native_acquire_latest,
-            ft_native_attach_connect, ft_native_attach_destroy, ft_native_attach_grant, ft_native_release_frame, ft_native_wait_frame,
+            JS_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET, JS_NATIVE_HANDLE_DMABUF, JS_NATIVE_RELEASE_NOW, JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE,
+            JsNativeAttach, JsNativeAttachDescriptor, JsNativeFrame, JsNativeGrant, JsNativeRelease, js_native_acquire_latest,
+            js_native_attach_connect, js_native_attach_destroy, js_native_attach_grant, js_native_release_frame, js_native_wait_frame,
         },
     };
     use porthole_adapter_kwin::{KWinAdapter, bridge::KWinBridge};
@@ -306,22 +306,22 @@ mod tests {
     struct LiveNativeSession {
         registry: CaptureRegistry,
         session_id: String,
-        attach: *mut FtNativeAttach,
-        grant: FtNativeGrant,
+        attach: *mut JsNativeAttach,
+        grant: JsNativeGrant,
     }
 
     impl Drop for LiveNativeSession {
         fn drop(&mut self) {
             if !self.attach.is_null() {
-                unsafe { ft_native_attach_destroy(self.attach) };
+                unsafe { js_native_attach_destroy(self.attach) };
             }
             let _ = self.registry.close_session(&self.session_id);
         }
     }
 
-    fn empty_frame() -> FtNativeFrame {
-        FtNativeFrame {
-            struct_size: std::mem::size_of::<FtNativeFrame>() as u32,
+    fn empty_frame() -> JsNativeFrame {
+        JsNativeFrame {
+            struct_size: std::mem::size_of::<JsNativeFrame>() as u32,
             flags: 0,
             lease_id: 0,
             cursor: 0,
@@ -337,15 +337,15 @@ mod tests {
         }
     }
 
-    fn release_now(attach: *mut FtNativeAttach, lease_id: u64) {
-        let release = FtNativeRelease {
-            struct_size: std::mem::size_of::<FtNativeRelease>() as u32,
-            release_kind: FT_NATIVE_RELEASE_NOW,
+    fn release_now(attach: *mut JsNativeAttach, lease_id: u64) {
+        let release = JsNativeRelease {
+            struct_size: std::mem::size_of::<JsNativeRelease>() as u32,
+            release_kind: JS_NATIVE_RELEASE_NOW,
             lease_id,
             release_sync_id: 0,
             release_value: 0,
         };
-        assert_eq!(unsafe { ft_native_release_frame(attach, &release) }, FT_STATUS_OK);
+        assert_eq!(unsafe { js_native_release_frame(attach, &release) }, JS_STATUS_OK);
     }
 
     async fn connect_live_native_session(test_name: &str, agent_id: &str) -> LiveNativeSession {
@@ -358,33 +358,33 @@ mod tests {
             .await
             .expect("native KDE/PipeWire capture session should start");
         let native = response.native.expect("native capture info should be present");
-        assert_eq!(native.transport_kind, FT_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET);
+        assert_eq!(native.transport_kind, JS_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET);
 
         let endpoint = CString::new(native.endpoint).unwrap();
         let token = CString::new(native.attach_token).unwrap();
-        let descriptor = FtNativeAttachDescriptor {
-            struct_size: std::mem::size_of::<FtNativeAttachDescriptor>() as u32,
-            transport_kind: FT_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET,
+        let descriptor = JsNativeAttachDescriptor {
+            struct_size: std::mem::size_of::<JsNativeAttachDescriptor>() as u32,
+            transport_kind: JS_NATIVE_ATTACH_TRANSPORT_UNIX_SOCKET,
             requested_consumer_id: 0,
             endpoint: endpoint.as_ptr(),
             bearer_token: token.as_ptr(),
             flags: 0,
         };
-        let mut attach: *mut FtNativeAttach = ptr::null_mut();
-        assert_eq!(unsafe { ft_native_attach_connect(&descriptor, &mut attach) }, FT_STATUS_OK);
+        let mut attach: *mut JsNativeAttach = ptr::null_mut();
+        assert_eq!(unsafe { js_native_attach_connect(&descriptor, &mut attach) }, JS_STATUS_OK);
         assert!(!attach.is_null());
 
-        let mut grant = FtNativeGrant {
-            struct_size: std::mem::size_of::<FtNativeGrant>() as u32,
+        let mut grant = JsNativeGrant {
+            struct_size: std::mem::size_of::<JsNativeGrant>() as u32,
             pool_count: 0,
             consumer_id: 0,
             consumer_slot: 0,
             pools: ptr::null(),
             producer_sync: unsafe { std::mem::zeroed() },
         };
-        assert_eq!(unsafe { ft_native_attach_grant(attach, &mut grant) }, FT_STATUS_OK);
+        assert_eq!(unsafe { js_native_attach_grant(attach, &mut grant) }, JS_STATUS_OK);
         assert_eq!(grant.pool_count, 1);
-        assert_eq!(grant.producer_sync.sync_kind, FT_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE);
+        assert_eq!(grant.producer_sync.sync_kind, JS_NATIVE_SYNC_DRM_SYNCOBJ_TIMELINE);
 
         LiveNativeSession {
             registry,
@@ -404,14 +404,14 @@ mod tests {
         let session = connect_live_native_session("porthole linux native smoke", "agent_linux_native_smoke").await;
 
         let mut ready_cursor = 0;
-        let wait_status = unsafe { ft_native_wait_frame(session.attach, 0, 1_000_000_000, &mut ready_cursor) };
+        let wait_status = unsafe { js_native_wait_frame(session.attach, 0, 1_000_000_000, &mut ready_cursor) };
         assert!(
-            wait_status == FT_STATUS_OK || wait_status == FT_STATUS_TIMEOUT,
+            wait_status == JS_STATUS_OK || wait_status == JS_STATUS_TIMEOUT,
             "unexpected wait status {wait_status}"
         );
 
         let mut frame = empty_frame();
-        assert_eq!(unsafe { ft_native_acquire_latest(session.attach, 0, &mut frame) }, FT_STATUS_OK);
+        assert_eq!(unsafe { js_native_acquire_latest(session.attach, 0, &mut frame) }, JS_STATUS_OK);
         assert_ne!(frame.lease_id, 0);
         assert!(frame.width > 0);
         assert!(frame.height > 0);
@@ -424,7 +424,7 @@ mod tests {
         );
         assert!(frame.slot_id < pool.surface_count);
         let surface = unsafe { *pool.surfaces.add(frame.slot_id as usize) };
-        assert_eq!(surface.handle_kind, FT_NATIVE_HANDLE_DMABUF);
+        assert_eq!(surface.handle_kind, JS_NATIVE_HANDLE_DMABUF);
         assert!(surface.plane_count > 0);
         assert!(surface.planes[0].fd >= 0);
 
@@ -447,10 +447,10 @@ mod tests {
 
         let mut first = empty_frame();
         assert_eq!(
-            unsafe { ft_native_wait_frame(session.attach, 0, 1_000_000_000, &mut first.cursor) },
-            FT_STATUS_OK
+            unsafe { js_native_wait_frame(session.attach, 0, 1_000_000_000, &mut first.cursor) },
+            JS_STATUS_OK
         );
-        assert_eq!(unsafe { ft_native_acquire_latest(session.attach, 0, &mut first) }, FT_STATUS_OK);
+        assert_eq!(unsafe { js_native_acquire_latest(session.attach, 0, &mut first) }, JS_STATUS_OK);
         let held_lease_id = first.lease_id;
         let held_slot_id = first.slot_id;
         let mut last_cursor = first.cursor;
@@ -459,18 +459,18 @@ mod tests {
         let before_release_deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < before_release_deadline {
             let mut ready_cursor = 0;
-            let wait_status = unsafe { ft_native_wait_frame(session.attach, last_cursor, 500_000_000, &mut ready_cursor) };
-            if wait_status == FT_STATUS_TIMEOUT {
+            let wait_status = unsafe { js_native_wait_frame(session.attach, last_cursor, 500_000_000, &mut ready_cursor) };
+            if wait_status == JS_STATUS_TIMEOUT {
                 continue;
             }
-            assert_eq!(wait_status, FT_STATUS_OK, "unexpected wait status {wait_status}");
+            assert_eq!(wait_status, JS_STATUS_OK, "unexpected wait status {wait_status}");
 
             let mut frame = empty_frame();
-            let acquire_status = unsafe { ft_native_acquire_latest(session.attach, last_cursor, &mut frame) };
-            if acquire_status == FT_STATUS_EMPTY {
+            let acquire_status = unsafe { js_native_acquire_latest(session.attach, last_cursor, &mut frame) };
+            if acquire_status == JS_STATUS_EMPTY {
                 continue;
             }
-            assert_eq!(acquire_status, FT_STATUS_OK, "unexpected acquire status {acquire_status}");
+            assert_eq!(acquire_status, JS_STATUS_OK, "unexpected acquire status {acquire_status}");
             assert_ne!(
                 frame.slot_id, held_slot_id,
                 "held PipeWire slot {held_slot_id} was republished before its native lease released"
@@ -490,18 +490,18 @@ mod tests {
         let mut observed_released_slot = false;
         while Instant::now() < after_release_deadline {
             let mut ready_cursor = 0;
-            let wait_status = unsafe { ft_native_wait_frame(session.attach, last_cursor, 500_000_000, &mut ready_cursor) };
-            if wait_status == FT_STATUS_TIMEOUT {
+            let wait_status = unsafe { js_native_wait_frame(session.attach, last_cursor, 500_000_000, &mut ready_cursor) };
+            if wait_status == JS_STATUS_TIMEOUT {
                 continue;
             }
-            assert_eq!(wait_status, FT_STATUS_OK, "unexpected wait status {wait_status}");
+            assert_eq!(wait_status, JS_STATUS_OK, "unexpected wait status {wait_status}");
 
             let mut frame = empty_frame();
-            let acquire_status = unsafe { ft_native_acquire_latest(session.attach, last_cursor, &mut frame) };
-            if acquire_status == FT_STATUS_EMPTY {
+            let acquire_status = unsafe { js_native_acquire_latest(session.attach, last_cursor, &mut frame) };
+            if acquire_status == JS_STATUS_EMPTY {
                 continue;
             }
-            assert_eq!(acquire_status, FT_STATUS_OK, "unexpected acquire status {acquire_status}");
+            assert_eq!(acquire_status, JS_STATUS_OK, "unexpected acquire status {acquire_status}");
             last_cursor = frame.cursor;
             if frame.slot_id == held_slot_id {
                 observed_released_slot = true;

@@ -32,7 +32,7 @@ fn main() {
 // compiler (MSVC), so the Windows C ABI is checked by real C, not only Rust.
 #[cfg(windows)]
 fn build_windows_smoke() {
-    println!("cargo:rerun-if-changed=include/capture_transfer.h");
+    println!("cargo:rerun-if-changed=include/jackstay.h");
     println!("cargo:rerun-if-changed=include/jackstay_input.h");
     println!("cargo:rerun-if-changed=include/jackstay_handshake.h");
     println!("cargo:rerun-if-changed=src/native/c_abi_header_smoke.c");
@@ -63,7 +63,7 @@ fn build_macos_shim() {
     println!("cargo:rerun-if-changed=src/native/macos_shim.m");
     println!("cargo:rerun-if-changed=src/native/macos_xpc_shim.m");
     println!("cargo:rerun-if-changed=src/native/macos_acquisition_xpc_shim.m");
-    println!("cargo:rerun-if-changed=include/capture_transfer.h");
+    println!("cargo:rerun-if-changed=include/jackstay.h");
     println!("cargo:rerun-if-changed=src/native/c_abi_header_smoke.c");
     cc::Build::new()
         .include("include")
@@ -95,7 +95,7 @@ fn build_linux_shim() {
     println!("cargo:rerun-if-changed=src/native/linux_drm_shim.c");
     println!("cargo:rerun-if-changed=src/native/linux_vulkan_shim.c");
     println!("cargo:rerun-if-changed=src/native/linux_pipewire_shim.c");
-    println!("cargo:rerun-if-changed=include/capture_transfer.h");
+    println!("cargo:rerun-if-changed=include/jackstay.h");
     println!("cargo:rerun-if-changed=src/native/c_abi_header_smoke.c");
     let mut build = cc::Build::new();
     build
