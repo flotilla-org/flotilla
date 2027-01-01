@@ -435,6 +435,6 @@ async fn a_spec_for_another_repository_is_refused() {
     let world = World::start(RecordingRuntime::default());
     let other = CloneSpec { repo_ref: RepositoryKey("gadgets".into()), ..spec() };
     let refused = world.clones.request(&repository(), &other, false).expect_err("refused");
-    assert!(refused.contains("repository key gadgets"), "{refused}");
+    assert!(refused.to_string().contains("repository key gadgets"), "{refused}");
     assert_eq!(world.clones.get(&name(), None).expect("read"), None);
 }

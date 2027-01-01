@@ -19,10 +19,16 @@
 //! - **Its vessel's end** ends it: once the environment it was made in is recorded as ended, which
 //!   its home records only of a backing its provider said had stopped or gone, it is released with
 //!   nothing to remove. An environment that merely does not answer has not ended, and is waited for.
+//! - **What a crew left** in a vessel whose launch closed while its convoy goes on, as a rolled
+//!   crew's: looked at once the crew is gone, while the vessel still runs ([`LeftBehind`]). That says
+//!   whether the vessel is kept once it stops, and whether a person is told when it is gone.
 //!
 //! [`Controller`]: super::controller::Controller
 
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use async_trait::async_trait;
 use chrono::DateTime;
@@ -33,6 +39,7 @@ use flotilla_resources::attentions::{Attention, Attentions, Fact, Reclaiming, Se
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
+    relaunches::closed,
     CheckoutSpec, CloneCredentials, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::CodeEnum;
@@ -116,6 +123,10 @@ pub trait CheckoutProvider: Send + Sync + 'static {
     /// Removes a checkout as `removal` says, saving work that exists nowhere else under what
     /// `owner` names.
     async fn remove(&self, environment: &str, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String>;
+    /// Whether the clone at `path` holds work its removal would save.
+    async fn holds_unsaved(&self, _environment: &str, _path: &str, _owner: &RemovalOwner) -> Result<bool, String> {
+        Err("its work cannot be looked at here".into())
+    }
     /// Restores the registration protection of the worktree at `target` of the clone at
     /// `clone_path`, registered as `reason`. Idempotent: a protected worktree stays so.
     async fn protect(&self, _environment: &str, _clone_path: &str, _target: &str, _reason: &str) -> Result<(), String> {
@@ -486,6 +497,14 @@ fn gone_with_environment(read: &Reading, request: &CheckoutRequest) -> Result<bo
     Ok(!environment.name.starts_with(HOST_DIRECT_NAME_PREFIX) && has_ended::<EnvironmentKind>(read, &environment.name, &environment.home)?)
 }
 
+/// Whether the vessel launch `environment` is held for closed its crew launch, as a roll does: no crew
+/// works on in what it held.
+fn crew_closed(read: &Reading, environment: Option<&View<EnvironmentKind>>) -> Result<bool, ReadError> {
+    let Some(environment) = environment else { return Ok(false) };
+    let Some(vessel) = environment.request.holder.as_ref().and_then(|holder| Holder::vessel_in(&holder.0)) else { return Ok(false) };
+    Ok(keyed::<VesselKind>(read, vessel, &environment.home)?.is_some_and(|vessel| closed(&vessel.judgement.reading())))
+}
+
 fn environment_of(request: &CheckoutRequest) -> Identity {
     Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() }
 }
@@ -525,6 +544,33 @@ enum BranchConflict {
     Leaving(Identity),
 }
 
+/// What a look found in a checkout whose crew is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Nothing,
+    /// Work that exists nowhere else.
+    Unsaved,
+}
+
+/// What the looks since this daemon started found in the checkouts that crews left, by launch. One
+/// not here was not looked at, and may hold work.
+#[derive(Debug, Default)]
+pub struct LeftBehind(Mutex<BTreeMap<String, Left>>);
+
+impl LeftBehind {
+    pub fn found(&self, launch: &str) -> Option<Left> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(launch).copied()
+    }
+
+    fn find(&self, launch: &str, left: Left) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(launch.to_owned(), left);
+    }
+
+    fn forget(&self, launch: &str) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(launch);
+    }
+}
+
 /// The Checkout kind's [`Actuator`] over the host's checkout provider.
 pub struct CheckoutActuator<P> {
     provider: Arc<P>,
@@ -535,6 +581,7 @@ pub struct CheckoutActuator<P> {
     staged: StagedFacts<CheckoutFacts>,
     validation: Arc<dyn BranchValidation>,
     told: Option<Told>,
+    left: Arc<LeftBehind>,
 }
 
 impl<P> CheckoutActuator<P> {
@@ -546,7 +593,17 @@ impl<P> CheckoutActuator<P> {
         home: impl Into<String>,
         staged: StagedFacts<CheckoutFacts>,
     ) -> Self {
-        Self { provider, inputs, records, reads, home: home.into(), staged, validation: Arc::new(NoBranchValidation), told: None }
+        Self {
+            provider,
+            inputs,
+            records,
+            reads,
+            home: home.into(),
+            staged,
+            validation: Arc::new(NoBranchValidation),
+            told: None,
+            left: Arc::default(),
+        }
     }
 
     /// New branches are validated by `validation` before they are made.
@@ -555,7 +612,13 @@ impl<P> CheckoutActuator<P> {
         self
     }
 
-    /// A person is told through `attentions` of an ended convoy's checkout that went with its vessel.
+    /// What its looks find in the checkouts that crews left is read from `left`.
+    pub fn finding(mut self, left: Arc<LeftBehind>) -> Self {
+        self.left = left;
+        self
+    }
+
+    /// A person is told through `attentions` of a checkout no crew works on in that went with its vessel.
     pub fn telling(mut self, attentions: Arc<dyn Attentions>, namespace: impl Into<String>) -> Self {
         self.told = Some(Told { attentions, namespace: namespace.into() });
         self
@@ -861,6 +924,24 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         Ok(Some(view.name))
     }
 
+    /// Looks whether checkout launch `name` of this home, whose crew is gone, holds work that exists
+    /// nowhere else, for [`LeftBehind`].
+    pub async fn look_at_left(&self, name: &str) -> Result<(), String> {
+        let home = self.home.clone();
+        let view =
+            self.reads.read(|read| keyed::<CheckoutKind>(read, name, &home)).map_err(|error| format!("read checkout {name}: {error}"))?;
+        let Some(view) = view.filter(|view| matches!(view.state, LifecycleState::Realised { .. })) else { return Ok(()) };
+        let (environment, path) = (&view.request.environment.name, &view.request.path);
+        // Its host names it again once its vessel answers.
+        if self.provider.waits_for(environment).is_some() {
+            return Ok(());
+        }
+        let owner = self.removal_owner(&view.request).await;
+        let unsaved = self.provider.holds_unsaved(environment, path, &owner).await.map_err(|error| format!("look at {name}: {error}"))?;
+        self.left.find(name, if unsaved { Left::Unsaved } else { Left::Nothing });
+        Ok(())
+    }
+
     /// Releases launch `name`: removes it, saving first the work in it that exists nowhere else.
     async fn release_as(&self, name: &str, request: &CheckoutRequest, made: bool) -> Result<(), Cause> {
         let environment = &request.environment.name;
@@ -875,6 +956,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             if made {
                 self.tell_lost(name, request).await.map_err(transient_cause)?;
             }
+            self.left.forget(name);
             return Ok(());
         }
         // Asked even when its path is gone: a removal that failed partway leaves its tree set
@@ -894,22 +976,28 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                 tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, %environment, path = %request.path, "checkout removed");
             }
         }
+        self.left.forget(name);
         Ok(())
     }
 
     /// Tells a person that checkout launch `name` went with its vessel, and what was last found of the
-    /// work in it. One whose convoy goes on is not told of: that crew works on in its next vessel.
+    /// work in it. One whose vessel was lost under its crew is not told of while its convoy goes on: that
+    /// crew works on in its next vessel. Nor is one a look found nothing in.
     async fn tell_lost(&self, name: &str, request: &CheckoutRequest) -> Result<(), String> {
         let Some(told) = &self.told else { return Ok(()) };
         let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
             return Ok(());
         };
+        let left = self.left.found(name);
+        if left == Some(Left::Nothing) {
+            return Ok(());
+        }
         let environment = &request.environment;
         let read = self.reads.read(|read| {
-            if !convoy_holding(read, name, &self.home)?.ended {
+            let ended = keyed::<EnvironmentKind>(read, &environment.name, &environment.home)?;
+            if !convoy_holding(read, name, &self.home)?.ended && !crew_closed(read, ended.as_ref())? {
                 return Ok(None);
             }
-            let ended = keyed::<EnvironmentKind>(read, &environment.name, &environment.home)?;
             Ok(Some(ended.and_then(|ended| match ended.judgement.reading() {
                 LifecycleReading::Lost { reason } => reason,
                 LifecycleReading::Failed { reason } => Some(reason),
@@ -926,9 +1014,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             None => told.attentions.acknowledged(&told.namespace, Sender::Teardown, &subject, DateTime::UNIX_EPOCH).await?,
         };
         let why = why.unwrap_or_else(|| format!("environment {} ended, and its provider did not say why", environment.name));
-        let held = match refused {
-            Some(refused) => format!("When its removal last failed, this was told: {}", cause_told(&refused)),
-            None => "Whether it held work that was not pushed is not known.".to_owned(),
+        let held = match (refused, left) {
+            (Some(refused), _) => format!("When its removal last failed, this was told: {}", cause_told(&refused)),
+            (None, Some(Left::Unsaved)) => "It held work that was not pushed when its crew left it.".to_owned(),
+            (None, _) => "Whether it held work that was not pushed is not known.".to_owned(),
         };
         let reason = format!(
             "{why}. The checkout at {} in it, on branch {}, went with it and can't be recovered.\n\n{held}",

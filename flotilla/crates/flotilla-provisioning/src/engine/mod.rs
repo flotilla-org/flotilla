@@ -50,6 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flotilla_engine_store::store::{Read, StoreError};
 use flotilla_engine_store::{views::Views, StoreLog};
+use flotilla_resources::lifecycle_reads::RequestError;
 use flotilla_schema::{read::Recorded, Identity, IndexQuery, Kind, State, StateOf, Timestamp};
 use flotilla_state_machines::{
     machines::{
@@ -225,6 +226,16 @@ pub type Dependencies<R> = Arc<dyn Fn(&R) -> Result<Option<Gather<bool>>, String
 /// neither taken by a new holder nor replaced until its teardown ends it.
 pub(crate) fn releasing(kind: &str, name: &str, launch: &str) -> EngineError {
     EngineError::Failed(format!("{kind} {name} is being released ({launch})"))
+}
+
+/// Why a request for `what` made no launch, as its requester is told: one refused because a record it
+/// was judged on moved says so, for the requester to read that record again.
+pub(crate) fn not_requested(what: &str, error: &EngineError) -> RequestError {
+    let said = format!("request {what}: {error}");
+    match error {
+        EngineError::Moved(_) => RequestError::Moved(said),
+        _ => RequestError::Failed(said),
+    }
 }
 
 /// One try at the launch of `of` that serves `request`, a `noun`'s: its newest launch while that

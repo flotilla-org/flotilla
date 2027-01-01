@@ -8,8 +8,13 @@ use std::{
 
 use flotilla_environment::environment::{EnvironmentHandle, ObservationState};
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
-use flotilla_provisioning::engine::controller::{Backing, NOT_LOOKED_AT};
-use flotilla_resources::{checkout_records::CheckoutHolder, convoy_reads, environment_records::EnvironmentRecord, DockerEnvironmentSpec};
+use flotilla_provisioning::engine::{
+    checkout_actuator::Left,
+    controller::{Backing, NOT_LOOKED_AT},
+};
+use flotilla_resources::{
+    checkout_records::CheckoutHolder, convoy_reads, environment_records::EnvironmentRecord, relaunches, DockerEnvironmentSpec,
+};
 use tracing::{debug, info, warn};
 
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
@@ -729,7 +734,7 @@ impl Ended {
 pub(super) enum Judged {
     /// It ends Lost, or ended or is being released already.
     Ended,
-    /// It is stopped, and kept for the checkout of an ended crew in it.
+    /// It is stopped, and kept for what an ended crew left in it.
     Kept,
 }
 
@@ -755,10 +760,10 @@ pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref:
     state.waits_for_agent(env_ref)
 }
 
-/// Ends environment `env_id` Lost, unless it only stopped and holds an ended crew's checkout: no crew
-/// works on in another vessel, and once it runs again the checkout's release saves the work in it, or
-/// asks a person about it. `message` is the positive fact that says so: its provider answered that its
-/// backing `ended` so. A look that failed is no such fact.
+/// Ends environment `env_id` Lost, unless it only stopped and holds an ended crew's checkout, which may
+/// hold work that exists nowhere else: no crew works on in another vessel, and once it runs again the
+/// checkout's release saves that work, or asks a person about it. `message` is the positive fact that
+/// says so: its provider answered that its backing `ended` so. A look that failed is no such fact.
 pub(super) async fn mark_lost_environment(
     state: &Arc<ControllerRuntimeState>,
     env_id: &EnvironmentId,
@@ -820,7 +825,8 @@ pub(super) async fn mark_lost_environment(
 enum Wanted {
     No,
     Yes,
-    /// The release of a checkout in it whose convoy has ended.
+    /// The release of a checkout in it that no crew works on: its convoy has ended, or its vessel launch
+    /// closed, as a rolled crew's, and no look found it to hold nothing.
     ForEndedCrew,
 }
 
@@ -828,14 +834,16 @@ enum Wanted {
 /// live checkout. Keyed reads of the environment, its vessel, its checkouts and their convoys.
 async fn wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Result<Wanted, String> {
     let reads = state.daemon.lifecycle_reads();
-    let name = env_id.as_str().to_owned();
+    let (name, left) = (env_id.as_str().to_owned(), Arc::clone(&state.left_behind));
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let Some(environment) = reads.environments()?.get(&name, None)? else { return Ok(Wanted::No) };
         if environment.reading.ended() {
             return Ok(Wanted::No);
         }
         let Some(vessel) = environment.vessel.as_deref() else { return Ok(Wanted::Yes) };
-        let crewed = reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended());
+        let vessel = reads.vessels()?.get(vessel, None)?.map(|vessel| vessel.reading);
+        let crewed = vessel.as_ref().is_some_and(|vessel| !vessel.ended());
+        let closed = vessel.as_ref().is_some_and(relaunches::closed);
         let mut wanted = if crewed { Wanted::Yes } else { Wanted::No };
         for checkout in reads.checkouts()?.in_environment(&name, None)?.found {
             if checkout.reading.ended() {
@@ -845,6 +853,9 @@ async fn wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> Resul
             let Some(CheckoutHolder::Convoy(convoy)) = &checkout.holder else { continue };
             // A convoy not held here is judged by its vessel.
             if convoy_reads::get(reads.as_ref(), convoy)?.map_or(!crewed, |convoy| convoy.phase.is_terminal()) {
+                return Ok(Wanted::ForEndedCrew);
+            }
+            if closed && checkout.reading.is_ready() && left.found(&checkout.name) != Some(Left::Nothing) {
                 return Ok(Wanted::ForEndedCrew);
             }
         }

@@ -4274,8 +4274,8 @@ mod tests {
             _: &str,
             _: &CheckoutSpec,
             _: Option<&flotilla_resources::checkout_records::CheckoutHolder>,
-        ) -> Result<String, String> {
-            Err("readiness requests no checkout".into())
+        ) -> Result<String, flotilla_resources::lifecycle_reads::RequestError> {
+            Err("readiness requests no checkout".to_owned().into())
         }
         fn inspected(&self, _: &str, _: flotilla_resources::checkout_records::Inspection) -> Result<bool, String> {
             Err("readiness inspects no checkout".into())
@@ -4318,8 +4318,13 @@ mod tests {
         fn every(&self) -> Result<Vec<flotilla_resources::clone_records::CloneRecord>, String> {
             Ok(Vec::new())
         }
-        fn request(&self, _: &flotilla_resources::RepositorySpec, _: &flotilla_resources::CloneSpec, _: bool) -> Result<String, String> {
-            Err("readiness requests no clone".into())
+        fn request(
+            &self,
+            _: &flotilla_resources::RepositorySpec,
+            _: &flotilla_resources::CloneSpec,
+            _: bool,
+        ) -> Result<String, flotilla_resources::lifecycle_reads::RequestError> {
+            Err("readiness requests no clone".to_owned().into())
         }
         fn renew(&self, _: &str) -> Result<flotilla_resources::clone_records::CloneRenewal, String> {
             Err("readiness renews no clone".into())
