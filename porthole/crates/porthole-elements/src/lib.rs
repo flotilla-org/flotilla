@@ -72,21 +72,36 @@ impl Elements {
 
         self.open(surface, window);
         let given = self.lock().give(surface, capture.nodes.iter().map(|node| node.element.clone()));
-        let refs = given.into_iter().collect::<Result<Vec<_>, _>>().map_err(stopped)?;
+        let mut refs = Vec::with_capacity(given.len());
+        for reference in given {
+            refs.push(match reference {
+                Ok(reference) => Some(reference),
+                // Nothing tells this node from another, or it went during the read.
+                Err(Error::Unsupported { .. } | Error::ElementStale { .. }) => None,
+                Err(error) => return Err(stopped(error)),
+            });
+        }
 
         let mut elements = Vec::with_capacity(capture.nodes.len());
+        let mut left_out = false;
         for (node, selector) in capture.nodes.iter().zip(selectors) {
+            // What is under a node left out has no place to be given, so it goes with it.
+            let parent = node.parent.map(|parent| refs[parent]);
+            let (Some(reference), None | Some(Some(_))) = (refs[node.index], parent) else {
+                refs[node.index] = None;
+                left_out = true;
+                continue;
+            };
             let position = node
                 .parent
                 .and_then(|parent| capture.nodes[parent].children.iter().position(|&child| child == node.index))
                 .unwrap_or(0);
-            let parent = node.parent.map(|parent| refs[parent]);
-            elements.push(row(node.element.data(), refs[node.index], parent, position, selector, origin));
+            elements.push(row(node.element.data(), reference, parent.flatten(), position, selector, origin));
         }
         let unread = capture.nodes.iter().any(|node| node.children_truncated);
         Ok(ElementTree {
             elements,
-            truncated: capture.truncated.any() || unread,
+            truncated: capture.truncated.any() || unread || left_out,
         })
     }
 

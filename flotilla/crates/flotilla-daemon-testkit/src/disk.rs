@@ -41,6 +41,19 @@ fn is_shared_memory(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| name.strip_prefix(ENGINE_STORE) == Some("-shm"))
 }
 
+/// A file written beside the one it is to become, and moved into place once whole: `write_atomic`'s
+/// and the blob store's. A blocking thread does that while the directory is copied, so one listed
+/// may be gone (#6016). Without it the copy is of a death before that write was done, which nobody
+/// has been told of: whoever waits for it is on the runtime's thread, or would commit it to the store.
+fn is_unfinished(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with('.') && name.ends_with(".tmp"))
+}
+
+/// What a copy of everything a daemon has on disk leaves out.
+fn is_left_out(name: &OsStr) -> bool {
+    is_the_fleets(name) || is_shared_memory(name) || is_unfinished(name)
+}
+
 /// The store's own files: its database and write-ahead log, and the marker beside them that a
 /// starting daemon looks for. Only the store's writer changes them once a daemon has started.
 fn is_the_stores(name: &OsStr) -> bool {
@@ -80,9 +93,10 @@ fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> io::Re
 impl Disk {
     /// The files under `config` now, `service`'s store among them. Called on the runtime's
     /// thread, it is one moment for the daemon's async work too, none of which runs meanwhile.
-    /// A command the daemon runs is not held off, and one that removes a file it lists fails it.
+    /// A file a blocking thread is still writing is left out. A command the daemon runs is not
+    /// held off, and one that removes a file it lists fails it.
     pub(crate) fn copy(service: &Service, config: &Path) -> Self {
-        Self::copy_but(service, config, &|name| is_the_fleets(name) || is_shared_memory(name))
+        Self::copy_but(service, config, &is_left_out)
     }
 
     /// `service`'s store under `config` now, and nothing else there: a daemon may be running Git in
@@ -315,5 +329,31 @@ mod tests {
 
         let error = copy_tree(from.path(), all.path(), &going).expect_err("a listed file went");
         assert!(error.to_string().starts_with(&format!("{}: ", lock.display())), "{error}");
+    }
+
+    // Behaviour (#6016): a file being written is not in the copy, though it takes its place once
+    // the directory is listed; the files already in place are.
+    #[test]
+    fn everything_is_copied_but_a_file_moved_into_place_meanwhile() {
+        let (from, to) = (TestDir::new().expect("tempdir"), TestDir::new().expect("tempdir"));
+        let blobs = from.path().join("blobs/sha256/28");
+        std::fs::create_dir_all(&blobs).expect("directory");
+        std::fs::write(blobs.join("whole"), "whole").expect("write");
+        // As `write_atomic` and `LocalBlobStore` name theirs.
+        for name in [".atomic-MPmLzb.tmp", ".28ab-911c4248.tmp"] {
+            std::fs::write(blobs.join(name), "new").expect("write");
+        }
+        let moving = |name: &OsStr| {
+            if is_unfinished(name) {
+                std::fs::rename(blobs.join(name), from.path().join("in-place")).expect("move into place");
+            }
+            is_left_out(name)
+        };
+
+        copy_tree(from.path(), to.path(), &moving).expect("the files in place");
+
+        let copied: Vec<_> =
+            std::fs::read_dir(to.path().join("blobs/sha256/28")).expect("list").map(|entry| entry.expect("entry").file_name()).collect();
+        assert_eq!(copied, ["whole"]);
     }
 }

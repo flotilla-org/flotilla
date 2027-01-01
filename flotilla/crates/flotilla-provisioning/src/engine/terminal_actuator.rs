@@ -11,7 +11,9 @@
 //!   waits on something that may yet arrive here (its brief's body in this host's blob store, its
 //!   environment's adoption after a restart, that environment's agent) stays requested, its try
 //!   counted as no failure; this home's taking an environment up, or its agent's answer
-//!   ([`retry_on_adoption`]), asks for the next try once nothing is missing. One that failed on
+//!   ([`retry_on_adoption`]), asks for the next try once nothing is missing. One that met a full
+//!   disk stays requested too, its try not counted, and is tried again as its controller hears of
+//!   room. One that failed on
 //!   something else that may pass, such as a refused store write, is a counted try, made again on
 //!   the kind's backoff.
 //! - **Usable** only while its environment is realised and, for an agent whose brief is an
@@ -59,6 +61,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::{
+    clone_actuator::disk_full,
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{environment_realised, has_ended},
     environments::RecipeOf,
@@ -110,17 +113,24 @@ pub enum AfterFailure {
     /// It waits, its try not counted, on something that may yet arrive on this host and asks for
     /// the next try when it does, such as its environment's adoption or its agent.
     Wait,
+    /// A disk was full: it waits, its try not counted, until its controller hears of room.
+    NoRoom,
 }
 
 impl LaunchFailure {
-    /// A launch refused for good.
+    /// A launch refused for good, unless `message` says a disk was full.
     pub fn refused(message: impl Into<String>) -> Self {
-        Self { message: message.into(), next: AfterFailure::GiveUp }
+        Self::unless_full(message.into(), AfterFailure::GiveUp)
     }
 
     /// A launch that failed in a way another try may not.
     pub fn failed(message: impl Into<String>) -> Self {
-        Self { message: message.into(), next: AfterFailure::Retry }
+        Self::unless_full(message.into(), AfterFailure::Retry)
+    }
+
+    fn unless_full(message: String, next: AfterFailure) -> Self {
+        let next = if disk_full(&message) { AfterFailure::NoRoom } else { next };
+        Self { message, next }
     }
 
     /// A launch that waits on what `message` names, whose arrival asks for its next try.
@@ -354,6 +364,7 @@ where
             }
             Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             // The launch gives up: its holder renews it once what failed is fixed.
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 self.briefs.arrived(name);

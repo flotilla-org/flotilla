@@ -1032,11 +1032,17 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
             UI_BoxList next_focus_box_candidates = {0};
             
             // rjf: gather & consume events & nav actions
+            // One key a pass: a slow frame holds several, and each is a step.
+            // Those after an accept don't change what it accepts.
             B32 nav_next = 0;
             B32 nav_prev = 0;
             Axis2 axis_lock = Axis2_Invalid;
             for(UI_Event *evt = 0; ui_next_event(&evt);)
             {
+              if(evt->kind == UI_EventKind_Press && evt->slot == UI_EventActionSlot_Accept)
+              {
+                break;
+              }
               if(!(evt->flags & UI_EventFlag_SkipDefaultFocusNav) &&
                  evt->kind == UI_EventKind_Press &&
                  evt->key == WM_Key_Tab)
@@ -1055,10 +1061,14 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
                 }
               }
             }
-            for(UI_EventNode *node = events->first, *next = 0; node != 0; node = next)
+            for(UI_EventNode *node = events->first, *next = 0; node != 0 && !nav_next && !nav_prev; node = next)
             {
               next = node->next;
               B32 taken = 0;
+              if(node->v.kind == UI_EventKind_Press && node->v.slot == UI_EventActionSlot_Accept)
+              {
+                break;
+              }
               if(node->v.flags & UI_EventFlag_SkipDefaultFocusNav)
               {
                 continue;

@@ -108,6 +108,22 @@ it does not create a new operator/agent security boundary.
   stay held until its up. Scroll deltas are wheel lines, positive down/right,
   sent as `WHEEL_DELTA` multiples. Only `logical` units are supported:
   `physical` needs display geometry, which is not implemented on Windows.
+- A window's elements (`surface.tree`, `element.press`, `element.set`, `element.focus`
+  and the `element` wait) are read through UI Automation, with xa11y's provider and the
+  refs and selectors used on macOS. The window is found by its HWND. Bounds are in the
+  same window-local logical points as clicks.
+  - Press and set go to the control and send no input, so they move neither the pointer nor the
+    foreground window. One exception is Windows': an app just launched may bring itself
+    forward once, and a classic Win32 button does when it is first pressed.
+  - Focus does bring the window forward: on Windows the keyboard focus is in the
+    foreground window.
+  - Some apps, Chromium's among them, build their elements only once asked, so a first
+    read can hold little. Elements with no identity of their own are left out, and
+    `truncated` is then true.
+  - A window of an app at a higher integrity level, such as one run as administrator, is not
+    found by search, so it has no surface to read.
+  - A selector that matches nothing in a very large window takes seconds to say so, and a
+    wait ends only after the read it is in. Times are on flotilla-org/porthole#213.
 - Placement, display enumeration, attention, UIAutomation content rect,
   CPU (fd-socket) capture sessions and recording remain unsupported and are not
   advertised.

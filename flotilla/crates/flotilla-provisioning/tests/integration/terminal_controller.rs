@@ -162,6 +162,8 @@ struct World {
     follower: TerminalFollower<RecordingProvider>,
     /// This home's taking an environment up.
     adopted: tokio::sync::watch::Sender<()>,
+    /// Says that there may be room.
+    room: tokio::sync::mpsc::Sender<()>,
     service: Arc<Service>,
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
@@ -261,6 +263,8 @@ impl World {
             &flotilla_provisioning::engine::controller::DoorChanges::default(),
         )
         .expect("controller");
+        let (room, room_events) = tokio::sync::mpsc::channel(1);
+        let controller = controller.hearing_room(room_events);
         let (backings, backing_events) = tokio::sync::mpsc::channel(8);
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run_with(backing_events, recheck_events));
@@ -270,7 +274,7 @@ impl World {
         }));
         tokio::spawn(retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adoptions, rechecks));
         let follower = TerminalFollower::new(Arc::clone(&provider), records, backings);
-        Self { _directory: directory, provider, vessels, terminals, follower, adopted, service, commits, _listener: listener }
+        Self { _directory: directory, provider, vessels, terminals, follower, adopted, room, service, commits, _listener: listener }
     }
 
     /// A crew's agent session for a launch of work `work`, its lease held here; the session and
@@ -511,6 +515,31 @@ async fn a_launch_that_failed_for_now_is_tried_again_unasked() {
     world.provider.asked().launch_error = None;
     world.until("ready", |world| world.ready(&launch)).await;
     assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
+}
+
+// Behaviour: a launch that meets a full disk, whichever way it failed, is no failed try however often
+// it is tried. It is tried again as its controller hears of room, and not before, and starts once there is.
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_meets_a_full_disk_goes_on_once_there_is_room() {
+    let full = "failed to start session: write hosting epoch: No space left on device (os error 28)";
+    for failure in [LaunchFailure::refused(full), LaunchFailure::failed(full)] {
+        let world = World::start(RecordingProvider::default(), true);
+        world.provider.asked().launch_error = Some(failure);
+        let (launch, _lease) = world.agent("v1");
+        // Far more than the kind's failure limit.
+        for tries in 1..=8 {
+            world.until("tried", |world| world.provider.asked().launches.len() >= tries).await;
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            assert_eq!(world.provider.asked().launches.len(), tries, "not tried on time");
+            assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "no room is no failure");
+            if tries < 8 {
+                world.room.send(()).await.expect("controller");
+            }
+        }
+        world.provider.asked().launch_error = None;
+        world.room.send(()).await.expect("controller");
+        world.until("ready", |world| world.ready(&launch)).await;
+    }
 }
 
 // Behaviour: a launch that cannot start gives up at once, tried once; its holder renews it.
