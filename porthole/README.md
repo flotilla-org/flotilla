@@ -336,13 +336,16 @@ curl --unix-socket .../porthole.sock \
 # Wait for a title match
 -d '{"condition": {"type": "title_matches", "pattern": "^Done:"}, "timeout_ms": 30000}'
 
+# Wait for something in the window, named by selector (macOS)
+-d '{"condition": {"type": "element", "selector": "static_text[name=\"Saved\"]"}, "timeout_ms": 5000}'
+
 # Wait for the surface to disappear
 -d '{"condition": {"type": "gone"}, "timeout_ms": 5000}'
 ```
 
 `threshold_pct` is the percentage of pixels that must differ to count as a change — defaults to `1.0` so a blinking terminal cursor doesn't livelock `stable` or spuriously satisfy `dirty`.
 
-On timeout you get a `wait_timeout` error with a `details.last_observed` payload (presence, title, or last-change metrics).
+On timeout you get a `wait_timeout` error with a `details.last_observed` payload (presence, title, whether the element was there, or last-change metrics).
 
 ### Capture
 

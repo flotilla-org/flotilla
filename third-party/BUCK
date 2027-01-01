@@ -5995,6 +5995,217 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "crossbeam-deque-0.8.8.crate",
+    sha256 = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a",
+    size_bytes = 24634,
+    strip_prefix = "crossbeam-deque-0.8.8",
+    urls = ["https://static.crates.io/crates/crossbeam-deque/0.8.8/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "crossbeam-deque-0.8",
+    srcs = [":crossbeam-deque-0.8.8.crate"],
+    crate = "crossbeam_deque",
+    crate_root = "crossbeam-deque-0.8.8.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "crossbeam_deque",
+        "CARGO_CRATE_NAME": "crossbeam_deque",
+        "CARGO_MANIFEST_DIR": "crossbeam-deque-0.8.8.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_NAME": "crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.8.8",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :crossbeam-deque-0.8-build-script-run[out_dir])",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_flags = ["@$(location :crossbeam-deque-0.8-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":crossbeam-epoch-0.9",
+        ":crossbeam-utils-0.8",
+    ],
+)
+
+third_party.rust_binary(
+    name = "crossbeam-deque-0.8-build-script-build",
+    srcs = [":crossbeam-deque-0.8.8.crate"],
+    crate = "build_script_build",
+    crate_root = "crossbeam-deque-0.8.8.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "crossbeam-deque-0.8.8.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_NAME": "crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.8.8",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "crossbeam-deque-0.8-build-script-run",
+    package_name = "crossbeam-deque",
+    buildscript_rule = ":crossbeam-deque-0.8-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Concurrent work-stealing deque",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-deque",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "8",
+        "CARGO_PKG_VERSION_PATCH": "8",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    version = "0.8.8",
+)
+
+http_archive(
+    name = "crossbeam-epoch-0.9.21.crate",
+    sha256 = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d",
+    size_bytes = 47936,
+    strip_prefix = "crossbeam-epoch-0.9.21",
+    urls = ["https://static.crates.io/crates/crossbeam-epoch/0.9.21/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "crossbeam-epoch-0.9",
+    srcs = [":crossbeam-epoch-0.9.21.crate"],
+    crate = "crossbeam_epoch",
+    crate_root = "crossbeam-epoch-0.9.21.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "crossbeam_epoch",
+        "CARGO_CRATE_NAME": "crossbeam_epoch",
+        "CARGO_MANIFEST_DIR": "crossbeam-epoch-0.9.21.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_NAME": "crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.9.21",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :crossbeam-epoch-0.9-build-script-run[out_dir])",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_flags = ["@$(location :crossbeam-epoch-0.9-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [":crossbeam-utils-0.8"],
+)
+
+third_party.rust_binary(
+    name = "crossbeam-epoch-0.9-build-script-build",
+    srcs = [":crossbeam-epoch-0.9.21.crate"],
+    crate = "build_script_build",
+    crate_root = "crossbeam-epoch-0.9.21.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "crossbeam-epoch-0.9.21.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_NAME": "crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION": "0.9.21",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "crossbeam-epoch-0.9-build-script-run",
+    package_name = "crossbeam-epoch",
+    buildscript_rule = ":crossbeam-epoch-0.9-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Epoch-based garbage collection",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-epoch",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/crossbeam-rs/crossbeam",
+        "CARGO_PKG_RUST_VERSION": "1.61",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "21",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "alloc",
+        "std",
+    ],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    version = "0.9.21",
+)
+
+http_archive(
     name = "crossbeam-utils-0.8.23.crate",
     sha256 = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
     size_bytes = 47174,
@@ -6029,7 +6240,12 @@ third_party.rust_library(
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "macos-arm64": dict(
+            features = [
+                "default",
+                "std",
+            ],
+        ),
         "wasm32": dict(),
         "windows-msvc": dict(),
     },
@@ -23960,6 +24176,144 @@ third_party.rust_library(
     ],
 )
 
+http_archive(
+    name = "rayon-1.12.0.crate",
+    sha256 = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d",
+    size_bytes = 183391,
+    strip_prefix = "rayon-1.12.0",
+    urls = ["https://static.crates.io/crates/rayon/1.12.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "rayon-1",
+    srcs = [":rayon-1.12.0.crate"],
+    crate = "rayon",
+    crate_root = "rayon-1.12.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "rayon",
+        "CARGO_CRATE_NAME": "rayon",
+        "CARGO_MANIFEST_DIR": "rayon-1.12.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Simple work-stealing parallelism for Rust",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.12.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "12",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":either-1",
+        ":rayon-core-1",
+    ],
+)
+
+http_archive(
+    name = "rayon-core-1.13.0.crate",
+    sha256 = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91",
+    size_bytes = 73151,
+    strip_prefix = "rayon-core-1.13.0",
+    urls = ["https://static.crates.io/crates/rayon-core/1.13.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "rayon-core-1",
+    srcs = [":rayon-core-1.13.0.crate"],
+    crate = "rayon_core",
+    crate_root = "rayon-core-1.13.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "rayon_core",
+        "CARGO_CRATE_NAME": "rayon_core",
+        "CARGO_MANIFEST_DIR": "rayon-core-1.13.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon-core",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.13.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :rayon-core-1-build-script-run[out_dir])",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_flags = ["@$(location :rayon-core-1-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":crossbeam-deque-0.8",
+        ":crossbeam-utils-0.8",
+    ],
+)
+
+third_party.rust_binary(
+    name = "rayon-core-1-build-script-build",
+    srcs = [":rayon-core-1.13.0.crate"],
+    crate = "build_script_build",
+    crate_root = "rayon-core-1.13.0.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "rayon-core-1.13.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rayon-core",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION": "1.13.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "rayon-core-1-build-script-run",
+    package_name = "rayon-core",
+    buildscript_rule = ":rayon-core-1-build-script-build",
+    env = {
+        "CARGO_MANIFEST_LINKS": "rayon-core",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core APIs for Rayon",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rayon-rs/rayon",
+        "CARGO_PKG_RUST_VERSION": "1.80",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    version = "1.13.0",
+)
+
 alias(
     name = "rcgen",
     actual = ":rcgen-0.14",
@@ -38223,6 +38577,169 @@ third_party.rust_library(
         ":thiserror-2",
         ":time-0.3",
     ],
+)
+
+alias(
+    name = "xa11y-core",
+    actual = ":xa11y-core-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-core-0.17.2.crate",
+    sha256 = "38122a616be30004374a18ddcce5ff37fccade633fb587601b7228c662d2ae83",
+    size_bytes = 302744,
+    strip_prefix = "xa11y-core-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-core/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-core-0.17",
+    srcs = [":xa11y-core-0.17.2.crate"],
+    crate = "xa11y_core",
+    crate_root = "xa11y-core-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_core",
+        "CARGO_CRATE_NAME": "xa11y_core",
+        "CARGO_MANIFEST_DIR": "xa11y-core-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core types, traits, and selector engine for xa11y cross-platform accessibility",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-core",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["test-support"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":png-0.18",
+        ":serde-1",
+        ":serde_json-1",
+        ":strum-0.28",
+        ":thiserror-2",
+    ],
+)
+
+alias(
+    name = "xa11y-macos",
+    actual = ":xa11y-macos-0.17",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "xa11y-macos-0.17.2.crate",
+    sha256 = "c155a0d916aa3c3edd4299c7c43a6a98c33536beba32296084ebbc9d44c36243",
+    size_bytes = 157390,
+    strip_prefix = "xa11y-macos-0.17.2",
+    urls = ["https://static.crates.io/crates/xa11y-macos/0.17.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "xa11y-macos-0.17",
+    srcs = [":xa11y-macos-0.17.2.crate"],
+    crate = "xa11y_macos",
+    crate_root = "xa11y-macos-0.17.2.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "xa11y_macos",
+        "CARGO_CRATE_NAME": "xa11y_macos",
+        "CARGO_MANIFEST_DIR": "xa11y-macos-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-macos",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :xa11y-macos-0.17-build-script-run[out_dir])",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_flags = ["@$(location :xa11y-macos-0.17-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":core-foundation-0.10",
+        ":log-0.4",
+        ":rayon-1",
+        ":serde_json-1",
+        ":xa11y-core-0.17",
+    ],
+)
+
+third_party.rust_binary(
+    name = "xa11y-macos-0.17-build-script-build",
+    srcs = [":xa11y-macos-0.17.2.crate"],
+    crate = "build_script_build",
+    crate_root = "xa11y-macos-0.17.2.crate/build.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "xa11y-macos-0.17.2.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "xa11y-macos",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.17.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+    deps = [":cc-1"],
+)
+
+third_party.buildscript_run(
+    name = "xa11y-macos-0.17-build-script-run",
+    package_name = "xa11y-macos",
+    buildscript_rule = ":xa11y-macos-0.17-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "macOS accessibility backend for xa11y (AXUIElement)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/xa11y/xa11y",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "17",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "macos-arm64": dict(),
+    },
+    rustc_link_lib = True,
+    rustc_link_search = True,
+    version = "0.17.2",
 )
 
 http_archive(

@@ -388,18 +388,11 @@ impl Adapter for KWinAdapter {
                         None => false,
                     }
                 }
-                WaitCondition::Stable { .. } | WaitCondition::Dirty { .. } => false,
+                WaitCondition::Stable { .. } | WaitCondition::Dirty { .. } | WaitCondition::Element { .. } => false,
             };
             if matched {
                 return Ok(WaitOutcome {
-                    condition: match condition {
-                        WaitCondition::Stable { .. } => "stable",
-                        WaitCondition::Dirty { .. } => "dirty",
-                        WaitCondition::Exists => "exists",
-                        WaitCondition::Gone => "gone",
-                        WaitCondition::TitleMatches { .. } => "title_matches",
-                    }
-                    .to_string(),
+                    condition: condition.name().to_string(),
                     elapsed_ms: start.elapsed().as_millis() as u64,
                 });
             }
@@ -412,6 +405,7 @@ impl Adapter for KWinAdapter {
                             last_change_pct: 0.0,
                         },
                         WaitCondition::Exists | WaitCondition::Gone => LastObserved::Presence { alive },
+                        WaitCondition::Element { .. } => LastObserved::Element { present: None },
                     },
                     elapsed_ms: start.elapsed().as_millis() as u64,
                 });
