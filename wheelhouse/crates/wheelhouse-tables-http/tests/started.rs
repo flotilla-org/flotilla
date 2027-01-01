@@ -233,6 +233,12 @@ async fn a_start_that_fails_as_its_vessel_is_made_reads_as_failed() {
     assert_eq!((heading.as_str(), rows(&desk.sidebar)), ("This didn't start", failed.to_vec()));
     assert!(!why.is_empty() && !why.contains("gives no reason"), "{why}");
 
+    // The inbox's row: what failed, then why.
+    let inbox = desk.daemon.rows("inbox", "").await;
+    let titles: Vec<&str> = inbox.iter().filter_map(|row| row.get("title")?.as_str()).collect();
+    let why_there = titles.iter().find_map(|title| title.strip_prefix("Hello there failed: ")).unwrap_or_else(|| panic!("{titles:?}"));
+    assert!(why_there.starts_with("dummy environment "), "{why_there}");
+
     desk.retired().await;
     desk.until("a turn", |_| true).await;
     assert_eq!((desk.says(workspace).1, rows(&desk.sidebar)), (why.clone(), failed.to_vec()), "once retired");

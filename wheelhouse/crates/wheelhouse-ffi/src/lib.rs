@@ -785,6 +785,12 @@ pub unsafe extern "C" fn wheelhouse_workspace_forget(
     })
     .is_some() as u32
 }
+/// 1 if the workspace has a subject, such as the convoy started in it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_workspace_has_subject(h: *mut WheelhouseCore, id: WorkspaceIdView) -> u32 {
+    run(h, ptr::null_mut(), |h| Ok(h.sidebar.workspace_subject(id.into()).is_some())).unwrap_or(false) as u32
+}
+
 /// 1 if the workspace is registered (or materialized) and not forgotten.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_workspace_registered(

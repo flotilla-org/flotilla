@@ -19,10 +19,15 @@ pub const ASK_STARTED_AFTER_MS: u64 = 5_000;
 /// How long until it is asked again about a start it said nothing of.
 const ASK_AGAIN_AFTER_MS: u64 = 60_000;
 
+/// How much of a message its workspace shows while it starts.
+const SHOWN_CHARS: usize = 1_500;
+
 /// What a workspace shows of its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartShown {
-    /// What was asked for.
+    /// The convoy it became.
+    pub convoy: EntityRef,
+    /// What was asked for, as much as is shown of it.
     pub message: String,
     pub heading: String,
     pub detail: String,
@@ -164,7 +169,8 @@ impl Sidebar {
     pub fn start_shown(&self, workspace: WorkspaceId) -> Option<StartShown> {
         let record = &self.workspaces.get(&workspace)?.record;
         let started = record.started.get().as_ref().filter(|_| !self.changing.contains(&workspace))?;
-        let standing = self.state.crew_standing(record.subject()?);
+        let convoy = record.subject()?;
+        let standing = self.state.crew_standing(convoy);
         let asking = self.launching.contains_key(&workspace);
         let (heading, detail) = match (asking, standing.outcome) {
             (false, Some(Outcome::Failed)) => {
@@ -177,7 +183,11 @@ impl Sidebar {
             _ => ("Starting", progress(asking, &standing)),
         };
         let over = !asking && standing.outcome.is_some();
-        Some(StartShown { message: started.start.brief.clone(), heading: heading.into(), detail, over })
+        let message = match started.start.brief.char_indices().nth(SHOWN_CHARS) {
+            Some((end, _)) => format!("{}…", started.start.brief[..end].trim_end()),
+            None => started.start.brief.clone(),
+        };
+        Some(StartShown { convoy: convoy.clone(), message, heading: heading.into(), detail, over })
     }
 
     /// Bring started workspaces up to date: what was asked for goes once an

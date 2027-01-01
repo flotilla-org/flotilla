@@ -590,6 +590,8 @@ pub unsafe extern "C" fn wheelhouse_start_fill(h: *mut WheelhouseCore, workspace
 /// How what was started in a workspace is going, until an agent is up.
 #[repr(C)]
 pub struct StartView {
+    /// The convoy the workspace is now of.
+    pub convoy: EntityView,
     /// What the person asked for.
     pub message: Text,
     pub heading: Text,
@@ -626,6 +628,7 @@ pub unsafe extern "C" fn wheelhouse_start_shown(h: *mut WheelhouseCore, workspac
         let Some((.., Some(shown))) = &h.pickers.start else { return Ok(false) };
         if let Some(out) = out.as_mut() {
             *out = StartView {
+                convoy: EntityView::of(&shown.convoy),
                 message: Text::borrowed(&shown.message),
                 heading: Text::borrowed(&shown.heading),
                 detail: Text::borrowed(&shown.detail),

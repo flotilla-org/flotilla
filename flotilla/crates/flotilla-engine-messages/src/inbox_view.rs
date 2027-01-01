@@ -546,7 +546,7 @@ impl<'a> Reader<'a> {
                 Stop::SessionEnded(why) => format!("Session ended in {}: {why}", work()),
             }
         } else {
-            line::first(&said).to_owned()
+            line::told(&said)
         };
         line::cut(&line)
     }
