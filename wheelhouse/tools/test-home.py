@@ -141,9 +141,8 @@ class Home(ServedApp):
     def keyed(self):
         return next((n['name'] for n in self.entries() if 'focused' in n.get('state', [])), '')
 
-    def choose_layout(self, name, *keys):
-        """Chooses from the tool strip's menu of layouts, which `keys` go
-        along. It opens on the one chosen last."""
+    def reach_layout(self):
+        """Takes the keys to the tool strip's entry for the layout."""
         self.invoke('focus_tool_strip')
         self.until('the keys in the strip', self.keyed)
         for _ in range(len(self.strip())):
@@ -152,6 +151,11 @@ class Home(ServedApp):
             was = self.keyed()
             self.screen.key('Down')
             self.until('the next entry', lambda: self.keyed() != was)
+
+    def choose_layout(self, name, *keys):
+        """Chooses from the tool strip's menu of layouts, which `keys` go
+        along. It opens on the one chosen last."""
+        self.reach_layout()
         self.screen.key('Return')
         self.until('the menu, which takes the keys', lambda: not self.keyed())
         for key in (*keys, 'Return'):
@@ -185,6 +189,24 @@ class Home(ServedApp):
 
     def test_narrow_light(self):
         self.look(900, 'light')
+
+    def test_each_arrow_in_one_frame_moves_the_menu(self):
+        self.start(None, size=(1100, 800))
+        self.reading()
+        self.reach_layout()
+        self.screen.key('Return')
+        self.until('the menu, which takes the keys', lambda: not self.keyed())
+        self.keys_at_once('Down', 'Down', 'Return')
+        self.until('the second layout, and the keys back in the strip', lambda: self.keyed() == 'Running, Layout')
+
+    def test_an_arrow_after_return_leaves_what_return_chose(self):
+        self.start(None, size=(1100, 800))
+        self.reading()
+        self.reach_layout()
+        self.keys_at_once('Return', 'Up')
+        self.until('the menu, which takes the keys', lambda: not self.keyed())
+        self.screen.key('Escape')
+        self.until('the keys back in the strip', lambda: self.keyed() == 'Reading, Layout')
 
     def test_it_is_what_opens_with_nothing_to_restore(self):
         self.start(None, opens=False, restores=False)
