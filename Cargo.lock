@@ -1355,6 +1355,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "cleat-view"
+version = "0.1.0"
+dependencies = [
+ "cleat-protocol",
+]
+
+[[package]]
+name = "cleat-view-wasm"
+version = "0.1.0"
+dependencies = [
+ "cleat-protocol",
+ "cleat-view",
+ "console_error_panic_hook",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "tsify",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "cleat-view-wasm-host"
+version = "0.1.0"
+dependencies = [
+ "cleat-view-wasm",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
