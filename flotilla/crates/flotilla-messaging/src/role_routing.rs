@@ -11,7 +11,7 @@ use std::{
 use flotilla_resources::{convoy_reads::ConvoyRead, crew_sessions::CrewSession, lifecycle_reads::LifecycleReads};
 use serde::{Deserialize, Serialize};
 
-use crate::{CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, ResolvedCascade, ResourceError};
+use crate::{CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, Readiness, ResolvedCascade, ResourceError};
 
 /// A charter notice's record name: one per receiver, sender and charter revision.
 pub fn charter_notice_name(inbox: &flotilla_address::Address, sender: &flotilla_address::Address, revision: &str) -> String {
@@ -52,7 +52,7 @@ pub fn supervision_path(
 ) -> Result<Vec<RoleContact>, ResourceError> {
     topic_candidates_from_declarations(
         TopicRouting::builder().project(project).topic("supervision").maybe_sender(sender).reach(TopicReach::Ancestors).build(),
-        ReceiverPresence::Current(receivers),
+        ReceiverPresence::Coming(receivers),
         declarations,
     )
 }
@@ -88,6 +88,8 @@ pub struct TopicRouting<'a> {
 #[derive(Clone, Copy)]
 enum ReceiverPresence<'a> {
     Current(&'a MessageReceiverSnapshot),
+    /// As `Current`, and the roles whose agent is still starting.
+    Coming(&'a MessageReceiverSnapshot),
     /// Every declared role, held or not.
     Declared,
 }
@@ -124,12 +126,23 @@ fn topic_candidates_from_declarations(
                 }
                 let address = definition.holder().map_or_else(|| format!("{name}/{role}"), Cow::into_owned);
                 let holder = match receivers {
-                    ReceiverPresence::Current(receivers) if definition.principal.is_none() => receivers.resolve(&address)?,
+                    ReceiverPresence::Current(receivers) | ReceiverPresence::Coming(receivers) if definition.principal.is_none() => {
+                        receivers.resolve(&address)?
+                    }
                     _ => None,
                 };
                 // Principal roles are declared terminal recipients. Automated roles
                 // exist only with current holders, not merely inherited definitions.
-                if matches!(receivers, ReceiverPresence::Current(_)) && holder.is_none() && definition.principal.is_none() {
+                let present = holder.is_some()
+                    || definition.principal.is_some()
+                    || match receivers {
+                        ReceiverPresence::Current(_) => false,
+                        ReceiverPresence::Coming(receivers) => {
+                            receivers.seat_addressed(&address)?.is_some_and(|seat| seat.readiness == Readiness::Starting)
+                        }
+                        ReceiverPresence::Declared => true,
+                    };
+                if !present {
                     continue;
                 }
                 if sender.is_some_and(|sender| {

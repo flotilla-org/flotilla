@@ -29,8 +29,8 @@ pub(super) struct Waits {
     /// The sessions the judgement read.
     pub(super) read: HashSet<SessionKey>,
     pub(super) unheard: BTreeSet<String>,
-    /// The convoys its supervision addresses name, whose agent there is not there.
-    pub(super) unseated: BTreeSet<String>,
+    /// The convoys its supervisors would be in, whose agents there are starting or not there.
+    pub(super) awaited: BTreeSet<String>,
 }
 
 impl Waits {
@@ -76,7 +76,7 @@ pub(super) struct StallSchedule {
     /// The convoys another home's silence left unjudged, by that home.
     unheard: HashMap<String, HashSet<String>>,
     /// The convoys with a stall for an agent not there yet, by the convoy it is awaited in.
-    unseated: HashMap<String, HashSet<String>>,
+    awaited: HashMap<String, HashSet<String>>,
     /// Whose crews are to be told of their project's charter again.
     charter: Charter,
     /// The convoys judged since the schedule began.
@@ -99,7 +99,7 @@ impl Default for StallSchedule {
             session_due: HashMap::new(),
             retry: None,
             unheard: HashMap::new(),
-            unseated: HashMap::new(),
+            awaited: HashMap::new(),
             charter: Charter::Everyone,
             seen: HashSet::new(),
             ended_judged: HashSet::new(),
@@ -155,10 +155,10 @@ impl StallSchedule {
         }
     }
 
-    /// A session of convoy `name` started or ended: the convoys with a stall for an agent awaited
-    /// there are judged again.
-    pub(super) fn seated(&mut self, name: &str) {
-        if let Some(names) = self.unseated.remove(name) {
+    /// A launch of convoy `name` changed: the convoys with a stall for an agent awaited there are
+    /// judged again.
+    pub(super) fn launch_changed(&mut self, name: &str) {
+        if let Some(names) = self.awaited.remove(name) {
             self.changed.extend(names);
         }
     }
@@ -188,7 +188,7 @@ impl StallSchedule {
         self.due.retain(|name, _| held.contains_key(name));
         self.session_due.retain(|name, _| held.contains_key(name));
         self.seen.retain(|name| held.contains_key(name));
-        self.unseated.retain(|_, names| {
+        self.awaited.retain(|_, names| {
             names.retain(|name| held.contains_key(name));
             !names.is_empty()
         });
@@ -299,8 +299,8 @@ impl StallSchedule {
         for origin in waits.unheard {
             self.unheard.entry(origin).or_default().insert(name.to_owned());
         }
-        for convoy in waits.unseated {
-            self.unseated.entry(convoy).or_default().insert(name.to_owned());
+        for convoy in waits.awaited {
+            self.awaited.entry(convoy).or_default().insert(name.to_owned());
         }
         if let Some(at) = waits.due {
             self.due.insert(name.to_owned(), at);

@@ -6,7 +6,10 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{catalog, CrewScript};
 use flotilla_protocol::{CommandAction, CommandValue};
-use flotilla_resources::{convoy_reads::ConvoyRead, CrewWorkPhase, Message, SupervisionTarget, WorkflowTemplate};
+use flotilla_resources::{
+    convoy::engine::convoy_reference_address, convoy_reads::ConvoyRead, CrewWorkPhase, Message, MessageSpec, Project, ResourceObject,
+    RoleSubscription, SupervisionTarget, WorkflowTemplate,
+};
 
 use crate::{
     dummy_fleet::standing_governor,
@@ -23,6 +26,8 @@ const STARTS_IN: Duration = Duration::from_secs(120);
 enum Named {
     ProjectCrew,
     Address,
+    /// By the address of the role that subscribes to the project's supervision.
+    Subscription,
 }
 
 fn crew(role: &str, seat: &str) -> SupervisionTarget {
@@ -41,11 +46,17 @@ async fn fleet(named: Named, rest: &[SupervisionTarget]) -> TestDaemon {
     stalls_to_people::ladder(&fleet).await;
     let mut workflow = fleet.get::<WorkflowTemplate>(LADDERED).await.expect("the workflow").spec;
     let governor = match named {
-        Named::ProjectCrew => crew("governor", "governor"),
+        Named::ProjectCrew | Named::Subscription => crew("governor", "governor"),
         Named::Address => SupervisionTarget::Address { address: format!("project:{}/role:governor", catalog::FLEET_PROJECT) },
     };
     workflow.supervision = Some(std::iter::once(governor).chain(rest.iter().cloned()).collect());
     fleet.apply::<WorkflowTemplate>(LADDERED, workflow).await;
+    if matches!(named, Named::Subscription) {
+        let mut project = fleet.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
+        let supervision = RoleSubscription { topic: "supervision".into(), priority: 0, subtree: false };
+        project.role_definitions.entry("governor".into()).or_default().subscriptions = Some(vec![supervision]);
+        fleet.apply::<Project>(catalog::FLEET_PROJECT, project).await;
+    }
     fleet
 }
 
@@ -86,12 +97,16 @@ async fn goes_to(fleet: &TestDaemon, name: &str, holder: &str, within: Duration)
         assert!(tokio::time::Instant::now() < deadline, "{holder} never hears of the stall, which a person holds");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let to_holder = format!("/convoy:{}/", holder.replace('#', "%23"));
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let told = fleet.list::<Message>().await;
-    let told = told.iter().filter(|message| message.spec.receiver.contains(&to_holder) && message.spec.body.contains(QUESTION));
-    let told: Vec<_> = told.map(|message| message.status.clone().expect("its status")).collect();
-    assert!(matches!(&told[..], [message] if message.phase.has_delivery_evidence()), "delivered to {holder} once: {told:#?}");
+    let address = convoy_reference_address(holder, catalog::FLEET_PROJECT).expect("the supervisor's address").to_string();
+    let asks_holder = |message: &MessageSpec| message.receiver.starts_with(&address) && message.body.contains(QUESTION);
+    // Its first turn ends before it takes another.
+    fleet
+        .wait("the stall delivered", |message: &ResourceObject<Message>| {
+            asks_holder(&message.spec) && message.status.as_ref().is_some_and(|status| status.phase.has_delivery_evidence())
+        })
+        .await;
+    let asked = fleet.list::<Message>().await.iter().filter(|message| asks_holder(&message.spec)).count();
+    assert_eq!(asked, 1, "{holder} is asked once");
     assert!(!person_has_it(fleet).await, "a person is still asked what {holder} has");
 }
 
@@ -196,4 +211,15 @@ for_each_form! {
     a_stall_goes_to_the_next_rung_once_the_governors_launch_fails: |named| never_starts(named, Never::LaunchFails, false);
     a_stall_goes_to_the_next_rung_once_the_launch_fails_after_a_restart: |named| never_starts(named, Never::LaunchFails, true);
     a_stall_goes_to_the_next_rung_once_the_governors_convoy_ends: |named| never_starts(named, Never::ConvoyEnds, false);
+}
+
+// A subscribed role's rung is in the ladder only while its agent is there or coming.
+#[tokio::test(start_paused = true)]
+async fn a_subscribed_governor_that_starts_after_the_stall_takes_it() {
+    starts_after_the_stall(Named::Subscription).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscribed_governor_starting_over_a_restart_takes_the_stall() {
+    starts_over_a_restart(Named::Subscription, true).await;
 }

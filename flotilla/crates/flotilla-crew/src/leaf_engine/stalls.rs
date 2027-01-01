@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use flotilla_change_request::observation::ChangeRequestKey;
-use flotilla_messaging::SessionQuestion;
+use flotilla_messaging::{Readiness, SessionQuestion};
 use flotilla_protocol::{arg::shell_quote, AgentActivity, Leaf, LeafAddress, LeafOperator};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::agent_activity::AgentActivityView;
@@ -32,7 +32,7 @@ use flotilla_store::{load_metrics::carry, off_frame};
 use super::children::To;
 use super::schedule::{Charter, Pass, SessionKey, StallSchedule, Waits, RETRY_AFTER};
 use super::sources::freshest_change_request_refs;
-use super::supervision::Escalated;
+use super::supervision::{awaited_rung, Escalated, Supervisor};
 use super::wake::ReconcilerWake;
 use super::{CrewTurnIntent, LeafSubscriptionRow, LeafWatcher, Party, UnableEvidenceKey};
 use crate::children::{starter, Starter};
@@ -674,9 +674,9 @@ impl StallTick<'_> {
         self.due(self.now + RETRY_AFTER);
     }
 
-    /// Judges again when a session starts or ends in one of `convoys`.
-    fn unseated(&self, convoys: BTreeSet<String>) {
-        self.waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unseated.extend(convoys);
+    /// Judges again when a launch of one of `convoys` starts, fails or ends.
+    fn awaits(&self, convoys: BTreeSet<String>) {
+        self.waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).awaited.extend(convoys);
     }
 
     /// Judges again when home `origin`, silent now, is heard from.
@@ -1816,13 +1816,16 @@ impl ReconcilerWake {
                     return RowJudgement::Unknown;
                 }
                 Some((_, Some(AgentActivity::Working))) => {
+                    self.subscriptions.inner.unable_since.lock().await.remove(&row.id);
                     self.subscriptions.inner.stale_attention_reported.lock().await.remove(&row.id);
                     Ok(())
                 }
                 Some((agent, Some(activity @ (AgentActivity::Idle | AgentActivity::Interrupted)))) => {
                     self.subscriptions.inner.stale_attention_reported.lock().await.remove(&row.id);
                     let key = UnableEvidenceKey::Attention { state: activity_state(activity), source: activity_source(agent) };
-                    if let Some(until) = self.maker_debouncing(row.id, key, row.created_at, TerminalAttention::DEBOUNCE_FOR, now).await {
+                    // One sent the stall mid-turn takes it up after going idle.
+                    let since = agent.reading.activity_since.map_or(row.created_at, |since| since.max(row.created_at));
+                    if let Some(until) = self.maker_debouncing(row.id, key, since, TerminalAttention::DEBOUNCE_FOR, now).await {
                         tick.due(until);
                         return RowJudgement::Unknown;
                     }
@@ -1839,17 +1842,38 @@ impl ReconcilerWake {
                     return RowJudgement::Unknown;
                 }
                 None => {
-                    if let Some(until) =
-                        self.maker_debouncing(row.id, UnableEvidenceKey::Absent, row.created_at, TerminalAttention::DEBOUNCE_FOR, now).await
-                    {
-                        tick.due(until);
-                        return RowJudgement::Unknown;
+                    match self.supervisor_readiness(tick, supervisor_convoy, vessel, role).await {
+                        Ok(Readiness::Starting) => {
+                            self.subscriptions.inner.unable_since.lock().await.remove(&row.id);
+                            tick.awaits(BTreeSet::from([supervisor_convoy.to_owned()]));
+                            return RowJudgement::Unknown;
+                        }
+                        Ok(Readiness::Absent) => {}
+                        // Latent or ended: the turn it was sent starts it.
+                        Ok(Readiness::Ready) | Err(_) => {
+                            let absent = UnableEvidenceKey::Absent;
+                            if let Some(until) =
+                                self.maker_debouncing(row.id, absent, row.created_at, TerminalAttention::DEBOUNCE_FOR, now).await
+                            {
+                                tick.due(until);
+                                return RowJudgement::Unknown;
+                            }
+                        }
                     }
                     Err(("supervisor session dead or absent".into(), StallEvidenceSource::Session))
                 }
             }
         };
         RowJudgement::from(judgement)
+    }
+
+    /// Whether the supervisor at `vessel`/`role` of convoy `name` can take a turn, as the rung that
+    /// names it reads.
+    async fn supervisor_readiness(&self, tick: StallTick<'_>, name: &str, vessel: &str, role: &str) -> Result<Readiness, String> {
+        let Some(convoy) = tick.inputs.available_convoys.iter().find(|convoy| convoy.name() == name) else { return Ok(Readiness::Absent) };
+        let address = crew_role_address(&convoy.launch.project, name, vessel, role);
+        let seat = tick.inputs.routes(tick.namespace).await?.receivers.seat_addressed(&address).map_err(|error| error.to_string())?;
+        Ok(seat.map_or(Readiness::Absent, |seat| seat.readiness))
     }
 
     /// Change request `name`'s observation as its copies read now, the most recently confirmed.
@@ -2157,16 +2181,19 @@ impl ReconcilerWake {
             let start = prior.and_then(|stalled| stalled.supervision_index.map(|index| index + 1)).unwrap_or(0);
             let keep_current =
                 prior.is_some_and(|stalled| stalled.supervisor.is_some()) && !matches!(condition.maker, Some(LeafMaker::Supervisor { .. }));
-            let (addressed, unseated) = match keep_current {
+            let (rungs, awaited) = match keep_current {
                 true => Default::default(),
-                false => super::supervision::addressed(tick.inputs.routes(namespace).await?.receivers, policy),
+                false => {
+                    let receivers = tick.inputs.routes(namespace).await?.receivers;
+                    super::supervision::rungs(Ladder { policy, receivers, convoys: available_convoys.as_slice(), now }, convoy)
+                }
             };
-            tick.unseated(unseated);
+            tick.awaits(awaited);
             let context = format!(
                 "{:?}",
                 (
                     &policy,
-                    addressed,
+                    rungs,
                     convoy.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>(),
                     available_convoys
                         .iter()
@@ -2535,10 +2562,10 @@ impl DeclaredStall {
 }
 
 /// What resolves the rungs of a stall's supervision ladder.
-struct Ladder<'a, C> {
-    policy: &'a [SupervisionTarget],
-    receivers: &'a flotilla_messaging::MessageReceiverSnapshot,
-    convoys: &'a [C],
+pub(super) struct Ladder<'a, C> {
+    pub(super) policy: &'a [SupervisionTarget],
+    pub(super) receivers: &'a flotilla_messaging::MessageReceiverSnapshot,
+    pub(super) convoys: &'a [C],
     now: DateTime<Utc>,
 }
 
@@ -2547,7 +2574,7 @@ struct Ladder<'a, C> {
 struct Climbed {
     /// Whether a person was told, when one was to be.
     told: Option<bool>,
-    /// A person stands in for a supervising crew that could not be found.
+    /// A person stands in for a supervising crew that is not there, or is still starting.
     unreached: bool,
     /// A supervising crew was found, and its turn could not be given to it.
     undelivered: bool,
@@ -2568,6 +2595,8 @@ impl super::LeafSubscriptionTable {
         start: usize,
     ) -> Result<Climbed, String> {
         let mut climbed = Climbed::default();
+        // Who could not take it is said anew by each climb.
+        condition.evidence.truncate(stall_evidence::unrouted(&condition.evidence).len());
         condition.rung = StallRung::Operator;
         condition.supervisor = None;
         // The cursor records consumed rungs, not failed delivery attempts.
@@ -2596,8 +2625,14 @@ impl super::LeafSubscriptionTable {
                 condition.supervision_index = Some(index);
                 break;
             }
-            let candidate = super::supervision::resolve_target(ladder.receivers, convoy, &mut condition.evidence, target, ladder.convoys)?;
-            if let Some((target_convoy, target_vessel, target_role, rung)) = candidate {
+            let named = super::supervision::resolve_target(ladder.receivers, convoy, &mut condition.evidence, target, ladder.convoys)?;
+            if matches!(named, Supervisor::Starting(_)) {
+                // Its launch comes up or fails, and the stall is judged again then: no later rung is
+                // told meanwhile, and a person has it.
+                unavailable_target = Some(target);
+                break;
+            }
+            if let Supervisor::Ready((target_convoy, target_vessel, target_role, rung)) = named {
                 if target_convoy == convoy.name()
                     && stalled_source_actor(&*condition).is_some_and(|(vessel, role)| vessel == target_vessel && role == target_role)
                 {
@@ -2687,7 +2722,9 @@ impl super::LeafSubscriptionTable {
         } else if condition.supervisor.is_none() && !climbed.undelivered {
             // The person's message is the stall's own, not a lower rung's.
             condition.supervision_message = None;
-            let changed = prior.is_none_or(|prior| !at_operator(prior) || prior.evidence != condition.evidence);
+            // Who could not take it is no news to the person who has it.
+            let same = |prior: &StalledCondition| stall_evidence::unrouted(&prior.evidence) == stall_evidence::unrouted(&condition.evidence);
+            let changed = prior.is_none_or(|prior| !at_operator(prior) || !same(prior));
             if changed || !self.told_person(namespace, convoy.name(), condition).await {
                 climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
             }
@@ -2933,8 +2970,9 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Notes again each stall a person was told of: the seat reads Stalled at the operator rung with
-    /// the attention's text as its report, its ladder consumed. One in `asked`, a question a session
-    /// was asked too, is noted from that record. Returns the launches and roles told.
+    /// the attention's text as its report, its ladder consumed unless that text says whom it waits
+    /// for. One in `asked`, a question a session was asked too, is noted from that record. Returns the
+    /// launches and roles told.
     async fn restore_told_stalls(
         &self,
         namespace: &str,
@@ -2978,6 +3016,12 @@ impl super::LeafSubscriptionTable {
                 }
                 None => (attention.reason, StallEvidenceSource::Crew),
             };
+            // One told while a supervisor was on its way still waits for it.
+            let awaited = ladder.as_ref().ok().and_then(|ladder| awaited_rung(&ladder.policy, convoy, &evidence));
+            let evidence = match stall_evidence::requested(&evidence).filter(|_| awaited.is_some()) {
+                Some(requested) => stall_evidence::unrouted(requested).to_owned(),
+                None => evidence,
+            };
             let condition = StalledCondition {
                 leaves: vec![Leaf {
                     address: LeafAddress::Work { convoy: name.clone(), work: work.to_owned() },
@@ -2993,8 +3037,11 @@ impl super::LeafSubscriptionTable {
                 rung: StallRung::Operator,
                 supervisor: None,
                 supervision_message: None,
-                supervision_index: ladder.ok().map(|ladder| ladder.policy.len()),
-                supervision_exhausted: true,
+                supervision_index: match awaited {
+                    Some(index) => index.checked_sub(1),
+                    None => ladder.ok().map(|ladder| ladder.policy.len()),
+                },
+                supervision_exhausted: awaited.is_none(),
                 reason: None,
                 proposed_disposition: None,
                 nudge_history: Vec::new(),

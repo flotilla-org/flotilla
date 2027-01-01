@@ -1,5 +1,5 @@
-use super::stalls::{crew_role_address, stalled_source_actor};
-use flotilla_messaging::MessageReceiverSnapshot;
+use super::stalls::{crew_role_address, stalled_source_actor, Ladder};
+use flotilla_messaging::{MessageReceiverSnapshot, Readiness};
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -20,8 +20,8 @@ pub(super) struct SupervisionRoutes<'a> {
 }
 
 /// What a convoy offers the stalls of others: all that [`resolve_target`] asks of its record, so one
-/// that offers what it did can hold no rung it could not before. An address asks for an agent's
-/// session too: see [`addressed`].
+/// that offers what it did can hold no rung it could not before, but for its launch and its agent's
+/// session: see [`rungs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Offer {
     home: String,
@@ -99,12 +99,24 @@ fn declared_policy(
         .map(|source| source.borrow())
         .find(|source| source.object.metadata.name == project)
         .and_then(|source| source.object.spec.supervision.clone());
-    workflow_policy.or(project_policy).map(SupervisionTarget::declared).unwrap_or_else(|| {
+    let declared = workflow_policy.or(project_policy).map(SupervisionTarget::declared);
+    declared.map(|targets| targets.into_iter().map(as_receivers_name).collect()).unwrap_or_else(|| {
         vec![
             SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
             SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
         ]
     })
+}
+
+/// `target`, a project's role spelled `<project>/<role>`, as receivers are looked up, where it is
+/// declared as `project:<project>/role:<role>`.
+fn as_receivers_name(target: SupervisionTarget) -> SupervisionTarget {
+    let SupervisionTarget::Address { address } = &target else { return target };
+    let Some((project, role)) = address.strip_prefix("project:").and_then(|rest| rest.split_once("/role:")) else { return target };
+    match project.contains('/') || role.contains('/') {
+        true => target,
+        false => SupervisionTarget::Address { address: format!("{project}/{role}") },
+    }
 }
 
 /// Says `why` a supervisor was not reached after a stall's `evidence`, once however often it is
@@ -115,10 +127,45 @@ pub(super) fn add_evidence(evidence: &mut String, why: &str) {
     }
 }
 
-// One resolution seam for command-time escalation and asynchronous stall judgment.
-type SupervisorCandidate = (String, String, String, StallRung);
+/// The crew seat holding a rung: its convoy, work and role.
+pub(super) type SupervisorCandidate = (String, String, String, StallRung);
 
-/// The supervisor `target` names now, if one does; why a Project's crew is missing is added to
+/// Who a rung of supervision names, as its convoy, its launch and its agent's session read now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Supervisor {
+    /// Its agent takes a turn sent to it.
+    Ready(SupervisorCandidate),
+    /// Its convoy is open and its agent still starting: a stall waits for it.
+    Starting(SupervisorCandidate),
+    /// Nobody, for now, and the convoy it would be in, where one is open.
+    Absent(Option<String>),
+}
+
+impl Supervisor {
+    /// The seat, of an agent that is there or coming.
+    pub(super) fn seat(self) -> Option<SupervisorCandidate> {
+        match self {
+            Self::Ready(seat) | Self::Starting(seat) => Some(seat),
+            Self::Absent(_) => None,
+        }
+    }
+}
+
+const NOT_STARTED: &str = "its agent has not started";
+
+/// The project and role whose crew `target` names; none for a person.
+fn supervising_role<'t>(target: &'t SupervisionTarget, project: &'t str) -> Option<(&'t str, &'t str)> {
+    match target {
+        SupervisionTarget::ConvoyCrew { role, .. } => Some((project, role)),
+        SupervisionTarget::ProjectCrew { convoy_role, .. } => Some((project, convoy_role)),
+        target if super::stalls::named_person(target).is_some() => None,
+        SupervisionTarget::Address { address } => Some((address.split('/').next()?, address.rsplit('/').next()?)),
+        SupervisionTarget::Operator => None,
+    }
+}
+
+/// Who `target` names now. The one rule for every form of it, at a crew's own escalation and at the
+/// judge's: a form only says which seat it names. Why a Project's crew takes no turn is added to
 /// `evidence`.
 pub(super) fn resolve_target(
     receivers: &MessageReceiverSnapshot,
@@ -126,68 +173,85 @@ pub(super) fn resolve_target(
     evidence: &mut String,
     target: &SupervisionTarget,
     available_convoys: &[impl Borrow<ConvoyRead>],
-) -> Result<Option<SupervisorCandidate>, String> {
-    let candidate = match target {
+) -> Result<Supervisor, String> {
+    let Some((project, role)) = supervising_role(target, &convoy.launch.project) else { return Ok(Supervisor::Absent(None)) };
+    let seat_of = |project: &str, convoy: &str, work: &str, role: &str| crew_role_address(project, convoy, work, role);
+    // The address of the seat named, or the convoy it would be in and why there is none.
+    let (address, rung) = match target {
         SupervisionTarget::ConvoyCrew { vessel, role } => {
             let found = convoy.crew.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role));
-            found.map(|(name, _)| (convoy.name().to_owned(), name.clone(), role.clone(), StallRung::Bosun))
+            let Some((work, _)) = found else { return Ok(Supervisor::Absent(None)) };
+            (seat_of(project, convoy.name(), work, role), StallRung::Bosun)
         }
         SupervisionTarget::ProjectCrew { convoy_role, vessel, role } => {
-            let (candidate, seat) =
-                project_crew(&convoy.launch.project, (convoy_role, vessel, role), available_convoys, Some(convoy.name()));
-            let supervisor = seat.map(|seat| (seat.convoy, seat.vessel, seat.role, StallRung::Governor));
-            if supervisor.is_none() {
-                let project = &convoy.launch.project;
-                let missing = if candidate.is_some() { " crew" } else { "" };
-                let detail = if candidate.is_some() {
-                    format!("required crew {vessel}/{role} is absent")
-                } else {
-                    let matching = available_convoys
-                        .iter()
-                        .map(Borrow::borrow)
-                        .filter(|source: &&ConvoyRead| source.launch.project == *project && source.role() == convoy_role)
-                        .count();
-                    if matching == 0 {
-                        "no matching convoy in replica view".to_string()
-                    } else {
-                        "matching convoys are terminal or the stalled convoy itself".to_string()
-                    }
-                };
-                add_evidence(evidence, &format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
+            match project_crew(project, (convoy_role, vessel, role), available_convoys, Some(convoy.name())) {
+                (_, Some(seat)) => (seat_of(project, &seat.convoy, &seat.vessel, &seat.role), StallRung::Governor),
+                (Some(candidate), None) => {
+                    let why = format!("; no live {convoy_role} crew for project {project} (required crew {vessel}/{role} is absent)");
+                    add_evidence(evidence, &why);
+                    return Ok(Supervisor::Absent(Some(candidate.name().to_owned())));
+                }
+                (None, None) => {
+                    let mut named = available_convoys.iter().map(Borrow::borrow);
+                    let why = match named.any(|source: &ConvoyRead| source.launch.project == project && source.role() == convoy_role) {
+                        true => "matching convoys are terminal or the stalled convoy itself",
+                        false => "no matching convoy in replica view",
+                    };
+                    add_evidence(evidence, &format!("; no live {convoy_role} for project {project} ({why})"));
+                    return Ok(Supervisor::Absent(None));
+                }
             }
-            supervisor
         }
-        // A person is told through an attention, not sent a supervisor's turn.
-        target if super::stalls::named_person(target).is_some() => None,
-        SupervisionTarget::Address { address } => receivers.resolve(address).map_err(|error| error.to_string())?.map(|holder| {
-            (
-                holder.convoy().map_or_else(|| convoy.name().to_owned(), str::to_owned),
-                holder.work().unwrap_or_default().to_owned(),
-                holder.role().to_owned(),
-                StallRung::Governor,
-            )
-        }),
-        SupervisionTarget::Operator => None,
+        SupervisionTarget::Address { address } => (address.clone(), StallRung::Governor),
+        SupervisionTarget::Operator => return Ok(Supervisor::Absent(None)),
     };
-    Ok(candidate)
+    let Some(seat) = receivers.seat_addressed(&address).map_err(|error| error.to_string())? else {
+        add_evidence(evidence, &format!("; no live {role} for project {project} (no open convoy holds the role)"));
+        return Ok(Supervisor::Absent(receivers.convoy_addressed(&address)));
+    };
+    let candidate = (seat.convoy, seat.work, seat.role, rung);
+    let why = match seat.readiness {
+        Readiness::Ready => return Ok(Supervisor::Ready(candidate)),
+        Readiness::Starting => NOT_STARTED,
+        Readiness::Absent => "its agent's launch failed",
+    };
+    add_evidence(evidence, &format!("; no live {role} for project {project} ({why})"));
+    Ok(match seat.readiness {
+        Readiness::Starting => Supervisor::Starting(candidate),
+        _ => Supervisor::Absent(Some(candidate.0)),
+    })
 }
 
-/// Who each address of `policy` that names a crew is held by now, as a convoy, work and role, and the
-/// convoys where the agent one names is not there.
-pub(super) fn addressed(receivers: &MessageReceiverSnapshot, policy: &[SupervisionTarget]) -> (Vec<Option<[String; 3]>>, BTreeSet<String>) {
-    let (mut holders, mut unseated) = (Vec::new(), BTreeSet::new());
-    for target in policy.iter().filter(|target| super::stalls::named_person(target).is_none()) {
-        let SupervisionTarget::Address { address } = target else { continue };
-        let held = receivers.resolve(address).ok().flatten();
-        if held.is_none() {
-            unseated.extend(receivers.convoy_addressed(address));
+/// Who each rung of `policy` names now, and the convoys whose next start or failure of a launch may
+/// change that.
+pub(super) fn rungs(ladder: Ladder<'_, impl Borrow<ConvoyRead>>, convoy: &ConvoyRead) -> (Vec<Option<Supervisor>>, BTreeSet<String>) {
+    let named = |target| resolve_target(ladder.receivers, convoy, &mut String::new(), target, ladder.convoys).ok();
+    let rungs: Vec<_> = ladder.policy.iter().map(named).collect();
+    let awaited = rungs.iter().flatten().filter_map(|rung| match rung {
+        Supervisor::Starting((convoy, ..)) | Supervisor::Absent(Some(convoy)) => Some(convoy.clone()),
+        Supervisor::Ready(_) | Supervisor::Absent(None) => None,
+    });
+    let awaited = awaited.collect();
+    (rungs, awaited)
+}
+
+/// The rung of `policy` that a stall a person was told of with `evidence` still waits for: the one
+/// whose agent was starting, else, where the ladder ends at whoever operates and names no person, the
+/// first that had nobody. None for a ladder consumed.
+pub(super) fn awaited_rung(policy: &[SupervisionTarget], convoy: &ConvoyRead, evidence: &str) -> Option<usize> {
+    let mut absent = None;
+    for (index, target) in policy.iter().enumerate() {
+        if super::stalls::named_person(target).is_some() {
+            return None;
         }
-        let named = |holder: flotilla_resources::crew_sessions::CrewSession| {
-            [holder.convoy(), holder.work(), Some(holder.role())].map(|part| part.unwrap_or_default().to_owned())
-        };
-        holders.push(held.map(named));
+        let Some((project, role)) = supervising_role(target, &convoy.launch.project) else { break };
+        if evidence.contains(&format!("; no live {role} for project {project} ({NOT_STARTED})")) {
+            return Some(index);
+        }
+        let missing = ["", " crew"].iter().any(|crew| evidence.contains(&format!("; no live {role}{crew} for project {project} (")));
+        absent = absent.or(missing.then_some(index));
     }
-    (holders, unseated)
+    absent
 }
 
 /// The convoy holding a Project's standing role and, in it, the crew seat at `vessel`/`role`
@@ -344,7 +408,7 @@ impl super::LeafSubscriptionTable {
         let mut open = None;
         for (index, target) in policy.iter().enumerate() {
             let found = resolve_target(&receivers, convoy, &mut String::new(), target, &convoys)?;
-            let Some((holder, work, held, rung)) = found else { continue };
+            let Some((holder, work, held, rung)) = found.seat() else { continue };
             let supervising = std::iter::once(convoy).chain(&convoys).find(|candidate| candidate.name() == holder);
             let mut addresses: Vec<String> =
                 supervising.map(|supervising| crew_role_address(&supervising.launch.project, &holder, &work, &held)).into_iter().collect();
@@ -403,7 +467,8 @@ impl super::LeafSubscriptionTable {
         // Old records may have an owner without a cursor. Live subscription
         // changes may also shift indices. Find the current owner in today's path.
         for (index, target) in policy.iter().enumerate() {
-            if let Some((target_convoy, vessel, role, _)) = resolve_target(&receivers, convoy, &mut String::new(), target, &convoys)? {
+            let named = resolve_target(&receivers, convoy, &mut String::new(), target, &convoys)?;
+            if let Some((target_convoy, vessel, role, _)) = named.seat() {
                 if stalled
                     .supervisor
                     .as_ref()
@@ -434,7 +499,8 @@ impl super::LeafSubscriptionTable {
                 return Ok(EscalationAdmission::Admitted { receiver: person.to_owned(), condition: Box::new(condition) });
             }
             let candidate = resolve_target(&receivers, convoy, &mut condition.evidence, target, &convoys)?;
-            let Some((target_convoy, vessel, role, rung)) = candidate else {
+            let starting = matches!(candidate, Supervisor::Starting(_));
+            let Some((target_convoy, vessel, role, rung)) = candidate.seat() else {
                 continue;
             };
             if stalled
@@ -459,17 +525,13 @@ impl super::LeafSubscriptionTable {
                     )
                 }
             };
-            // A declared crew state is not a receiver binding. Turn admission
-            // can queue an unbound role, so check the binding before calling it.
-            match receivers.resolve(&receiver) {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
-                        rung,
-                        reason: format!("receiver `{receiver}` is not bound"),
-                    })))
-                }
-                Err(reason) => return Err(reason.to_string()),
+            // Turn admission can queue for a role nobody holds yet, so whoever escalates keeps the
+            // stall until the next can take it.
+            if starting || receivers.resolve(&receiver).map_err(|error| error.to_string())?.is_none() {
+                return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
+                    rung,
+                    reason: format!("receiver `{receiver}` is not bound"),
+                })));
             }
             let intent = super::CrewTurnIntent::builder()
                 .receiver(addressed)
