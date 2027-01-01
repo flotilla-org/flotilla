@@ -9,8 +9,9 @@ use super::{
 };
 use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND};
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
-use flotilla_resources::Clock as _;
+use flotilla_resources::{crew_changes::CrewChange, Clock as _};
 use flotilla_store_testkit::PausedClock;
+use futures::StreamExt as _;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
 pub(super) struct CountedMessages {
@@ -376,7 +377,10 @@ async fn a_supervisor_whose_session_starts_takes_the_stall_that_waited_for_it() 
     judged_until(&case, &loop_task, 60, |case| case.stalled().is_some()).await;
     elapse(300, &loop_task).await;
     assert!(case.stalled().expect("still stalled").supervisor.is_none(), "no agent is there yet");
+    // The store tells of it from a thread of its own, which virtual time does not wait for.
+    let mut told = flotilla_resources::crew_changes::recorded_changes(case.home.reads());
     case.home.session(&vessel, "governor", "governor-session", "env");
+    while !matches!(told.next().await, Some(CrewChange::Session { .. })) {}
     judged_until(&case, &loop_task, 5, |case| case.stalled().is_some_and(|stall| stall.supervisor.is_some())).await;
     assert_eq!(case.stalled().and_then(|stall| stall.supervisor).map(|supervisor| supervisor.convoy), Some(governor));
 }
