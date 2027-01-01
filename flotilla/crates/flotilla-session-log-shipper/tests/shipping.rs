@@ -522,7 +522,8 @@ async fn chunks_go_on_size_timer_or_turn_end() {
     );
 
     source.append(b"end of turn\n");
-    assert_eq!(shipping.flush().await.unwrap(), 12, "a turn's end ships at once");
+    shipping.flush().await.unwrap();
+    assert!(shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"end of turn\n"), "a turn's end ships at once");
     source.append(b"written after the turn's end\n");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(shipped(&read(store.as_ref(), &key()).await.unwrap()).ends_with(b"written after the turn's end\n"), "the next look ships it");
