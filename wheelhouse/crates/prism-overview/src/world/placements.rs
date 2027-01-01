@@ -27,7 +27,7 @@ fn status_update_on_first_root_member_with_shared_platform() {
     let mut cold = Mesh::default();
     let other = model_stage(false).draw(&mut cold, &scene).0;
     assert_eq!(shown.boxes, other.boxes);
-    assert!(mesh.vertices == cold.vertices);
+    assert!(mesh.geometry.vertices == cold.geometry.vertices);
     drop(shown);
     let allocated = allocations(|| {
         for n in 0..24 {
@@ -103,7 +103,7 @@ fn regrouping_matches_fresh_poses_and_keeps_only_surviving_platforms() {
                 assert_eq!(shown.camera.matrix(shown.aspect), expected.camera.matrix(expected.aspect));
                 let actual = stage.submission(&mesh);
                 let reference = clean.submission(&cold);
-                assert!(actual.vertices == reference.vertices && actual.indices == reference.indices);
+                assert!(actual.geometry.vertices == reference.geometry.vertices && actual.geometry.indices == reference.geometry.indices);
                 assert!(actual.assemblies.iter().eq(reference.assemblies.iter()));
                 let mut landed = false;
                 for (i, b) in shown.boxes.iter().enumerate() {
@@ -162,10 +162,14 @@ fn backdrop_matches_inline_geometry_and_retains_the_source_over_edits() {
         } else {
             panel
         };
-        let offset = mesh.vertices.len() - panel.vertices.len();
-        assert_eq!(inline.vertices[offset..offset + bg.vertices.len()], bg.vertices);
-        let start = mesh.indices.len() - panel.indices.len();
-        assert!(inline.indices[start..start + bg.indices.len()].iter().copied().eq(bg.indices.iter().map(|i| i + offset as u32)));
+        let offset = mesh.geometry.vertices.len() - panel.geometry.vertices.len();
+        assert_eq!(inline.geometry.vertices[offset..offset + bg.geometry.vertices.len()], bg.geometry.vertices);
+        let start = mesh.geometry.indices.len() - panel.geometry.indices.len();
+        assert!(inline.geometry.indices[start..start + bg.geometry.indices.len()].iter().copied().eq(bg
+            .geometry
+            .indices
+            .iter()
+            .map(|i| i + offset as u32)));
         drop(frame);
         scene.spatial_mut()[0].item = 9;
         assert!(stage.draw(&mut mesh, &scene).1);

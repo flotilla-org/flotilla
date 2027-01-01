@@ -58,9 +58,9 @@ pub fn basin(m: &mut Mesh) {
                 0.,
             );
             if i > 0 && radius > 0. {
-                m.indices.extend([k - stride - 1, k - stride, k]);
+                m.geometry.indices.extend([k - stride - 1, k - stride, k]);
                 if radius > rings[1].0 {
-                    m.indices.extend([k - stride - 1, k, k - 1]);
+                    m.geometry.indices.extend([k - stride - 1, k, k - 1]);
                 }
             }
         }

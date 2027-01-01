@@ -13,9 +13,9 @@ fn main() -> io::Result<()> {
             }
         }
         out.write_all(&degrees.to_le_bytes())?;
-        out.write_all(&(mesh.indices.len() as u32).to_le_bytes())?;
-        for i in mesh.indices {
-            for n in &mesh.vertices[i as usize].position[..3] {
+        out.write_all(&(mesh.geometry.indices.len() as u32).to_le_bytes())?;
+        for i in mesh.geometry.indices {
+            for n in &mesh.geometry.vertices[i as usize].position[..3] {
                 out.write_all(&n.to_le_bytes())?;
             }
         }

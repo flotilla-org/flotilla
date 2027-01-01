@@ -1,7 +1,7 @@
 //! Independent sky and final-colour owners share the same layer stack.
 use prism_world::{
     gpu::{self, Stage},
-    Layer, LayerEncoder, LayerLayouts, Lens, PlanarCapture,
+    Layer, LayerEncoder, LayerLayouts, Lens, PlanarCapture, Resolve,
 };
 use std::cell::Cell;
 use wgpu::*;
@@ -82,9 +82,12 @@ impl Layer for Dawn {
     }
 }
 impl Layer for Film {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Film {
     fn display_linear_output(&self) -> bool {
         true
     }

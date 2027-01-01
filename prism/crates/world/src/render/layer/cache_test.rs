@@ -4,6 +4,7 @@ use super::*;
 struct Tint {
     token: LayerGeneration,
     dynamic: bool,
+    disabled: bool,
     green: bool,
     ink: bool,
     axial: bool,
@@ -24,10 +25,16 @@ impl Layer for Tint {
         self.computes += 1;
     }
 
-    fn resolves(&self) -> bool {
-        true
+    fn fills_sky(&self) -> bool {
+        self.sky
     }
 
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        (!self.disabled).then_some(self)
+    }
+}
+
+impl Resolve for Tint {
     fn display_linear_output(&self) -> bool {
         self.ink
     }
@@ -36,9 +43,6 @@ impl Layer for Tint {
         self.samples
     }
 
-    fn fills_sky(&self) -> bool {
-        self.sky
-    }
     fn axial_depth(&self) -> bool {
         self.axial
     }
@@ -74,26 +78,63 @@ impl Layer for Tint {
 }
 
 #[test]
+fn only_active_passes_plan_attachments_in_stack_order() {
+    struct Geometry;
+    impl Layer for Geometry {}
+    let mut cache = Cache::default();
+    let mut a = Tint {
+        axial: true,
+        ..Tint::default()
+    };
+    let mut b = Tint {
+        dynamic: true,
+        ink: true,
+        ..Tint::default()
+    };
+    b.samples.depth = true;
+    cache.update(&mut [&mut a, &mut Geometry, &mut b]);
+    assert!(!cache.cacheable());
+    {
+        let mut passes = cache.resolves();
+        let (index, first) = passes.next().unwrap();
+        assert_eq!(index, 0);
+        assert!(first.axial && !first.display_linear);
+        let (index, last) = passes.next().unwrap();
+        assert_eq!(index, 2);
+        assert!(last.display_linear && last.samples.depth);
+        assert!(passes.next().is_none());
+    }
+
+    a.disabled = true;
+    assert!(cache.update(&mut [&mut a, &mut Geometry, &mut b]));
+    assert_eq!(cache.resolves().next().unwrap().0, 2);
+    assert_eq!(cache.resolves().count(), 1);
+    b.disabled = true;
+    assert!(cache.update(&mut [&mut a, &mut Geometry, &mut b]));
+    assert_eq!(cache.resolves().count(), 0);
+}
+
+#[test]
 fn generation_tracks_identity_order_and_replacement() {
     let mut cache = Cache::default();
     let mut a = Tint::default();
     let mut b = Tint::default();
-    assert!(cache.update(&[&mut a, &mut b]));
+    assert!(cache.update(&mut [&mut a, &mut b]));
     assert!(cache.cacheable());
-    assert!(!cache.update(&[&mut a, &mut b]));
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(!cache.update(&mut [&mut a, &mut b]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     a = Tint::default();
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     a.axial = true;
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     a.sky = true;
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     a.token.advance();
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     b.dynamic = true;
-    assert!(cache.update(&[&mut b, &mut a]));
+    assert!(cache.update(&mut [&mut b, &mut a]));
     assert!(!cache.cacheable());
-    assert!(cache.update(&[]));
+    assert!(cache.update(&mut []));
     assert!(cache.cacheable());
 }
 
@@ -418,7 +459,7 @@ fn axial_depth_tracks_the_lens_and_ignores_colour() {
     for (x, y) in [(-1., -0.8), (0., 0.9), (1., -0.8)] {
         mesh.vertex(Vec3::new(x, y, 0.), -Vec3::Z, Vec3::ONE, 0.5, 0., 0.);
     }
-    mesh.indices.extend([0, 1, 2]);
+    mesh.geometry.indices.extend([0, 1, 2]);
     let sun = crate::Sun {
         direction: Vec3::Y,
         time: 0.,

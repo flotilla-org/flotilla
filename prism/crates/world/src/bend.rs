@@ -145,8 +145,8 @@ fn full_lead_and_reversal_keep_cars_and_contacts_on_the_tangent() {
     for tick in 0..480 {
         let time = tick as f32 / 60.;
         let lead = if (tick / 60) % 2 == 0 { -1. } else { 1. };
-        out.mesh.vertices.clear();
-        out.mesh.indices.clear();
+        out.mesh.geometry.vertices.clear();
+        out.mesh.geometry.indices.clear();
         out.contacts.clear();
         let input = crate::Input {
             ground: crate::Ground::road(&[0.5; 256]),
@@ -161,10 +161,16 @@ fn full_lead_and_reversal_keep_cars_and_contacts_on_the_tangent() {
         assert!(out.contacts.iter().all(|tyre| tyre.sole.z < start));
         assert!(out
             .mesh
+            .geometry
             .vertices
             .iter()
             .filter(|v| v.position[3] != 5.)
             .all(|v| v.position[2] < start));
-        assert!(out.mesh.vertices.iter().any(|v| v.position[2] > start));
+        assert!(out
+            .mesh
+            .geometry
+            .vertices
+            .iter()
+            .any(|v| v.position[2] > start));
     }
 }

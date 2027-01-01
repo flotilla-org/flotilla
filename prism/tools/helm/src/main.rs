@@ -42,12 +42,12 @@ fn block(mesh: &mut Mesh, center: Vec3, half: Vec3, scale: f32, color: Vec3, emi
     for (n, u) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
         for normal in [n, -n] {
             let v = normal.cross(u);
-            let start = mesh.vertices.len() as u32;
+            let start = mesh.geometry.vertices.len() as u32;
             for delta in [-u - v, u - v, u + v, -u + v] {
                 let pos = center + half * (normal + delta);
                 mesh.vertex(pos * scale, normal, color, 0.24, emission, 0.);
             }
-            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
+            mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
         }
     }
 }
@@ -69,7 +69,7 @@ fn rail(mesh: &mut Mesh, lit: f32) {
             vec3(1., 0.35, 0.036)
         };
         let value = (lit * 32. - i as f32).clamp(0., 1.);
-        let start = mesh.vertices.len() as u32;
+        let start = mesh.geometry.vertices.len() as u32;
         for (dx, y) in [(-4., 5.), (-4., 20.), (4., 20.), (4., 5.)] {
             mesh.vertex(
                 vec3(x + dx, y, LO.z - 0.25) * MM,
@@ -80,19 +80,19 @@ fn rail(mesh: &mut Mesh, lit: f32) {
                 0.,
             );
         }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
+        mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
     }
 }
 
 impl Mount {
     fn attach(&self, mesh: &mut Mesh, frame: &Frame) {
-        let start = mesh.vertices.len();
+        let start = mesh.geometry.vertices.len();
         frame.append(mesh, Vec3::ZERO, 360. * MM);
         self.transform(mesh, start);
         self.guard(mesh, frame);
     }
     fn guard(&self, mesh: &mut Mesh, frame: &Frame) {
-        let start = mesh.vertices.len();
+        let start = mesh.geometry.vertices.len();
         rail(
             mesh,
             frame
@@ -106,7 +106,7 @@ impl Mount {
         self.transform(mesh, start);
     }
     fn transform(&self, mesh: &mut Mesh, start: usize) {
-        for v in &mut mesh.vertices[start..] {
+        for v in &mut mesh.geometry.vertices[start..] {
             let p = self.at + self.axes * Vec3::from_slice(&v.position);
             let n = self.axes * Vec3::from_slice(&v.normal);
             v.position[..3].copy_from_slice(&p.to_array());

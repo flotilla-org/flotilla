@@ -35,6 +35,7 @@ fn water_contacts_stay_under_both_axles_through_a_pass_at_the_course_join() {
                 let edges = world
                     .output
                     .mesh
+                    .geometry
                     .vertices
                     .iter()
                     .filter(|v| {
@@ -63,7 +64,7 @@ fn extending_a_course_retains_bank_geometry_and_all_wakes() {
         let (tick, probes) = frame.contacts().next_back().unwrap();
         assert_eq!(tick, frame.tick);
         let p = probes.last().unwrap().sole;
-        mesh.rings[0] = [p.x, p.z, frame.pool.height(p.x, p.z), 1.];
+        mesh.environment.rings[0] = [p.x, p.z, frame.pool.height(p.x, p.z), 1.];
     }
     static OBSERVER: Module = Module {
         effect: Some(observe),
@@ -95,9 +96,9 @@ fn extending_a_course_retains_bank_geometry_and_all_wakes() {
         extended.extract(&RACE, &input);
         let actual = &mut extended.output.mesh;
         if n != 0 {
-            assert_eq!(actual.rings[0][3], 1.);
+            assert_eq!(actual.environment.rings[0][3], 1.);
         }
-        actual.rings[0] = expected.rings[0];
+        actual.environment.rings[0] = expected.environment.rings[0];
         assert!(actual == expected, "extension changed the mesh on tick {n}");
     }
 }

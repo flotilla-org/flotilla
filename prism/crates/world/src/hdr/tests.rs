@@ -18,7 +18,7 @@ fn dry_lens() {
     let mut mesh = Mesh::default();
     for (x, y) in [(-0.2, -0.2), (0., 0.2), (0.2, -0.2)] {
         let i = mesh.vertex(Vec3::new(x, y, 2.), -Vec3::Z, Vec3::ONE, 0.4, 15., 0.);
-        mesh.indices.push(i);
+        mesh.geometry.indices.push(i);
     }
     for (x, y) in [(-9., -9.), (0., 9.), (9., -9.)] {
         let i = mesh.vertex(
@@ -29,7 +29,7 @@ fn dry_lens() {
             0.,
             0.,
         );
-        mesh.indices.push(i);
+        mesh.geometry.indices.push(i);
     }
     let sun = Sun {
         direction: Vec3::Y,
@@ -188,7 +188,7 @@ fn light_colors_on_held_surfaces() {
             0.,
             0.,
         );
-        mesh.indices.push(i);
+        mesh.geometry.indices.push(i);
     }
     let sun = Sun {
         direction: Vec3::new(0.1, 0.6, -0.8).normalize(),
@@ -214,9 +214,12 @@ fn light_colors_on_held_surfaces() {
     // rigid shader returning zero alpha could match the developed image.
     struct Depth(RenderPipeline);
     impl Layer for Depth {
-        fn resolves(&self) -> bool {
-            true
+        fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+            Some(self)
         }
+    }
+
+    impl Resolve for Depth {
         fn resolve(
             &mut self,
             lens: &Lens<'_>,
@@ -277,7 +280,7 @@ fn light_colors_on_held_surfaces() {
     }));
     let mut dry = None;
     for sky in [Sky::Clear, Sky::Submerged] {
-        mesh.sky = sky;
+        mesh.environment.sky = sky;
         let mut e = d.create_command_encoder(&Default::default());
         r.prepare(&d, &q, &mut e, &mesh, sun);
         q.submit([e.finish()]);

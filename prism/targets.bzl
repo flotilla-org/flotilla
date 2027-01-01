@@ -28,6 +28,7 @@ def targets():
             "tools/*/src/**/*.wgsl",
             "tools/*/src/*_grid.json",
             "tools/*/src/*_grid.rs",
+            "crates/core/src/material.rs",
             "crates/fathom/compile.sh",
             "crates/fathom/src/**/*.slang",
             "crates/fathom/src/**/*.wgsl",

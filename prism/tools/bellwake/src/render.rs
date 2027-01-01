@@ -4,7 +4,7 @@ use prism_shot_viewer::Desk;
 use prism_world::{
     gpu::{self, Slot, Stage},
     Camera, ClipRange, Composition, Layer, LayerEncoder, LayerLayouts, Lens, Mesh, RendererOptions,
-    ShadowVolume, Sun, ViewRole,
+    Resolve, ShadowVolume, Sun, ViewRole,
 };
 use wgpu::*;
 
@@ -243,9 +243,12 @@ impl Layer for Bay {
         p.set_pipeline(&self.sky);
         p.draw(0..3, 0..1);
     }
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Bay {
     fn display_linear_output(&self) -> bool {
         true
     }

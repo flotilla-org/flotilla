@@ -11,7 +11,7 @@ fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, s: f32, c: Vec3, glow: f32) {
     let slope = (r - s) / length;
     let u = axis.any_orthonormal_vector();
     let v = axis.cross(u);
-    let base = m.vertices.len() as u32;
+    let base = m.geometry.vertices.len() as u32;
     static CIRCLE: LazyLock<[(f32, f32); 21]> =
         LazyLock::new(|| std::array::from_fn(|j| (j as f32 * TAU / 20.).sin_cos()));
     for (j, &(y, x)) in CIRCLE.iter().enumerate() {
@@ -21,7 +21,9 @@ fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, s: f32, c: Vec3, glow: f32) {
         m.vertex(b + s * d, n, c, 0.22, glow, 0.);
         if j > 0 {
             let k = base + j as u32 * 2;
-            m.indices.extend([k - 2, k - 1, k, k, k - 1, k + 1]);
+            m.geometry
+                .indices
+                .extend([k - 2, k - 1, k, k, k - 1, k + 1]);
         }
     }
 }
@@ -77,7 +79,8 @@ fn suspension(m: &mut Mesh, a: Vec3, b: Vec3, brass: Vec3, gold: Vec3) {
             );
             if i > 0 {
                 let prev = if j == 0 { k + SIDES - 1 } else { k - 1 };
-                m.indices
+                m.geometry
+                    .indices
                     .extend([prev - SIDES, prev, k - SIDES, k - SIDES, prev, k]);
             }
         }
@@ -320,7 +323,7 @@ mod tests {
         .advance(&mut deck);
         let highest_nut = deck.contacts[0].sole.y + 0.80;
         let floor = Ground::basin();
-        for v in &FRAME.vertices {
+        for v in &FRAME.geometry.vertices {
             let [x, y, z, _] = v.position;
             let height = y - floor.height(x, z);
             assert!(height >= -1e-5);
@@ -337,9 +340,10 @@ mod tests {
         }
         assert!(seated.into_iter().all(|touch| touch));
         assert!(FRAME
+            .geometry
             .indices
             .iter()
-            .all(|&i| (i as usize) < FRAME.vertices.len()));
+            .all(|&i| (i as usize) < FRAME.geometry.vertices.len()));
     }
 
     #[test]
@@ -365,7 +369,7 @@ mod tests {
         // Hammer zero has no level input and the accent saturates at one.
         let height = 0.94 * (1. + 2.4_f32.sin()) - 0.24 - 0.2;
         assert!((deck.contacts[0].sole.y - height).abs() < 1e-5);
-        assert!(deck.mesh.vertices.is_empty());
+        assert!(deck.mesh.geometry.vertices.is_empty());
         let mut replay = Mesh::default();
         let draw = CHIMES.geometry.unwrap();
         draw(&input, &deck.published, &mut deck.mesh);
@@ -375,7 +379,7 @@ mod tests {
             fingers: [None; 2],
         };
         draw(&other, &deck.published, &mut replay);
-        assert!(!replay.vertices.is_empty());
+        assert!(!replay.geometry.vertices.is_empty());
         assert!(replay == deck.mesh);
     }
 }

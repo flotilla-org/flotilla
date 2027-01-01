@@ -182,6 +182,7 @@ fn cap_follows_observed_motion_in_the_selected_layout() {
             let p = origin + glam::Vec3::from(anchor.cap_mm(frame).unwrap()) * 0.01;
             // Four corners of the illuminated stripe are centred above the cap.
             let corners = mesh
+                .geometry
                 .vertices
                 .iter()
                 .filter(|v| {

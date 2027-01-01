@@ -4,7 +4,8 @@ import re
 import sys
 
 src = Path(__file__).resolve().parent / "src"
-rust = (src / "material.rs").read_text()
+stock = src.parents[1] / "core/src/material.rs"
+rust = stock.read_text() + (src / "material.rs").read_text()
 offset = re.search(r"const WORLD_OFFSET: f32 = (\d+)\.;", rust)[1]
 body = rust.split("pub enum Material {", 1)[1].split("}", 1)[0]
 lines = ["// Generated from material.rs by materials.py. Run compile.sh.",
