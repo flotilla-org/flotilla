@@ -7,7 +7,8 @@
 //! - `title`: its label.
 //! - `description`: its help, then its `when` conditions as text.
 //! - `inputSchema`: `subject` (or `subjects`, for a verb that picks `each` or `set`; neither, for
-//!   one whose subject the service knows by its caller), its parameters, and an optional `invocation` id.
+//!   one whose subject the service knows by its caller), its parameters, and an optional `invocation` id
+//!   where the service keeps to it.
 //! - `annotations`: `readOnlyHint` and `destructiveHint` from its effect, `idempotentHint` from
 //!   its declaration.
 //!
@@ -169,8 +170,12 @@ fn verb(tool_name: &str, name: &str, row: &Value, rules: &dyn Rules) -> Verb {
             required.push(json!(param_name));
         }
     }
-    properties
-        .insert(INVOCATION.into(), json!({"type": "string", "description": "client id; a repeat with the same id changes nothing new"}));
+    if rules.repeats() {
+        properties.insert(
+            INVOCATION.into(),
+            json!({"type": "string", "description": "client id; a repeat with the same id changes nothing new"}),
+        );
+    }
     let mut description = text("help").or(text("label")).unwrap_or(name).to_owned();
     if !description.ends_with('.') {
         description.push('.');
@@ -239,12 +244,13 @@ pub fn result(invoked: &Invoked) -> Value {
         match read_outcome(outcome) {
             Ok(Some(Value::String(text))) if one => text.clone(),
             Ok(Some(Value::String(text))) => format!("{subject}: {text}"),
-            Ok(Some(result)) if one => serde_json::to_string_pretty(result).unwrap_or_default(),
+            Ok(Some(result)) if one => serde_json::to_string(result).unwrap_or_default(),
             Ok(Some(result)) => format!("{subject}: {}", serde_json::to_string(result).unwrap_or_default()),
             Ok(None) => format!("{subject}: done"),
             Err(not_done) => {
                 error = true;
-                format!("{subject}: {not_done}")
+                let detail = outcome.detail.as_ref().map(|detail| format!(" {detail}")).unwrap_or_default();
+                format!("{subject}: {not_done}{detail}")
             }
         }
     };

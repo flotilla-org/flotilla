@@ -210,6 +210,12 @@ flag = "picker_page"
 prefix = "picker-page"
 os = ["linux", "macos", "windows"]
 
+# Each of Settings' pages, and changes made on them (docs/design/settings.md, "The pages").
+[[diagnostic]]
+flag = "settings_page"
+prefix = "settings-page"
+os = ["linux", "macos", "windows"]
+
 # The connecting screen in each state a person can meet (docs/mac-app.md).
 [[diagnostic]]
 flag = "connect_page"

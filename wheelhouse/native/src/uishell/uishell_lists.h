@@ -14,6 +14,8 @@ struct UIShell_ListEdit
   String8 was;
   // What was saved was this device's own.
   B32 differed;
+  // Some of what was typed is saved: the rest is part of the same change.
+  B32 saved;
   TxtPt cursor;
   TxtPt mark;
   U64 size;

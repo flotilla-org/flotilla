@@ -7,7 +7,10 @@ use std::sync::OnceLock;
 
 use foldhash::fast::FixedState;
 
+mod change;
+pub mod footer;
 mod number;
+pub mod screen;
 pub mod shortcuts;
 mod table;
 #[cfg(test)]
@@ -16,6 +19,8 @@ mod themes;
 mod you;
 
 use crate::FastHashMap;
+use change::Undos;
+pub use change::{Change, Keep, NotOfItsType};
 use number::{read_amount, read_count, read_switch};
 pub use rigging_theme::Name as ThemeName;
 use rigging_theme::Shape;
@@ -52,8 +57,17 @@ pub enum Kind {
     Source,
     /// A path, saved relative to the file that names it.
     Path,
-    /// A group of colors, edited elsewhere.
+    /// The colors of a theme.
     Colors,
+    /// Names of commands, in order, with a space between them.
+    Commands {
+        default: &'static str,
+    },
+    /// Nothing of its own: a button that runs a command.
+    Runs {
+        command: &'static str,
+        button: &'static str,
+    },
     /// Text the host supplies under this name, never saved.
     FromHost(&'static str),
     /// An action the host supplies under this name.
@@ -66,6 +80,20 @@ pub enum Kind {
 pub enum Part {
     You,
     Device,
+}
+
+/// The pages of Settings: yours, then a project's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    Theme,
+    Text,
+    Window,
+    Sidebar,
+    Terminal,
+    Keys,
+    Overview,
+    Privacy,
+    Project,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,10 +109,25 @@ pub struct Setting {
     /// A View without a value of its own takes its window's.
     pub inherited: bool,
     pub revertible: bool,
+    /// The page of Settings it is on, and the group there.
+    pub place: Option<(Page, &'static str)>,
+    /// The few values it has, each with what a person reads for it.
+    pub choices: &'static [(&'static str, &'static str)],
 }
 
 const fn setting(name: &'static str, kind: Kind) -> Setting {
-    Setting { name, kind, part: Part::You, label: "", description: "", shown_when: None, inherited: false, revertible: true }
+    Setting {
+        name,
+        kind,
+        part: Part::You,
+        label: "",
+        description: "",
+        shown_when: None,
+        inherited: false,
+        revertible: true,
+        place: None,
+        choices: &[],
+    }
 }
 const fn switch(name: &'static str, default: bool) -> Setting {
     setting(name, Kind::Switch { default })
@@ -119,8 +162,22 @@ const fn from_host(name: &'static str, value: &'static str) -> Setting {
 const fn host_action(name: &'static str, action: &'static str) -> Setting {
     setting(name, Kind::HostAction(action))
 }
+const fn commands(name: &'static str, default: &'static str) -> Setting {
+    setting(name, Kind::Commands { default })
+}
+const fn runs(name: &'static str, command: &'static str, button: &'static str) -> Setting {
+    setting(name, Kind::Runs { command, button })
+}
 
 impl Setting {
+    const fn on(mut self, page: Page, group: &'static str) -> Self {
+        self.place = Some((page, group));
+        self
+    }
+    const fn choices(mut self, choices: &'static [(&'static str, &'static str)]) -> Self {
+        self.choices = choices;
+        self
+    }
     const fn label(mut self, label: &'static str) -> Self {
         self.label = label;
         self
@@ -131,10 +188,6 @@ impl Setting {
     }
     const fn on_device(mut self) -> Self {
         self.part = Part::Device;
-        self
-    }
-    const fn shown_with(mut self, switch: &'static str) -> Self {
-        self.shown_when = Some((switch, true));
         self
     }
     const fn shown_unless(mut self, switch: &'static str) -> Self {
@@ -223,7 +276,7 @@ impl Level {
             Level::Panel => "This panel",
             Level::Workspace => "This workspace",
             Level::Window => "This window",
-            Level::Device => "This device",
+            Level::Device => "Only on this device",
             Level::You => "You",
             Level::Project => "This project",
         }
@@ -271,6 +324,7 @@ pub struct Query<'a> {
 pub struct Settings {
     you: You,
     themes: ThemeSet,
+    undos: Undos,
     reported: HashSet<u64, FixedState>,
     message: String,
 }
@@ -297,7 +351,7 @@ impl Default for Settings {
 
 /// Where a value a person gave a setting went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Written {
+enum Written {
     /// It is in [`You`].
     You,
     /// It is this device's, for the host to save.
@@ -308,7 +362,13 @@ pub enum Written {
 
 impl Settings {
     pub fn new(platform: Platform) -> Self {
-        Self { you: You::new(platform), themes: ThemeSet::default(), reported: HashSet::default(), message: String::new() }
+        Self {
+            you: You::new(platform),
+            themes: ThemeSet::default(),
+            undos: Undos::default(),
+            reported: HashSet::default(),
+            message: String::new(),
+        }
     }
 
     pub fn you(&self) -> &You {
@@ -322,6 +382,11 @@ impl Settings {
     }
     pub fn themes_mut(&mut self) -> &mut ThemeSet {
         &mut self.themes
+    }
+
+    /// Moves whenever what this holds does: a change, or the themes.
+    pub fn generation(&self) -> u64 {
+        self.you.generation() + self.themes.generation() + self.undos.moved
     }
 
     /// The first time a theme that isn't there is asked for, what to tell the
@@ -345,10 +410,11 @@ impl Settings {
     /// Gives one of the user's settings `value`; an empty one goes back to
     /// what it has without. It changes this device where the setting is the
     /// device's, or where this device already differs (`differs`).
-    pub fn write(&mut self, name: &str, value: &str, differs: bool) -> Written {
+    fn write(&mut self, name: &str, value: &str, differs: bool) -> Written {
         let setting = find(Level::You.name(), name);
+        let reads = value.is_empty() || setting.is_none_or(|setting| you::canonical(setting, value).is_some());
         if differs || setting.is_some_and(|setting| setting.part == Part::Device) || self.is_theme_file(name, value) {
-            return Written::Device;
+            return if reads { Written::Device } else { Written::Nowhere };
         }
         if value.is_empty() {
             self.you.set(name, None);
@@ -394,7 +460,7 @@ impl Settings {
     /// The value of the first level that has one, else the default. A value
     /// that isn't of the setting's type gives the default too.
     pub fn read<'a>(&'a mut self, query: &Query<'a>) -> Result<Reading<'a>, WrongType> {
-        let Self { you, themes, reported, message } = self;
+        let Self { you, themes, reported, message, .. } = self;
         let query = with_you(you, themes, query);
         let (value, level, unreadable) = resolve(&query)?;
         let message = unreadable.and_then(|(level, text)| report(reported, message, &query, level, text, value));
@@ -443,6 +509,14 @@ fn with_you<'a>(you: &'a You, themes: &'a ThemeSet, query: &Query<'a>) -> Query<
     }
     query.shape = Some(&themes.shape);
     query
+}
+
+/// The command a setting that is a button runs; empty for any other.
+pub fn command_of(name: &str) -> &'static str {
+    match find(Level::You.name(), name).map(|setting| setting.kind) {
+        Some(Kind::Runs { command, .. }) => command,
+        _ => "",
+    }
 }
 
 /// Whose the user's setting `name` is; what no scope lists is the person's.
@@ -496,18 +570,32 @@ pub fn own_saved<'a>(query: &Query<'a>) -> Option<&'a str> {
     own_levels(query).into_iter().flatten().find(|text| !text.is_empty())
 }
 
-/// The level a value comes from; None for a default.
-pub fn level_of(query: &Query) -> Option<Level> {
-    resolve(query).ok().and_then(|(_, level, _)| level)
+/// Where a value comes from, as a person reads it.
+pub fn source_of(query: &Query) -> &'static str {
+    let level = resolve(query).ok().and_then(|(_, level, _)| level);
+    let themes = || query.shape.is_some_and(|shape| themes::default_from(shape, query.name, query.want).is_some());
+    match level {
+        Some(level) => level.label(),
+        None if scopes(query).next() == Some(Level::You.name()) && themes() => "From the theme",
+        None => "Default",
+    }
 }
 
-/// The settings lists show for `scope`: those it inherits, then its own.
+/// The settings lists show for `scope`: those it inherits, then its own. One
+/// of the user's or the project's is on a page, or is not for a person.
 pub fn listed(scope: &str) -> impl Iterator<Item = &'static Setting> {
     let named = |name: &str| SCOPES.iter().find(|scope| scope.name == name);
     let own = named(scope);
     let parent = own.and_then(|scope| named(scope.inherits?));
     let grandparent = parent.and_then(|scope| named(scope.inherits?));
-    [grandparent, parent, own].into_iter().flatten().flat_map(|scope| scope.settings).filter(|setting| setting.kind != Kind::Colors)
+    [grandparent, parent, own]
+        .into_iter()
+        .flatten()
+        .flat_map(|scope| scope.settings.iter().map(move |setting| (scope, setting)))
+        .filter_map(|(scope, setting)| {
+            let own = ![Level::You.name(), Level::Project.name()].contains(&scope.name) || setting.place.is_some();
+            (own && !matches!(setting.kind, Kind::Colors | Kind::Runs { .. })).then_some(setting)
+        })
 }
 
 /// The scopes that may have the query's setting, in order.
@@ -548,6 +636,7 @@ fn own_default(want: Want, setting: &Setting) -> Result<Option<Value<'static>>, 
         (Want::Count, Kind::Color) => None,
         (Want::Amount, Kind::Amount { default, .. }) => Some(Value::Amount(default)),
         (Want::Amount, Kind::Count { default, .. }) => default.map(|count| Value::Amount(count as f32)),
+        (Want::Text, Kind::Commands { default }) => Some(Value::Text(default)),
         (Want::Text, Kind::Text { default }) => default.filter(|text| !text.is_empty()).map(Value::Text),
         // What was saved, as it was saved; there is no text for a default.
         (Want::Text, _) => None,

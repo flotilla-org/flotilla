@@ -20,7 +20,10 @@ porthole-protocol = {workspace = true}
 porthole-transport = {workspace = true}
 jackstay-graph = {workspace = true}
 jackstay-bridge = {workspace = true}
+rigging-address = {workspace = true}
 rigging-sqlite = {workspace = true}
+rigging-verbs = {workspace = true}
+rigging-verbs-serve = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
 sha2 = {workspace = true}

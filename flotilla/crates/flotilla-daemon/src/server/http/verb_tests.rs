@@ -1131,7 +1131,7 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     .await;
     let result = &called["result"];
     assert_eq!(result["isError"], false, "{called}");
-    assert_eq!(result["content"][0]["text"], "{\n  \"note\": \"via mcp\",\n  \"subjects\": 1\n}");
+    assert_eq!(result["content"][0]["text"], r#"{"note":"via mcp","subjects":1}"#);
     assert_eq!(result["structuredContent"]["outcomes"][0]["subject"], RUNNING);
     assert_eq!(*touched.lock().unwrap(), BTreeSet::from([(RUNNING.to_owned(), "mcp-1".to_owned())]));
     let seen = callers.lock().unwrap()[0].clone();

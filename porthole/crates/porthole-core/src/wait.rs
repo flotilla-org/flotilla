@@ -26,6 +26,23 @@ pub enum WaitCondition {
     TitleMatches {
         pattern: String,
     },
+    /// Something in the surface matches `selector`.
+    Element {
+        selector: String,
+    },
+}
+
+impl WaitCondition {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Stable { .. } => "stable",
+            Self::Dirty { .. } => "dirty",
+            Self::Exists => "exists",
+            Self::Gone => "gone",
+            Self::TitleMatches { .. } => "title_matches",
+            Self::Element { .. } => "element",
+        }
+    }
 }
 
 fn default_stable_window_ms() -> u64 {
@@ -42,7 +59,8 @@ pub const WAIT_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Outcome of a successful wait.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WaitOutcome {
-    pub condition: String, // "stable" | "dirty" | "exists" | "gone" | "title_matches"
+    /// [`WaitCondition::name`]
+    pub condition: String,
     pub elapsed_ms: u64,
 }
 
@@ -50,9 +68,20 @@ pub struct WaitOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LastObserved {
-    FrameChange { last_change_ms_ago: u64, last_change_pct: f64 },
-    Presence { alive: bool },
-    Title { title: Option<String> },
+    FrameChange {
+        last_change_ms_ago: u64,
+        last_change_pct: f64,
+    },
+    Presence {
+        alive: bool,
+    },
+    Title {
+        title: Option<String>,
+    },
+    /// None when the surface could not be read.
+    Element {
+        present: Option<bool>,
+    },
 }
 
 /// Returned by `Adapter::wait` when the deadline passes before the condition
@@ -94,5 +123,14 @@ mod tests {
         assert_eq!(exists_json, r#"{"type":"exists"}"#);
         let gone_json = serde_json::to_string(&WaitCondition::Gone).unwrap();
         assert_eq!(gone_json, r#"{"type":"gone"}"#);
+    }
+
+    #[test]
+    fn an_element_wait_says_what_it_last_saw() {
+        let condition: WaitCondition = serde_json::from_str(r#"{"type":"element","selector":"button"}"#).unwrap();
+        assert_eq!(condition, WaitCondition::Element { selector: "button".into() });
+        let seen = |present| serde_json::to_string(&LastObserved::Element { present }).unwrap();
+        assert_eq!(seen(Some(false)), r#"{"kind":"element","present":false}"#);
+        assert_eq!(seen(None), r#"{"kind":"element","present":null}"#);
     }
 }

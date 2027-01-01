@@ -16,4 +16,5 @@ pub mod publications;
 pub mod replace;
 pub mod screenshot;
 pub mod system_permissions;
+pub mod verbs;
 pub mod wait;

@@ -21,6 +21,9 @@ internal void uishell_suite_start(void);
 internal void uishell_suite_stop(void);
 internal void uishell_suite_poll(void);
 internal void uishell_suite_link_tools(void);
-internal void uishell_connect_open(void);
+
+internal void uishell_page_tab_open(String8 kind);
+// The page the next Settings built opens, as project_settings asks for.
+global String8 uishell_settings_page_wanted;
 
 #endif // UISHELL_SUITE_H

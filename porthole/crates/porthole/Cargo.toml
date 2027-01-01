@@ -23,6 +23,9 @@ porthole-core = {workspace = true}
 porthole-protocol = {workspace = true}
 jackstay-graph = {workspace = true}
 porthole-transport = {workspace = true}
+rigging-address = {workspace = true}
+rigging-mcp = {workspace = true}
+rigging-verbs = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
 thiserror = {workspace = true}

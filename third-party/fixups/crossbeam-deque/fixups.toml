@@ -1,0 +1,2 @@
+# Run the build script as Cargo would.
+buildscript.run = true

@@ -1425,7 +1425,7 @@ class IngressTests(unittest.TestCase):
     def test_images_of_a_workspace_not_shown_and_through_a_camera_flight(self):
         # A slow camera (only the overview's clock), so the flight outlasts
         # an image.
-        path, workspace, _ = self.start_automation('unshown', sidebar=ROOT / 'data/sidebar/fixture.kdl', user='animation_speed: 0.05\n',
+        path, workspace, _ = self.start_automation('unshown', '--overview_clock_speed:0.05', sidebar=ROOT / 'data/sidebar/fixture.kdl',
                                                    dashboard=lambda d: self.local_groups(d, ('workspaces', True)))
         w = 'workspace/' + workspace
         [window] = self.placed(path, [w + '/panel/1'])['nodes']

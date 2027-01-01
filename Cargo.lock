@@ -1605,6 +1605,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8665,6 +8684,9 @@ dependencies = [
  "porthole-protocol",
  "porthole-transport",
  "ratatui",
+ "rigging-address",
+ "rigging-mcp",
+ "rigging-verbs",
  "serde",
  "serde_json",
  "tempfile",
@@ -8709,12 +8731,15 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
  "porthole-core",
+ "porthole-elements",
  "porthole-protocol",
  "regex",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "xa11y-core",
+ "xa11y-macos",
 ]
 
 [[package]]
@@ -8743,6 +8768,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "porthole-elements"
+version = "0.0.0"
+dependencies = [
+ "porthole-core",
+ "xa11y-core",
 ]
 
 [[package]]
@@ -8794,7 +8827,10 @@ dependencies = [
  "porthole-core",
  "porthole-protocol",
  "porthole-transport",
+ "rigging-address",
  "rigging-sqlite",
+ "rigging-verbs",
+ "rigging-verbs-serve",
  "rusqlite",
  "serde",
  "serde_json",
@@ -9414,6 +9450,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9777,6 +9833,10 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "rigging-question"
+version = "0.1.0"
 
 [[package]]
 name = "rigging-relay-protocol"
@@ -12374,6 +12434,7 @@ dependencies = [
  "kdl",
  "rigging-address",
  "rigging-alloc",
+ "rigging-question",
  "rigging-theme",
  "serde",
  "serde_json",
@@ -12400,6 +12461,7 @@ dependencies = [
  "prism-overview",
  "rich-text",
  "rigging-alloc",
+ "rigging-question",
  "rigging-text",
  "rigging-text-field",
  "serde_json",
@@ -12951,6 +13013,33 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xa11y-core"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38122a616be30004374a18ddcce5ff37fccade633fb587601b7228c662d2ae83"
+dependencies = [
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "xa11y-macos"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c155a0d916aa3c3edd4299c7c43a6a98c33536beba32296084ebbc9d44c36243"
+dependencies = [
+ "cc",
+ "core-foundation",
+ "log",
+ "rayon",
+ "serde_json",
+ "xa11y-core",
 ]
 
 [[package]]

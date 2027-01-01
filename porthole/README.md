@@ -86,13 +86,14 @@ The macOS adapter needs **Accessibility** and **Screen Recording** for input inj
 porthole onboard       # interactive grant flow; opens System Settings as needed
 ```
 
-For development builds, `scripts/dev-bundle.sh` requires a local Apple
-Development identity and fails hard if none is available. Ad-hoc signatures are
+`scripts/dev-bundle.sh` signs with `Developer ID Application: Change Direction Ltd
+(973L4GV58R)`, and fails if the keychain doesn't have it; `--sign` names another.
+It never chooses one. Ad-hoc signatures are
 not usable for normal Porthole development because their designated requirement
 changes on every rebuild, which invalidates TCC grants while System Settings may
 still show the toggles as enabled. If you previously granted permissions to an
-ad-hoc build and `porthole onboard` still reports missing permissions, reset TCC
-once after rebuilding with a certificate:
+ad-hoc build, or one signed with another identity, and `porthole onboard` still
+reports missing permissions, reset TCC once:
 
 ```sh
 tccutil reset Accessibility work.flotilla.porthole.dev
@@ -336,13 +337,16 @@ curl --unix-socket .../porthole.sock \
 # Wait for a title match
 -d '{"condition": {"type": "title_matches", "pattern": "^Done:"}, "timeout_ms": 30000}'
 
+# Wait for something in the window, named by selector (macOS)
+-d '{"condition": {"type": "element", "selector": "static_text[name=\"Saved\"]"}, "timeout_ms": 5000}'
+
 # Wait for the surface to disappear
 -d '{"condition": {"type": "gone"}, "timeout_ms": 5000}'
 ```
 
 `threshold_pct` is the percentage of pixels that must differ to count as a change — defaults to `1.0` so a blinking terminal cursor doesn't livelock `stable` or spuriously satisfy `dirty`.
 
-On timeout you get a `wait_timeout` error with a `details.last_observed` payload (presence, title, or last-change metrics).
+On timeout you get a `wait_timeout` error with a `details.last_observed` payload (presence, title, whether the element was there, or last-change metrics).
 
 ### Capture
 
