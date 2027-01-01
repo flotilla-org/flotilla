@@ -10,11 +10,12 @@
 //! application resource schemas. Each connection gets a separate
 //! ordered byte stream. Control and diagnostics never enter that stream.
 
-use std::{collections::BTreeSet, fmt, io, time::Duration};
+use std::{collections::BTreeSet, io, time::Duration};
 
 use async_trait::async_trait;
 pub use rigging_stream::{ByteStream, RawStream};
 use serde::{Deserialize, Serialize};
+pub use tender_protocol::{Binding, Error, Lease, PublishRequest};
 pub use tender_types::{
     Availability, BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Route, Scope, UnavailableReason, Unnamed, api,
     paths, protection,
@@ -62,24 +63,6 @@ pub struct Session {
     pub via: Option<Fingerprint>,
 }
 
-/// Publishing an identity whose publisher is unavailable or withdrawn takes it
-/// over, under the caller's own grant; a live incumbent always wins.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct PublishRequest {
-    pub id: PublicationId,
-    pub label: Label,
-    pub display: String,
-    /// `None` is the host's Trusted Group. Either way the grant's ceiling applies.
-    pub audience: Option<BTreeSet<Fingerprint>>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
-pub struct Lease {
-    pub id: PublicationId,
-    pub generation: u64,
-    pub publisher: Fingerprint,
-}
-
 /// Opens one fresh ordered byte stream toward the named Tender instance. The
 /// dialer only carries bytes: the handshake still authenticates whatever
 /// answers, so a wrong route fails as an identity mismatch.
@@ -119,38 +102,6 @@ pub struct Incoming {
     pub carried: Option<Carried>,
     pub stream: ByteStream,
 }
-
-/// A Local Endpoint for a publication, keyed by its identity and the instance
-/// that bound it, and shared by every local client of that instance. A
-/// takeover or new route keeps the endpoint.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
-pub struct Binding {
-    pub publication: PublicationId,
-    pub local_endpoint: String,
-    pub state: BindingState,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Eq, PartialEq)]
-pub enum Error {
-    IdentityMismatch,
-    UntrustedIntermediary,
-    Denied,
-    GrantExpired,
-    UnknownPublication,
-    Unavailable,
-    Withdrawn,
-    LivePublisher,
-    StaleGeneration,
-    Deadline,
-    Storage,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-impl std::error::Error for Error {}
 
 /// Changes include full filtered snapshots, including Unavailable and
 /// Withdrawn records. Transport implementations may coalesce intermediate

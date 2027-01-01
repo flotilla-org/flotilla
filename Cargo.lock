@@ -10980,7 +10980,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
- "ed25519-dalek",
  "flotilla-cbor",
  "futures-util",
  "hegeltest 0.49.2",
@@ -11005,6 +11004,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tender-client",
+ "tender-protocol",
  "tender-types",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -11028,6 +11028,18 @@ dependencies = [
  "tender-types",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "tender-protocol"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hegeltest 0.49.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tender-types",
 ]
 
 [[package]]

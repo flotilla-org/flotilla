@@ -9,16 +9,14 @@ repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
 muster = {workspace = true}
 rigging-stream = {workspace = true}
+tender-protocol = {workspace = true}
 tender-types = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 async-trait = {workspace = true}
 tracing = {workspace = true, default-features = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
-ed25519-dalek = {workspace = true, features = ["rand_core"]}
-# ed25519-dalek 2 takes rand_core 0.6, beside the 0.9 other crates use.
 rand_core = {workspace = true, default-features = true, features = ["getrandom"]}
-sha2 = {workspace = true}
 tempfile = {workspace = true}
 tracing-subscriber = {workspace = true, features = ["fmt"]}
 
@@ -49,6 +47,7 @@ rigging-http-client = {workspace = true}
 reqwest = {workspace = true}
 http = {workspace = true}
 flotilla-cbor = {workspace = true}
+sha2 = {workspace = true}
 rigging-process = {workspace = true}
 tender-client = {workspace = true}
 
