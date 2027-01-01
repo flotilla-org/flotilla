@@ -1,0 +1,15 @@
+[package]
+name = "rigging-old-names"
+version = "0.1.0"
+publish = false
+description = "The period in which a renamed thing answers to both its names: which name a side is sent, and how often the old one is used"
+
+# No I/O and no project dependencies (ADR 0068 §3); it builds for wasm32-unknown-unknown.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+tracing = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

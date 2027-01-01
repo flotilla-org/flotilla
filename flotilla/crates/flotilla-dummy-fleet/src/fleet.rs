@@ -266,7 +266,7 @@ impl DummyFleet {
             CommandAction::CrewPromise { .. } => "CrewPromise",
             CommandAction::CrewHandoff { .. } => "CrewHandoff",
             CommandAction::CrewStall { .. } => "CrewStall",
-            CommandAction::CrewSupervise { .. } => "CrewSupervise",
+            CommandAction::ConvoyResolveStall { .. } => "ConvoyResolveStall",
             CommandAction::QueryExplainConvoy { .. } => "QueryExplainConvoy",
             _ => "dummy crew command",
         };

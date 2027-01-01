@@ -45,6 +45,8 @@
 //! assert_eq!(declaration.params[1].help, None);
 //! ```
 use rigging_address::Kind;
+use rigging_old_names::{Kind as OldKind, OldName, Was, spoken_to};
+use serde_json::{Map, Value};
 
 use crate::Service;
 
@@ -114,6 +116,8 @@ impl ParamType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamDeclaration {
     pub name: &'static str,
+    /// The names it had before, still taken.
+    pub was: &'static [Was],
     /// What the parameter is, for whoever fills it: the field's doc comment, as every client that
     /// lists the verb shows it.
     pub help: Option<&'static str>,
@@ -131,6 +135,8 @@ pub struct ParamDeclaration {
 pub struct VerbDeclaration<T = ()> {
     /// `<subject kind>.<verb>` (a create verb: `<result kind>.<verb>`), stable across wire changes.
     pub name: &'static str,
+    /// The names it had before, by which it is still called and never listed.
+    pub was: &'static [Was],
     /// The address kind the verb acts on.
     pub subject: Kind<'static>,
     pub effect: VerbEffect,
@@ -148,6 +154,23 @@ pub struct VerbDeclaration<T = ()> {
     /// What the service says of the verb's callers and of where it runs.
     pub terms: T,
     pub params: Vec<ParamDeclaration>,
+}
+
+impl<T> VerbDeclaration<T> {
+    /// The verb's name and `params` as a side that speaks `version` of `interface` knows them.
+    pub fn spoken_to(&self, interface: &str, version: u32, params: Map<String, Value>) -> (&'static str, Map<String, Value>) {
+        let param = |name: String| match self.params.iter().find(|param| param.name == name) {
+            Some(param) => spoken_to(param.name, param.was, interface, version).to_owned(),
+            None => name,
+        };
+        (spoken_to(self.name, self.was, interface, version), params.into_iter().map(|(name, value)| (param(name), value)).collect())
+    }
+
+    /// The old names of the verb and its parameters.
+    pub fn old_names(&self) -> impl Iterator<Item = OldName> {
+        let params = self.params.iter().flat_map(|param| OldName::each(OldKind::Parameter, self.name, param.name, param.was));
+        OldName::each(OldKind::Verb, "", self.name, self.was).chain(params)
+    }
 }
 
 /// A native verb's parameter struct and, through it, its declaration.
@@ -177,7 +200,7 @@ params!(
     i8 => ParamType::Integer, i16 => ParamType::Integer, i32 => ParamType::Integer, i64 => ParamType::Integer,
     u8 => ParamType::Integer, u16 => ParamType::Integer, u32 => ParamType::Integer, u64 => ParamType::Integer,
     f32 => ParamType::Number, f64 => ParamType::Number,
-    serde_json::Value => ParamType::Json,
+    Value => ParamType::Json,
 );
 
 impl<T: Param> Param for Option<T> {

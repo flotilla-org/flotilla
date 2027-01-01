@@ -190,6 +190,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         | CommandValue::HostProviders(_)
         | CommandValue::FleetHealth(_)
         | CommandValue::FleetPostInstall { .. }
+        | CommandValue::OldNames(_)
         | CommandValue::FulfilmentList(_)
         | CommandValue::ImageCheck(_)
         | CommandValue::ImageBuild(_)

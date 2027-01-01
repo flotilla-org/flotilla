@@ -12,6 +12,7 @@ repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
 async-trait = {workspace = true}
 rigging-address = {workspace = true}
+rigging-old-names = {workspace = true}
 rigging-verbs = {workspace = true}
 rigging-verbs-derive = {workspace = true}
 schemars = {workspace = true}

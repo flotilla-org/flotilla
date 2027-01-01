@@ -28,7 +28,10 @@ pub use build::{Cells, Refused};
 pub use cell::{Cell, Entries, Fields, Items, View};
 pub use document::Document;
 pub use read::{read, read_cell, read_field};
+pub use rigging_old_names::Was;
 pub use write::{write, Written};
+
+use rigging_old_names::{Kind, OldName};
 
 /// A type that has a [`Shape`].
 #[diagnostic::on_unimplemented(
@@ -89,6 +92,8 @@ pub enum Body {
 pub struct Field {
     /// Its name in every format for people.
     pub name: &'static str,
+    /// The names it had before, still read, and written to a side that knows no later one.
+    pub was: &'static [Was],
     pub shape: &'static Shape,
     pub missing: Missing,
     pub omit: Omit,
@@ -102,6 +107,11 @@ impl Field {
     /// What its innermost value means.
     pub fn meaning(&self) -> Meaning {
         self.meaning.unwrap_or(self.shape.meaning)
+    }
+
+    /// Whether `name` is this field's, or was.
+    fn called(&self, name: &str) -> bool {
+        !self.flatten && (self.name == name || self.was.iter().any(|was| was.name == name))
     }
 }
 
@@ -176,9 +186,47 @@ impl Body {
             _ => false,
         }
     }
+
+    fn old_names(&self, of: &str, found: &mut Vec<OldName>) {
+        match self {
+            Body::Optional(inner) | Body::List(inner) | Body::Set(inner) => inner.body.old_names(inner.name, found),
+            Body::Map(key, value) => [key, value].iter().for_each(|shape| shape.body.old_names(shape.name, found)),
+            Body::Tuple(places) => places.iter().for_each(|shape| shape.body.old_names(shape.name, found)),
+            Body::Record(fields) => {
+                for field in *fields {
+                    found.extend(OldName::each(Kind::Field, of, field.name, field.was));
+                    field.shape.body.old_names(field.shape.name, found);
+                }
+            }
+            Body::Choice(choice) => {
+                for variant in choice.variants {
+                    found.extend(OldName::each(Kind::Variant, of, variant.name, variant.was));
+                    match variant.payload {
+                        Payload::Nothing => {}
+                        Payload::One(shape) => shape.body.old_names(shape.name, found),
+                        Payload::Record(fields) => Body::Record(fields).old_names(variant.name, found),
+                    }
+                }
+            }
+            Body::Bool | Body::Int { .. } | Body::Float | Body::Text | Body::Uuid | Body::Time | Body::Json | Body::Any => {}
+        }
+    }
 }
 
 impl Shape {
+    /// The old names still read anywhere in this shape, each once.
+    pub fn old_names(&self) -> Vec<OldName> {
+        let mut found = Vec::new();
+        self.body.old_names(self.name, &mut found);
+        let mut each: Vec<OldName> = Vec::new();
+        found.into_iter().for_each(|name| {
+            if !each.contains(&name) {
+                each.push(name);
+            }
+        });
+        each
+    }
+
     /// Refuses a name that no field has: a slip in the name, not a field that was not written.
     fn expect(&self, name: &str) -> Result<(), Refused> {
         if self.body.names(name) {
@@ -229,6 +277,8 @@ pub enum Tagging {
 #[derive(Debug, Clone, Copy)]
 pub struct Variant {
     pub name: &'static str,
+    /// The names it had before, as a [`Field`]'s.
+    pub was: &'static [Was],
     pub payload: Payload,
 }
 

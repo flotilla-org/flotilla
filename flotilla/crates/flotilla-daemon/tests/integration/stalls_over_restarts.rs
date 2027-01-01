@@ -59,7 +59,7 @@ async fn rule(fleet: &TestDaemon, name: &str, operation: CrewSupervisionAction, 
         Answer::Person => None,
     };
     fleet
-        .execute(CommandAction::CrewSupervise {
+        .execute(CommandAction::ConvoyResolveStall {
             namespace: Some(NAMESPACE.into()),
             convoy: name.into(),
             vessel: "work".into(),

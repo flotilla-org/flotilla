@@ -9,7 +9,7 @@ use axum::{
     Extension,
 };
 use flotilla_muster::{decode, encode, Asker, Exchange, BODY_LIMIT};
-use flotilla_protocol::versions::{Interface, HEADER};
+use flotilla_protocol::versions::{Interface, Versions, HEADER};
 
 use super::{auth, auth::CallerAuth, RouterState};
 
@@ -32,7 +32,7 @@ pub(super) async fn exchange(
         },
         CallerAuth::Host(_) => {
             let stated = request.headers().get(HEADER).and_then(|value| value.to_str().ok());
-            if let Err(refusal) = Interface::Hosts.agree_header(stated, "this host", "the calling host") {
+            if let Err(refusal) = Versions::BUILD.agree_header(Interface::Hosts, stated, "this host", "the calling host") {
                 return auth::refusal(StatusCode::CONFLICT, &refusal);
             }
             Asker::Member

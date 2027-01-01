@@ -102,13 +102,13 @@ impl InProcessDaemon {
             | A::ConvoyResume { .. }
             | A::ConvoyWithdrawPendingBrief { .. }
             | A::ConvoyWorkForceComplete { .. }
-            | A::ConvoyPromiseVerdict { .. }
+            | A::ConvoySettlePromise { .. }
             | A::CrewPromise { .. }
             | A::CrewComplete { .. }
             | A::CrewFail { .. }
             | A::CrewStall { .. }
             | A::CrewHandoff { .. }
-            | A::CrewSupervise { .. }
+            | A::ConvoyResolveStall { .. }
             | A::ResourceApply { .. }
             | A::ResourceManifestResolve { .. }
             | A::StandingRolesDeclare { .. }
@@ -132,6 +132,7 @@ impl InProcessDaemon {
             | A::QueryHostStatus { .. }
             | A::QueryHostProviders { .. }
             | A::QueryFleetHealth { .. }
+            | A::QueryOldNames { .. }
             | A::QueryFulfilmentList { .. }
             | A::QueryImageBuild { .. }
             | A::QueryFleetList { .. }

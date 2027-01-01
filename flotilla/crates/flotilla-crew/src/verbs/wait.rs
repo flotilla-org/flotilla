@@ -28,7 +28,7 @@ use flotilla_resources::{
     Artifact,
 };
 use flotilla_store::{kind_ports::KindQueried, ConvoyName};
-use flotilla_verbs::{Call, Failure, NativeVerb, Verb};
+use flotilla_verbs::{Call, Failure, NativeVerb, Verb, VerbDeclaration};
 use futures::{stream::FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 
@@ -48,6 +48,11 @@ pub struct WaitReads {
     pub artifacts: Arc<dyn KindQueried<Artifact>>,
     pub bodies: Arc<dyn ArtifactBodies>,
     pub questions: Arc<dyn QuestionMessages>,
+}
+
+/// The declaration of `convoy.wait`, which a wait here calls at other homes.
+pub fn wait_declaration() -> VerbDeclaration {
+    <Wait as flotilla_verbs::serve::Verb>::declaration()
 }
 
 /// Waits for the convoys named, at most `timeout` (default 50 seconds, at most 180), and answers

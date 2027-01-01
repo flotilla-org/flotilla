@@ -149,7 +149,7 @@ async fn the_aides_role_passes_to_its_relaunch(restart: bool) {
     if waiting.phase == ConvoyPhase::Landed {
         return;
     }
-    let resume = CommandAction::CrewSupervise {
+    let resume = CommandAction::ConvoyResolveStall {
         namespace: Some(NAMESPACE.into()),
         convoy: convoy.clone(),
         vessel: "governor".into(),

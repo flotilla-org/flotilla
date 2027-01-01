@@ -123,7 +123,7 @@ impl Shaped for Reference {
 }
 
 const fn required(name: &'static str, shape: &'static Shape) -> Field {
-    Field { name, shape, missing: Missing::Refused, omit: Omit::Never, flatten: false, meaning: None }
+    Field { name, was: &[], shape, missing: Missing::Refused, omit: Omit::Never, flatten: false, meaning: None }
 }
 
 impl Shaped for PathBuf {
