@@ -136,6 +136,8 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     assert_eq!((text(&first, "kind"), text(&first, "waits_on")), ("stopped", "operator"), "{first:?}");
     assert!(text(&first, "subject").ends_with("/role:worker"), "it is about the crew: {first:?}");
     assert_eq!(text(&first, "title"), "First?", "it says what the crew asked, not that no governor took it: {first:?}");
+    let told: Vec<_> = text(&first, "body").lines().take(3).collect();
+    assert_eq!(told, [format!("{} stopped and needs you", text(&first, "place")).as_str(), "", "First?"], "who, then why: {first:?}");
     // The convoy's row says so too, for as long as the crew is stopped.
     let stalled = |stalled: bool| move |row: &Row| row["crew.stalled"] == json!(stalled);
     fleet.wait_row("a stalled crew", "convoys", "", stalled(true)).await;

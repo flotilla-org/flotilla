@@ -116,6 +116,10 @@ pub trait Supervision: Send + Sync {
     fn supervisor(&self, sender: &Address) -> Option<Address>;
     /// The declared role acting for the system at this home.
     fn system_sender(&self) -> Address;
+    /// What a person calls the party whose inbox is `inbox`, where that is known here.
+    fn called(&self, _inbox: &Address) -> Option<String> {
+        None
+    }
 }
 
 /// Observations consumed by gates, and the home clock. Implementations must
@@ -235,8 +239,9 @@ pub fn undelivered_to(message: &str, spec: &MessageSpec) -> Option<Address> {
 /// How much of a message a notice about it quotes.
 const QUOTED_CHARS: usize = 200;
 
-/// What a person reads of `message`, dropped undelivered: to whom it was, why, and how it began.
-fn dead_letter_text(message: &Resource<Message>) -> String {
+/// What a person reads of `message`, dropped undelivered: to whom it was, whom they call `called`, why,
+/// and how it began.
+fn dead_letter_text(message: &Resource<Message>, called: Option<&str>) -> String {
     let spec = message.spec();
     let why = match message.state().drop_reason() {
         Some(DropReason::Failed { detail }) => format!("its receiver could not act on it: {detail}"),
@@ -245,7 +250,9 @@ fn dead_letter_text(message: &Resource<Message>) -> String {
             hours => format!("no session held that inbox for {hours} hours"),
         },
     };
-    format!("Message undeliverable.\nTo: {}\nFrom: {}\nWhy: {why}\n{BEGAN}{}", spec.inbox, spec.sender, beginning(spec))
+    let undeliverable =
+        called.map_or_else(|| "Message undeliverable.".to_owned(), |called| format!("A message to {called} was undeliverable."));
+    format!("{undeliverable}\nTo: {}\nFrom: {}\nWhy: {why}\n{BEGAN}{}", spec.inbox, spec.sender, beginning(spec))
 }
 
 const BEGAN: &str = "It began: ";
@@ -1107,7 +1114,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                 self.supervision.system_sender(),
                 supervisor,
                 Relation::System,
-                MessageBody::text(dead_letter_text(resource)).expect("small body"),
+                MessageBody::text(dead_letter_text(resource, self.supervision.called(&resource.spec().inbox).as_deref()))
+                    .expect("small body"),
             );
             spec.references.push(MessageReference {
                 address: message.parse().expect("message identity is an address"),
