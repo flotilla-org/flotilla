@@ -1463,11 +1463,8 @@ impl Daemon {
     /// provision gave back what was set aside for it.
     fn room_stream(&self) -> futures::stream::BoxStream<'static, RoomFreed> {
         use futures::{StreamExt, stream::BoxStream};
-        let mut streams: Vec<BoxStream<'static, RoomFreed>> = self
-            .hosts
-            .iter()
-            .map(|host| Box::pin(gone(host.handle.client.clone())) as BoxStream<'static, _>)
-            .collect();
+        let mut streams: Vec<BoxStream<'static, RoomFreed>> =
+            self.hosts.iter().map(|host| Box::pin(gone(host.handle.client.clone())) as BoxStream<'static, _>).collect();
         let mut failed = self.room.subscribe();
         streams.push(Box::pin(async_stream::stream! {
             loop {
