@@ -62,6 +62,9 @@ pub struct FeederRecord {
     /// When it entered its current state.
     pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
+    /// What it waits on before it can start, its last try having found it missing; none where it waits
+    /// on nothing, or its tries fail.
+    pub waiting: Option<String>,
     /// The harness it ran, fixed when it was realised: absent before.
     pub agent: Option<crate::terminal_records::AgentLaunch>,
 }

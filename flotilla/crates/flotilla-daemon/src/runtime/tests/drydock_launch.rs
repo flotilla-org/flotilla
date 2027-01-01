@@ -1445,6 +1445,7 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
             requested_at: flotilla_resources::clock::now(),
             since: flotilla_resources::clock::now(),
             reading: flotilla_protocol::LifecycleReading::InProgress,
+            waiting: None,
             agent: None,
             name,
         }
@@ -1712,6 +1713,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+        waiting: None,
         facts: Some(TerminalLaunchFacts { agent: Some(launched_agent("claude-code", &home)), ..TerminalLaunchFacts::default() }),
         agent_session: Some(session.clone()),
     };
@@ -1813,6 +1815,7 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+        waiting: None,
         agent: Some(launched_agent("codex", &home)),
     };
     let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));

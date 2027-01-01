@@ -705,6 +705,24 @@ pub(crate) fn judgement_in_place<K: LiveKind>(read: &Reading, held: &Record<K::R
     judgement_of::<K>(read, &state_in_place::<K>(held)?, || held.identity())
 }
 
+/// What a launch in `state` waits on, where it waits: an uncounted try's cause stands on a launch with
+/// no counted failure.
+pub(crate) fn waiting(state: &LifecycleState) -> Option<String> {
+    match state {
+        LifecycleState::Requested { failures: 0, last_failure: Some(last) } => Some(last.cause.detail.to_string()),
+        _ => None,
+    }
+}
+
+/// The judgement of `held`, and what it waits on ([`waiting`]).
+pub(crate) fn judgement_and_wait<K: LiveKind>(
+    read: &Reading,
+    held: &Record<K::Request, impl HeldRecord>,
+) -> Result<(Judgement, Option<String>), ReadError> {
+    let state = state_in_place::<K>(held)?;
+    Ok((judgement_of::<K>(read, &state, || held.identity())?, waiting(&state)))
+}
+
 /// The state of `held`, a `K`, from its columns alone.
 fn state_in_place<K: LiveKind>(held: &Record<K::Request, impl HeldRecord>) -> Result<LifecycleState, Unread> {
     let lacking = |field| Unread::Unreadable { record: held.identity(), field };

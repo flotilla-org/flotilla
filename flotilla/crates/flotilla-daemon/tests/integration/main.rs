@@ -82,6 +82,7 @@ mod submitted_pull_requests;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod unread_conversations;
 mod unreadable_checkouts;
 mod unreadable_records;
 mod unsaved_conversations;

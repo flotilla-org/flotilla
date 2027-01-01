@@ -215,6 +215,11 @@ impl CrewLaunch {
         self.reading().reason().filter(|_| !self.is_running())
     }
 
+    /// What it waits on before it can start; none where it waits on nothing.
+    pub fn waiting(&self) -> Option<&str> {
+        of_record!(self, record => record.waiting.as_deref())
+    }
+
     /// Whether it runs an agent rather than a tool.
     pub fn is_agent(&self) -> bool {
         match &self.0 {
@@ -533,8 +538,8 @@ impl CrewSession {
         self.is_running() && self.is_idle(agent) && !self.observation.is_stale_at(now)
     }
 
-    /// Why [`Self::attention`] says a person is needed, where the session itself says why: its launch
-    /// failed, a permission prompt is open, a turn it was given cannot be confirmed, or it keeps refusing the turns offered it
+    /// Why [`Self::attention`] says a person is needed, or what it waits on before it can start, where
+    /// the session itself says: its launch failed, a permission prompt is open, a turn it was given cannot be confirmed, or it keeps refusing the turns offered it
     /// (#5167).
     pub fn attention_reason(&self) -> Option<String> {
         match self.state() {
@@ -542,7 +547,8 @@ impl CrewSession {
             CrewState::Running if !self.observation.asks.is_empty() => self.attention_obstruction(),
             CrewState::Running if self.delivery.unconfirmed_since.is_some() => self.delivery.unconfirmable.clone(),
             CrewState::Running => self.refusals_needing_attention(),
-            CrewState::Starting | CrewState::Lost | CrewState::Stopped => None,
+            CrewState::Starting => self.launch.waiting().map(str::to_owned),
+            CrewState::Lost | CrewState::Stopped => None,
         }
     }
 }
@@ -916,6 +922,7 @@ pub(crate) fn sample(reading: LifecycleReading) -> CrewSession {
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,
+        waiting: None,
         facts: None,
         agent_session: None,
     };
@@ -940,6 +947,7 @@ pub(crate) fn fed_sample(reading: LifecycleReading) -> CrewSession {
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,
+        waiting: None,
         agent: None,
     })
 }

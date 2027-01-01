@@ -342,7 +342,7 @@ impl TerminalControllerRuntime {
         launch: &TerminalRecord,
         start: &TerminalStart,
         tags: &[flotilla_terminal::TerminalSessionTag],
-    ) -> Result<TerminalLaunched, String> {
+    ) -> Result<TerminalLaunched, LaunchFailure> {
         let name = launch.session_name();
         // #3792: a crew on an SSH host runs in its vessel's own agent:
         // its providers, files and commands all go through that agent.
@@ -401,7 +401,7 @@ impl TerminalControllerRuntime {
                     .await?
             }
             None if credential_refs.is_empty() => Vec::new(),
-            None => return Err("host-local credential store unavailable".to_string()),
+            None => return Err("host-local credential store unavailable".to_string().into()),
         };
         let git_identity = crew_git_identity_environment(&credential_env);
         // An SSH host crew's bound layer: what credential delivery and its
@@ -536,7 +536,7 @@ impl TerminalControllerRuntime {
                     brief: &assigned,
                     notice: restart_notice(&materialized_brief.path, added(&assigned, &materialized_brief.content)),
                 };
-                let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(launch, vessel.as_deref()).await?).await;
+                let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(launch, vessel.as_deref()).await?).await?;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: launch.role.clone(),
                     model: requirement.model.clone(),
@@ -1039,11 +1039,11 @@ impl TerminalProvider for TerminalControllerRuntime {
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &self.start_of(launch)?, &tags).await
         };
-        let message = match started.await {
+        let failure: LaunchFailure = match started.await {
             Ok(launched) => return Ok(launched),
-            Err(message) => message,
+            Err(failure) => failure,
         };
-        let failure = after_failure(&self.state, &launch.environment, vessel.as_deref(), before, LaunchFailure::refused(message)).await;
+        let failure = after_failure(&self.state, &launch.environment, vessel.as_deref(), before, failure).await;
         let failure = match self.environment_missing(&launch.environment) {
             Some(missing) if failure.next != AfterFailure::Wait => LaunchFailure::waits(missing),
             _ => failure,

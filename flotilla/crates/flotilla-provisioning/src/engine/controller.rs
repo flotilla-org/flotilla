@@ -118,7 +118,7 @@ pub struct ProviderFailure {
     pub retryable: bool,
     /// When time alone could let another try succeed, as the provider knows it: a rate limit's
     /// reset, a credential minted again. None waits for an event. Held in memory only: a restart
-    /// starts again from its observation.
+    /// starts again from its observation. With [`Self::awaiting`], the latest the next try is made.
     pub retry_at: Option<Timestamp>,
     /// The home a request never reached, when that is why it failed: the failure says nothing
     /// about the resource, so it is not counted, and it is tried again once that home's front door
@@ -1297,7 +1297,7 @@ where
             // what it waits on, and counts none; it runs again at the record's next change.
             self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
             info!(kind = K::NAME, name, record = %record.name, home = %record.home, cause = %cause.detail, "a try waits on a record; tried again once it changes");
-            if let Some(at) = scheduled {
+            if let Some(at) = scheduled.into_iter().chain(retry_at).min() {
                 runner.retry_at(name, at);
             }
             runner.when_record_changes(name, *record);

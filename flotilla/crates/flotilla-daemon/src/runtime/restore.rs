@@ -9,8 +9,9 @@
 //! replaces: nothing is read back. Anywhere else what the home already holds, from an older
 //! launch there or storage mounted into it, only saves a write.
 //!
-//! A thread that does not come back whole is not resumed. The launch starts a new one, and says
-//! why.
+//! A store that does not answer says nothing of what it holds: the launch waits for it and says so,
+//! however long that takes, and goes on once it answers (#6196). A thread the stores answer they do not
+//! hold whole is not resumed. The launch starts a new one, and a person is told why.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,9 +26,15 @@ use flotilla_engine_messages::{CrewSeat, EarlierThread};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice;
 use flotilla_provider_runtime::ChannelLabel;
-use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
+use flotilla_provisioning::engine::terminal_actuator::LaunchFailure;
+use flotilla_resources::{
+    attentions::{Attention, Fact},
+    crew_sessions,
+    lifecycle_reads::LifecycleReads,
+    vessel_records::VesselRecord,
+};
 use flotilla_schema::reads::carry;
-use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, MemoryFile, Restored, VesselTranscript};
+use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, MemoryFile, NotRestored, Restored, VesselTranscript};
 use flotilla_state_machines::machines::convoy::ConvoyId;
 use futures::StreamExt;
 use object_store::ObjectStore;
@@ -115,9 +122,59 @@ struct LastLaunch {
     unshipped: Option<Waiting>,
 }
 
-/// Rebuilds `launching`'s harness home through its vessel's `agent`. It never fails a launch: a
-/// crew whose thread or memory cannot be had back starts without it.
-pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Launching<'_>, agent: Arc<dyn VesselAgent>) -> Rebuilt {
+/// Rebuilds `launching`'s harness home through its vessel's `agent`. It fails a launch only to have it
+/// wait for a store that does not answer: a crew whose thread or memory cannot be had back at all
+/// starts without it, and a person is told of a lost thread.
+pub(super) async fn rebuild_home(
+    state: &ControllerRuntimeState,
+    launching: &Launching<'_>,
+    agent: Arc<dyn VesselAgent>,
+) -> Result<Rebuilt, LaunchFailure> {
+    let rebuilt = rebuild(state, launching, agent).await.map_err(|Unanswered(said)| {
+        let message = format!("its saved conversation cannot be read, and it waits for the store: {said}");
+        state.store_waits.wait(launching.launch, message)
+    })?;
+    state.store_waits.over(launching.launch);
+    Ok(rebuilt)
+}
+
+/// A fleet store did not answer: which, and what was met.
+#[derive(Debug)]
+struct Unanswered(String);
+
+impl Unanswered {
+    fn of(store: &str, error: impl std::fmt::Display) -> Self {
+        Self(format!("{store}: {error}"))
+    }
+}
+
+/// Why a thread is not in the home whole.
+#[derive(Debug)]
+enum Unrestored {
+    Unanswered(Unanswered),
+    /// It cannot be had back.
+    Lost(String),
+}
+
+impl From<String> for Unrestored {
+    fn from(reason: String) -> Self {
+        Self::Lost(reason)
+    }
+}
+
+impl From<&str> for Unrestored {
+    fn from(reason: &str) -> Self {
+        Self::Lost(reason.to_owned())
+    }
+}
+
+impl From<Unanswered> for Unrestored {
+    fn from(unanswered: Unanswered) -> Self {
+        Self::Unanswered(unanswered)
+    }
+}
+
+async fn rebuild(state: &ControllerRuntimeState, launching: &Launching<'_>, agent: Arc<dyn VesselAgent>) -> Result<Rebuilt, Unanswered> {
     let (launch, harness) = (launching.launch, launching.harness);
     let resumes = agent_choice::launcher(harness).is_some_and(|launcher| launcher.resumes(&ShapeId::new(launching.shape)));
     let mut rebuilt = Rebuilt::default();
@@ -132,10 +189,11 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
             false
         }
     };
-    let (conversation, earlier) = match find_earlier(state, launching).await {
+    let (carried, earlier) = match find_earlier(state, launching).await {
         Ok(found) => found,
         Err(error) => (None, Err(error)),
     };
+    let (conversation, convoy) = carried.unzip();
     let new_thread = |reason: String| log_fresh_thread(launch, harness, conversation.as_ref(), &reason);
     let none = Stores::new();
     let last_ran_in = earlier.as_ref().ok().and_then(|earlier| earlier.as_ref()?.last.as_ref()?.environment.as_deref());
@@ -151,9 +209,38 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
         in_place: last_ran_in == Some(launching.environment),
         ended,
     };
-    match earlier {
-        Ok(Some(earlier)) => match home.resumable(state, earlier, resumes).await {
-            Ok(Some((mut resumed, project))) => {
+    let mut lost = None;
+    let found = match earlier {
+        Ok(Some(earlier)) => {
+            let thread = home.settled(state, &earlier).await;
+            Some((earlier, thread))
+        }
+        Ok(None) => None,
+        Err(error) => {
+            if resumes {
+                new_thread(format!("the crew's earlier thread could not be read: {error}"));
+            }
+            None
+        }
+    };
+    // Before the thread: a home that has the thread is taken for the one the crew left whole.
+    if let Some(conversation) = &conversation {
+        let (project, unanswered) = home.restore_memory(conversation).await;
+        rebuilt.memory_project = project;
+        match unanswered {
+            // What the crew writes without them would stand for them from then on.
+            Some(unanswered) if found.is_some() && !home.in_place => return Err(unanswered),
+            Some(Unanswered(error)) => warn!(%launch, %error, "the crew's memory files could not be read"),
+            None => {}
+        }
+    }
+    if let Some((earlier, thread)) = found.filter(|_| resumes) {
+        let resumed = match thread {
+            Ok((thread, project)) => home.resumable(earlier, thread, project).await,
+            Err(reason) => Err(reason.into()),
+        };
+        match resumed {
+            Ok((mut resumed, project)) => {
                 match home.was_given(&resumed.thread, launching.brief).await {
                     Ok(true) => resumed.notice = Some(launching.notice.clone()),
                     Ok(false) => info!(%launch, thread = %resumed.thread, "the thread does not hold the launch's brief, and is given it"),
@@ -165,18 +252,31 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
                 rebuilt.saved = home.log.is_some();
                 (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project);
             }
-            Ok(None) => {}
-            Err(reason) => new_thread(reason),
-        },
-        Ok(None) => {}
-        Err(error) if resumes => new_thread(format!("the crew's earlier thread could not be read: {error}")),
-        Err(_) => {}
+            Err(Unrestored::Unanswered(unanswered)) => return Err(unanswered),
+            Err(Unrestored::Lost(reason)) => lost = Some(reason),
+        }
     }
-    if let Some(conversation) = &conversation {
-        rebuilt.memory_project = home.restore_memory(conversation).await;
+    if let Some(reason) = lost {
+        // A host with no fleet store saves none, nor does a harness that declares no log: each launch
+        // away from the last starts anew there.
+        if let (Some(convoy), Some(_), false) = (convoy, home.log, home.stores.is_empty()) {
+            tell_lost(state, launching, convoy, &reason).await;
+        }
+        new_thread(reason);
     }
     rebuilt.conversation = conversation;
-    rebuilt
+    Ok(rebuilt)
+}
+
+/// Tells a person that the crew `launching` is of starts a new conversation, and why. One who cannot be
+/// told now is not told later: the daemon's log has it.
+async fn tell_lost(state: &ControllerRuntimeState, launching: &Launching<'_>, convoy: String, reason: &str) {
+    let launch = launching.launch;
+    let fact = Fact::ConversationStartedAnew { convoy, role: launching.role.to_owned() };
+    let attention = Attention::new(fact, format!("{reason}."), flotilla_resources::clock::now());
+    if let Err(error) = state.daemon.attentions().raise(&state.namespace, &attention).await {
+        warn!(%launch, %error, "a person could not be told that the launch starts a new thread");
+    }
 }
 
 /// Waits until the crew's newest AgentSession aboard an earlier vessel launch, wherever it ran, has
@@ -213,11 +313,11 @@ async fn predecessor_ended(state: &ControllerRuntimeState, launching: &Launching
 }
 
 /// What [`find_earlier`] finds.
-type Found = (Option<MemoryKey>, Result<Option<Earlier>, String>);
+type Found = (Option<(MemoryKey, String)>, Result<Option<Earlier>, String>);
 
-/// The key of the memory of the conversation `launching` carries on, and the crew's newest
-/// earlier launch of its harness, at this home or another, or why that cannot be read. The key is
-/// absent for a crew whose vessel is not held here.
+/// The key of the memory of the conversation `launching` carries on with its convoy's name, and the
+/// crew's newest earlier launch of its harness, at this home or another, or why that cannot be read. The
+/// key is absent for a crew whose vessel is not held here.
 async fn find_earlier(state: &ControllerRuntimeState, launching: &Launching<'_>) -> Result<Found, String> {
     let messages = state.daemon.message_primitives();
     let reads = state.daemon.lifecycle_reads();
@@ -237,7 +337,7 @@ async fn find_earlier(state: &ControllerRuntimeState, launching: &Launching<'_>)
             let Some(thread) = thread else { return Ok(None) };
             Ok(Some(Earlier { last: last_launch(&*reads, messages.home(), &thread)?, thread }))
         });
-        Ok((Some(memory_key(&harness, &convoy.name, &convoy.home, &role)?), earlier))
+        Ok((Some((memory_key(&harness, &convoy.name, &convoy.home, &role)?, vessel.convoy.to_string())), earlier))
     }));
     found.await.map_err(|error| error.to_string())?
 }
@@ -267,39 +367,47 @@ struct Home<'a> {
 }
 
 impl Home<'_> {
-    /// The crew's `earlier` thread, in the home whole, with the project directory it is in; none
-    /// where the launch's shape does not resume one, and an error saying why where it cannot be.
-    async fn resumable(
-        &mut self,
-        state: &ControllerRuntimeState,
-        Earlier { thread: earlier, last }: Earlier,
-        resumes: bool,
-    ) -> Result<Option<(ResumedThread, Option<String>)>, String> {
-        let launch = self.launch;
-        let thread = ThreadId::new(earlier.thread)?;
-        let mut project = self.look(&thread).await;
+    /// The crew's `earlier` thread, once what its launches ship is in the stores, with the project
+    /// directory it is in where the home is the one the crew left.
+    async fn settled(&mut self, state: &ControllerRuntimeState, earlier: &Earlier) -> Result<(ThreadId, Option<String>), String> {
+        let thread = ThreadId::new(earlier.thread.thread.clone())?;
+        let project = self.look(&thread).await;
         let restores = self.ended && !self.in_place && !self.stores.is_empty();
         if let Some(logs) = state.session_logs.get().filter(|_| restores) {
             // An earlier launch aboard this same vessel is not one [`predecessor_ended`] waits for:
             // what it still ships is the end of what this one restores.
-            if timeout(CLOSE_BOUND, logs.settle(&earlier.last_run_by)).await.is_err() {
-                warn!(%launch, "the crew's earlier session log did not close in time; what the store holds of it is restored");
+            if timeout(CLOSE_BOUND, logs.settle(&earlier.thread.last_run_by)).await.is_err() {
+                warn!(launch = %self.launch, "the crew's earlier session log did not close in time; what the store holds of it is restored");
             }
         }
-        if !resumes {
-            return Ok(None);
-        }
+        Ok((thread, project))
+    }
+
+    /// The crew's earlier `thread`, in the home whole, with the project directory it is in, `project`
+    /// in the home the crew left; an error says why where it cannot be.
+    async fn resumable(
+        &self,
+        Earlier { thread: earlier, last }: Earlier,
+        thread: ThreadId,
+        mut project: Option<String>,
+    ) -> Result<(ResumedThread, Option<String>), Unrestored> {
         if !self.in_place {
             let harness = self.harness;
             // What the stores hold is whole as far as it goes, but not the conversation.
             let unshipped = last.and_then(|last| last.unshipped).filter(|_| !self.stores.is_empty());
-            if let (Some(why), false) = (unshipped, self.shipped_by(&earlier.last_run_by, &thread).await) {
-                return Err(format!("{harness}:{thread} could not be restored: its last launch's log was not shipped, as {why}"));
+            if let Some(why) = unshipped {
+                if !self.shipped_by(&earlier.last_run_by, &thread).await? {
+                    let reason = format!("{harness}:{thread} could not be restored: its last launch's log was not shipped, as {why}");
+                    return Err(Unrestored::Lost(reason));
+                }
             }
-            project = self.restore_thread(&thread).await.map_err(|reason| format!("{harness}:{thread} could not be restored: {reason}"))?;
+            project = self.restore_thread(&thread, &earlier.last_run_by).await.map_err(|unrestored| match unrestored {
+                Unrestored::Lost(reason) => Unrestored::Lost(format!("{harness}:{thread} could not be restored: {reason}")),
+                unanswered => unanswered,
+            })?;
         }
-        info!(%launch, harness = %self.harness, %thread, started_by = %earlier.started_by, in_place = self.in_place, "the launch continues its crew's earlier thread");
-        Ok(Some((ResumedThread { thread, started_by: earlier.started_by, notice: None }, project)))
+        info!(launch = %self.launch, harness = %self.harness, %thread, started_by = %earlier.started_by, in_place = self.in_place, "the launch continues its crew's earlier thread");
+        Ok((ResumedThread { thread, started_by: earlier.started_by, notice: None }, project))
     }
 
     fn project(&self, path: &str) -> Option<String> {
@@ -360,12 +468,12 @@ impl Home<'_> {
         Ok(held)
     }
 
-    /// Puts what a resume of `thread` needs in the home, and returns the project directory it is
-    /// in; an error says why the thread cannot be had whole.
-    async fn restore_thread(&self, thread: &ThreadId) -> Result<Option<String>, String> {
+    /// Puts what a resume of `thread`, which launch `last` ran last, needs in the home, and returns the
+    /// project directory it is in; an error says why the thread cannot be had whole.
+    async fn restore_thread(&self, thread: &ThreadId, last: &str) -> Result<Option<String>, Unrestored> {
         let log = self.log.ok_or_else(|| format!("{} declares no session log to restore it from", self.harness))?;
         let path = self.path.ok_or("the launch names no harness home to restore it to")?;
-        let Some(files) = self.stored(thread, log).await? else {
+        let Some(files) = self.stored(thread, log, last).await? else {
             // Never shipped, so what the home has of it, if anything, is all there is.
             return match self.transcript(thread).await? {
                 Some(transcript) => Ok(self.project(&transcript)),
@@ -386,9 +494,12 @@ impl Home<'_> {
     }
 
     /// `thread`'s restore set, from the store that holds the most of it; none where none holds
-    /// any. A store that does not hold it whole is passed over for one that does.
-    async fn stored(&self, thread: &ThreadId, log: &dyn SessionLog) -> Result<Option<Restored>, String> {
+    /// any. A store that does not hold it whole is passed over for one that does. One that does not
+    /// answer may hold more than the others: it is done without only where another holds all that launch
+    /// `last`, the thread's last, wrote.
+    async fn stored(&self, thread: &ThreadId, log: &dyn SessionLog, last: &str) -> Result<Option<Restored>, Unrestored> {
         let (mut fullest, mut broken): (Option<(usize, &dyn ObjectStore, Restored)>, _) = (None, None);
+        let mut unanswered = None;
         for (location, store) in self.stores {
             match restore_set(store.as_ref(), self.harness, thread, log).await {
                 Ok(Some(files)) => {
@@ -398,7 +509,11 @@ impl Home<'_> {
                     }
                 }
                 Ok(None) => {}
-                Err(reason) => {
+                Err(NotRestored::Unanswered(error)) => {
+                    info!(launch = %self.launch, store = %location, %thread, %error, "a fleet store does not answer what it holds of the thread");
+                    unanswered = unanswered.or(Some(Unanswered::of(location, error)));
+                }
+                Err(NotRestored::Damaged(reason)) => {
                     warn!(launch = %self.launch, store = %location, %thread, %reason, "a fleet store does not hold the thread whole");
                     broken = broken.or(Some(reason));
                 }
@@ -406,32 +521,44 @@ impl Home<'_> {
         }
         match (fullest, broken) {
             (Some((_, store, files)), _) => {
-                if self.ended && !self.closed(store, thread).await {
+                let closed = self.closed(store, thread, last).await;
+                if let Some(unanswered) = unanswered.filter(|_| closed != Some(true)) {
+                    return Err(unanswered.into());
+                }
+                if self.ended && closed == Some(false) {
                     warn!(launch = %self.launch, %thread, "the crew's earlier session log was never closed; the end of its conversation may be missing");
                 }
                 Ok(Some(files))
             }
-            (None, Some(reason)) => Err(reason),
-            (None, None) => Ok(None),
+            (None, broken) => match (unanswered, broken) {
+                (Some(unanswered), _) => Err(unanswered.into()),
+                (None, Some(reason)) => Err(Unrestored::Lost(reason)),
+                (None, None) => Ok(None),
+            },
         }
     }
 
-    /// Whether `store` holds the end of `thread`'s log: its newest generation is closed.
-    async fn closed(&self, store: &dyn ObjectStore, thread: &ThreadId) -> bool {
-        let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return false };
-        matches!(summary(store, &key).await, Ok(Some(summary)) if summary.closed)
+    /// Whether `store` holds the end of `thread`'s log: its newest generation is launch `last`'s, and
+    /// closed. None where the store does not say.
+    async fn closed(&self, store: &dyn ObjectStore, thread: &ThreadId, last: &str) -> Option<bool> {
+        let key = StreamKey::new(self.harness, thread.clone()).ok()?;
+        let held = summary(store, &key).await.ok()?;
+        Some(held.is_some_and(|held| held.closed && held.launch == last))
     }
 
     /// Whether a store's newest part of `thread`'s log is `launch`'s: the shipper may have learnt from
     /// its vessel what its record lacks.
-    async fn shipped_by(&self, launch: &str, thread: &ThreadId) -> bool {
-        let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return false };
-        for (_, store) in self.stores {
-            if matches!(summary(store.as_ref(), &key).await, Ok(Some(summary)) if summary.launch == launch) {
-                return true;
+    async fn shipped_by(&self, launch: &str, thread: &ThreadId) -> Result<bool, Unanswered> {
+        let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return Ok(false) };
+        let mut unanswered = None;
+        for (location, store) in self.stores {
+            match summary(store.as_ref(), &key).await {
+                Ok(Some(summary)) if summary.launch == launch => return Ok(true),
+                Err(error) if error.is_unanswered() => unanswered = unanswered.or(Some(Unanswered::of(location, error))),
+                Ok(_) | Err(_) => {}
             }
         }
-        false
+        unanswered.map_or(Ok(false), Err)
     }
 
     /// Whether the file at `path` reads back as one `wanted` accepts.
@@ -444,21 +571,22 @@ impl Home<'_> {
 
     /// Puts the newest version of each of the conversation's memory files in the home, unless it
     /// is the one the crew left them in, and returns the project directory the newest is in. A
-    /// file that cannot be had back is logged, and keeps no other from coming back.
-    async fn restore_memory(&self, key: &MemoryKey) -> Option<String> {
-        let (path, log) = (self.path?, self.log?);
+    /// file that cannot be had back is logged, and keeps no other from coming back. Where a store does
+    /// not answer, what the others hold comes back, and it says so too.
+    async fn restore_memory(&self, key: &MemoryKey) -> (Option<String>, Option<Unanswered>) {
+        let (Some(path), Some(log)) = (self.path, self.log) else { return (None, None) };
         if log.memory().is_empty() {
-            return None;
+            return (None, None);
         }
         // Each file's newest version in any store: versions are numbered in each store alone.
         let mut newest = BTreeMap::<String, MemoryFile>::new();
-        let mut unread = false;
+        let mut unanswered = None;
         for (location, store) in self.stores {
             let files = match newest_memory(store.as_ref(), key).await {
                 Ok(files) => files,
+                // Only a listing that is not answered fails them all.
                 Err(error) => {
-                    warn!(launch = %self.launch, store = %location, %error, "the crew's memory files could not be read");
-                    unread = true;
+                    unanswered = unanswered.or(Some(Unanswered::of(location, error)));
                     continue;
                 }
             };
@@ -472,6 +600,7 @@ impl Home<'_> {
                             newest.insert(file, found);
                         }
                     }
+                    Err(error) if error.is_unanswered() => unanswered = unanswered.or(Some(Unanswered::of(location, error))),
                     Err(error) => warn!(launch = %self.launch, store = %location, %error, "a memory file does not read back"),
                 }
             }
@@ -479,7 +608,7 @@ impl Home<'_> {
         let kept = newest.iter().filter(|(_, file)| file.bytes.is_some());
         let project = kept.filter_map(|(path, file)| Some((file.written, self.project(path)?))).max().map(|(_, project)| project);
         if self.in_place {
-            return project;
+            return (project, unanswered);
         }
         let mut restored = 0;
         for (file, MemoryFile { bytes, .. }) in newest {
@@ -496,10 +625,10 @@ impl Home<'_> {
                 Err(error) => warn!(launch = %self.launch, %file, %error, "a memory file was not restored"),
             }
         }
-        if !unread {
+        if unanswered.is_none() {
             info!(launch = %self.launch, files = restored, "the crew's memory files are restored");
         }
-        project
+        (project, unanswered)
     }
 
     async fn remove(&self, path: &Path) -> Result<(), String> {

@@ -12,11 +12,15 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{MemoryTree, SessionLog, SessionLogs, ThreadId};
 use flotilla_connector_codex::Codex;
 use flotilla_session_log_shipper::{
-    newest_memory, restore_set, ByteSource, Followed, Listed, ListedKind, Memory, MemoryKey, SourceFile, Stream, StreamKey, VesselFiles,
+    newest_memory, restore_set, ByteSource, Followed, Listed, ListedKind, Memory, MemoryKey, NotRestored, SourceFile, Stream, StreamKey,
+    VesselFiles,
 };
-use futures::TryStreamExt;
+use futures::{stream::BoxStream, TryStreamExt};
 use hegel::generators as gs;
-use object_store::{memory::InMemory, ObjectStore, PutPayload};
+use object_store::{
+    memory::InMemory, path::Path as Key, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult,
+};
 
 const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
 const PARENT: &str = "0199a7f2-0000-7e30-8a4b-3f2e1d0c9b8a";
@@ -48,7 +52,7 @@ fn log() -> &'static dyn SessionLog {
     Codex.latest()
 }
 
-async fn restored(store: &InMemory) -> Result<Option<BTreeMap<String, String>>, String> {
+async fn restored(store: &dyn ObjectStore) -> Result<Option<BTreeMap<String, String>>, NotRestored> {
     let files = restore_set(store, "codex", &ThreadId::new(THREAD).unwrap(), log()).await?;
     Ok(files.map(|files| files.into_iter().map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap())).collect()))
 }
@@ -64,11 +68,11 @@ async fn a_thread_comes_back_whole_or_not_at_all() {
     let first = "{\"type\":\"session_meta\"}\n{\"turn\":1,\"text\":\"the first turn\"}\n{\"turn\":2}\n".to_owned();
     let whole = format!("{first}{{\"turn\":3,\"text\":\"a later launch's\"}}\n{{\"turn\":4}}\n");
     let store = Arc::new(InMemory::new());
-    assert_eq!(restored(&store).await, Ok(None), "nothing of the thread was shipped");
+    assert_eq!(restored(store.as_ref()).await, Ok(None), "nothing of the thread was shipped");
     ship(&store, THREAD, "coder#1", ROLLOUT, &first).await;
     ship(&store, THREAD, "coder#2", ROLLOUT, &whole).await;
     let expected = Ok(Some(BTreeMap::from([(ROLLOUT.to_owned(), whole)])));
-    assert_eq!(restored(&store).await, expected);
+    assert_eq!(restored(store.as_ref()).await, expected);
 
     let mut objects: Vec<_> = store.list(None).map_ok(|meta| meta.location).try_collect().await.unwrap();
     objects.sort();
@@ -76,20 +80,79 @@ async fn a_thread_comes_back_whole_or_not_at_all() {
     for object in &objects {
         let held = store.get(object).await.unwrap().bytes().await.unwrap();
         store.delete(object).await.unwrap();
-        let without = restored(&store).await;
+        let without = restored(store.as_ref()).await;
         if String::from_utf8_lossy(&held).contains("\"close\":true") {
             assert_eq!(without, expected, "without the close marker {object}");
         } else {
-            assert!(without.is_err(), "without {object}: {without:?}");
+            assert!(matches!(without, Err(NotRestored::Damaged(_))), "without {object}: {without:?}");
         }
         let mut altered = held.to_vec();
         let last = altered.len() - 2;
         altered[last] ^= 1;
         store.put(object, PutPayload::from(altered)).await.unwrap();
-        assert!(restored(&store).await.is_err(), "with {object} altered");
+        assert!(restored(store.as_ref()).await.is_err(), "with {object} altered");
         store.put(object, PutPayload::from(held)).await.unwrap();
     }
-    assert_eq!(restored(&store).await, expected, "each object put back");
+    assert_eq!(restored(store.as_ref()).await, expected, "each object put back");
+}
+
+/// A store that lists what it holds and gives none of it, with the error `.1` makes.
+#[derive(Debug)]
+struct Withholds(Arc<InMemory>, fn(&Key) -> Error);
+
+impl std::fmt::Display for Withholds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a store that gives nothing")
+    }
+}
+
+#[async_trait]
+impl ObjectStore for Withholds {
+    async fn put_opts(&self, at: &Key, payload: PutPayload, options: PutOptions) -> object_store::Result<PutResult> {
+        self.0.put_opts(at, payload, options).await
+    }
+
+    async fn put_multipart_opts(&self, at: &Key, options: PutMultipartOptions) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.0.put_multipart_opts(at, options).await
+    }
+
+    async fn get_opts(&self, at: &Key, _: GetOptions) -> object_store::Result<GetResult> {
+        Err(self.1(at))
+    }
+
+    async fn delete(&self, at: &Key) -> object_store::Result<()> {
+        self.0.delete(at).await
+    }
+
+    fn list(&self, prefix: Option<&Key>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.0.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Key>) -> object_store::Result<ListResult> {
+        self.0.list_with_delimiter(prefix).await
+    }
+
+    async fn copy(&self, from: &Key, to: &Key) -> object_store::Result<()> {
+        self.0.copy(from, to).await
+    }
+
+    async fn copy_if_not_exists(&self, from: &Key, to: &Key) -> object_store::Result<()> {
+        self.0.copy_if_not_exists(from, to).await
+    }
+}
+
+// A store that does not answer says nothing of the conversation (#6196); one that answers that an
+// object it listed is gone does.
+#[tokio::test]
+async fn a_store_that_does_not_answer_is_told_from_one_that_lost_part() {
+    let store = Arc::new(InMemory::new());
+    ship(&store, THREAD, "coder#1", ROLLOUT, "{\"type\":\"session_meta\"}\n").await;
+    let refused = Withholds(Arc::clone(&store), |_| Error::Generic { store: "S3", source: "connection refused".into() });
+    let unanswered = restored(&refused).await;
+    assert!(matches!(&unanswered, Err(NotRestored::Unanswered(why)) if why.contains("connection refused")), "{unanswered:?}");
+    let lost = Withholds(store, |at| Error::NotFound { path: at.to_string(), source: "deleted".into() });
+    let damaged = restored(&lost).await;
+    assert!(matches!(&damaged, Err(NotRestored::Damaged(_))), "{damaged:?}");
 }
 
 // A Codex fork's rollout names its parent's for its earlier history: both come back, and the
@@ -103,16 +166,16 @@ async fn a_fork_comes_back_with_the_history_it_names() {
     };
     let store = Arc::new(InMemory::new());
     ship(&store, THREAD, "coder#1", ROLLOUT, &fork(parent.len())).await;
-    let alone = restored(&store).await.expect_err("its parent was not shipped");
-    assert!(alone.contains(PARENT), "{alone}");
+    let alone = restored(store.as_ref()).await.expect_err("its parent was not shipped");
+    assert!(matches!(&alone, NotRestored::Damaged(why) if why.contains(PARENT)), "{alone}");
     ship(&store, PARENT, "coder#1", PARENTS, parent).await;
     let expected = BTreeMap::from([(ROLLOUT.to_owned(), fork(parent.len())), (PARENTS.to_owned(), parent.to_owned())]);
-    assert_eq!(restored(&store).await, Ok(Some(expected)));
+    assert_eq!(restored(store.as_ref()).await, Ok(Some(expected)));
 
     let store = Arc::new(InMemory::new());
     ship(&store, THREAD, "coder#1", ROLLOUT, &fork(parent.len() + 1)).await;
     ship(&store, PARENT, "coder#1", PARENTS, parent).await;
-    assert!(restored(&store).await.is_err(), "the parent's shipped log ends before the history the fork names");
+    assert!(restored(store.as_ref()).await.is_err(), "the parent's shipped log ends before the history the fork names");
 }
 
 /// A harness home in memory: a stand-in for a vessel's files, which its agent serves.

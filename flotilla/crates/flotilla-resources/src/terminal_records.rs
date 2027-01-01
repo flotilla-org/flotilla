@@ -113,6 +113,9 @@ pub struct TerminalRecord {
     /// When it entered its current state: realised, while running; ended, once it has.
     pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
+    /// What it waits on before it can start, its last try having found it missing; none where it waits
+    /// on nothing, or its tries fail.
+    pub waiting: Option<String>,
     /// What it was given when it was realised; none before.
     pub facts: Option<TerminalLaunchFacts>,
     /// The AgentSession an agent's launch is the terminal of, at its home; none for a tool's.
@@ -414,6 +417,7 @@ mod tests {
             requested_at: DateTime::UNIX_EPOCH,
             since: DateTime::UNIX_EPOCH,
             reading: LifecycleReading::InProgress,
+            waiting: None,
             facts: None,
             agent_session: None,
         }

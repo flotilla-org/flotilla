@@ -174,6 +174,8 @@ pub(super) struct RuntimeFields {
     /// The fleet stores session logs and memory files ship to, each named by its location: where a
     /// launch rebuilds its harness home from. Unset or empty where this host ships none.
     pub(super) session_log_stores: std::sync::OnceLock<super::session_logs::Stores>,
+    /// The launches that wait for one of them to answer.
+    pub(super) store_waits: super::store_waits::StoreWaits,
 }
 
 /// The locks of the account deliveries here, by place and material directory.
@@ -633,6 +635,7 @@ impl ControllerRuntimeState {
             door_changes: Default::default(),
             session_logs: Default::default(),
             session_log_stores: Default::default(),
+            store_waits: Default::default(),
         }))
     }
 

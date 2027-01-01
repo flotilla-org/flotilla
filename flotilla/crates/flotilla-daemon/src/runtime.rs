@@ -49,6 +49,7 @@ mod session_logs;
 pub(crate) mod ssh_host_vessels;
 mod ssh_hosts;
 mod state;
+mod store_waits;
 mod suspension;
 mod tasks;
 mod tender_events;
@@ -1515,6 +1516,7 @@ fn spawn_terminal_controller(
                 caller("terminal adoption waits"),
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks.clone()),
             )));
+            tasks.push(tokio::spawn(attributed(caller("terminal store waits"), state.store_waits.retry(rechecks.clone()))));
             let launched = Arc::clone(&records);
             let running = move |environment: Option<&str>| {
                 let launches = match environment {
@@ -1606,6 +1608,7 @@ fn spawn_feeder_controller(
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
+            tasks.push(tokio::spawn(attributed(caller("feeder store waits"), state.store_waits.retry(rechecks.clone()))));
             tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), provider.retry_on_take_up(rechecks.clone()))));
             let launched = Arc::clone(&records);
             let running = move |environment: Option<&str>| {

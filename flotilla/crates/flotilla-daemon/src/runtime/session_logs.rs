@@ -1024,7 +1024,10 @@ impl Shippers {
                 self.unread.insert(stream, Unread { launch, crew });
                 self.look_again(Some(&environment));
             }
-            None => self.shipments.unsaved.saved(&name, &by),
+            None => {
+                self.shipments.unsaved.saved(&name, &by);
+                self.state.store_waits.store_answers();
+            }
         }
         self.tell().await;
     }
@@ -1150,6 +1153,7 @@ impl Shippers {
                     self.table.shipping(&crew, &store, shipping.progress());
                     info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
                     self.shipments.unsaved.saved(&launch.name, &by(&store, &crew));
+                    self.state.store_waits.store_answers();
                     self.watch_flushes(&launch, &crew, &store, shipping.progress());
                     opened.insert(store, shipping);
                 }

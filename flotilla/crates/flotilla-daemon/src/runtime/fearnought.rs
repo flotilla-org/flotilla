@@ -842,7 +842,7 @@ impl FearnoughtServers {
                 brief: &assigned,
                 notice: restart_notice(&brief.path, added(&assigned, &brief.content)),
             };
-            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await);
+            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await?);
         }
         let (resume, project) = rebuilt
             .as_ref()
