@@ -10,6 +10,7 @@ aws-lc-provider = ["flotilla-core/aws-lc-provider", "rigging-tls/aws-lc-provider
 skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-core/skip-no-sandbox-tests", "flotilla-store/skip-no-sandbox-tests", "flotilla-store-testkit/skip-no-sandbox-tests", "flotilla-credentials/skip-no-sandbox-tests", "flotilla-projections/skip-no-sandbox-tests"]
 
 [dependencies]
+rigging-pinned-file = {workspace = true}
 rigging-alloc = {workspace = true, features = ["chrono"]}
 opentelemetry-otlp = {workspace = true, features = ["trace", "http-proto", "reqwest-blocking-client"]}
 flotilla-tracing = {workspace = true}
@@ -113,7 +114,6 @@ libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
 flotilla-people = {workspace = true}
-rigging-pinned-file = {workspace = true}
 rigging-stream = {workspace = true}
 flotilla-cli = {workspace = true}
 flotilla-relay-store-testkit = {workspace = true}

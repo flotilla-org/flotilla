@@ -8199,6 +8199,7 @@ rust_library(
         "//rigging:rigging-http-serve",
         "//rigging:rigging-http-wire",
         "//rigging:rigging-old-names",
+        "//rigging:rigging-pinned-file",
         "//rigging:rigging-process",
         "//rigging:rigging-relay-protocol",
         "//rigging:rigging-tls",
