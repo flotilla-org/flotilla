@@ -17,7 +17,7 @@ use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_protocol::{provider::ProviderReadiness, EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::controller::Runner;
-use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, ORPHAN_GRACE};
+use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, Leftover, ORPHAN_GRACE};
 use flotilla_resources::engine_records::{Change, Happened};
 use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
@@ -34,7 +34,7 @@ use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories
 use flotilla_charter::charter_heads::Reader;
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::command_provider_registry;
-use flotilla_environment::environment::EnvironmentInput;
+use flotilla_environment::environment::{EnvironmentBacking, EnvironmentInput, EnvironmentProvider};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions,
@@ -61,6 +61,7 @@ use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeCont
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{look_at_environments, sample_vessel_resources, Looked};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
+use super::left_unseen::UnseenVessels;
 use flotilla_provisioning::stored::launch_facts::EnvironmentLaunchFacts;
 use flotilla_resources::{
     lifecycle_reads::{record_codes, RecordSet},
@@ -1690,6 +1691,14 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                 futures::stream::pending().boxed()
             }
         };
+        // Once its checkouts are released a person is told what a lost vessel is kept for.
+        let mut checkouts = match reads.checkouts() {
+            Ok(checkouts) => told(checkouts.changes(), |_| true),
+            Err(error) => {
+                error!(%error, "this host's checkouts cannot be read; what an ended crew left is told of only after its grace");
+                futures::stream::pending().boxed()
+            }
+        };
         let mut logs = state.session_logs.get_or_init(Arc::default).ended();
         let mut sweeps = OrphanSweeps::default();
         let (mut failures, mut late) = (0, LateLook::default());
@@ -1697,13 +1706,30 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
             sweeps.hear(&state);
             late.looked(tokio::time::Instant::now());
             let swept = sweeps.pass(&state, environments).instrument(tracing::info_span!("periodic", task = "environment orphan sweep"));
-            failures = if swept.await { 0 } else { failures + 1 };
+            let swept = swept.await;
+            let waiting = sweeps.waiting();
+            let settled = sweeps.unseen.settle(&state, waiting).await;
+            failures = if swept && !settled.again { 0 } else { failures + 1 };
+            if settled.freed && swept {
+                continue;
+            }
             let retry = (failures > 0).then(|| tokio::time::Instant::now() + LOCAL_RETRY_BACKOFF.delay(failures));
             loop {
                 let due = retry.or_else(|| sweeps.due()).into_iter().chain(late.due).min();
                 tokio::select! {
                     Some(()) = providers.next() => break,
+                    // As one started by hand runs again.
+                    Some(changed) = sweeps.told.next() => {
+                        if changed.is_none_or(|changed| sweeps.waits_on(changed.as_str())) {
+                            break;
+                        }
+                    }
                     Some(()) = vessels.next() => {
+                        if sweeps.freed(&state).await {
+                            break;
+                        }
+                    }
+                    Some(()) = checkouts.next() => {
                         if sweeps.freed(&state).await {
                             break;
                         }
@@ -1798,55 +1824,80 @@ impl SavedLogs {
 /// The orphan sweep of each provider here, over its own inventory: one that cannot answer stops no
 /// other's. Host adoption makes nothing to leave behind.
 #[derive(Default)]
-struct OrphanSweeps(Vec<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>);
+struct OrphanSweeps {
+    sweeps: Vec<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>,
+    unseen: UnseenVessels,
+    /// What the providers swept tell of their environments.
+    told: futures::stream::SelectAll<BoxStream<'static, Option<EnvironmentId>>>,
+}
 
 impl OrphanSweeps {
     /// Gives each provider found since the last pass a sweep.
     fn hear(&mut self, state: &Arc<ControllerRuntimeState>) {
         for (_, provider) in state.current_local_registry().environment_providers.iter() {
-            let swept = self.0.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
+            let swept = self.sweeps.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
             if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
                 continue;
             }
             let mut sweep = EnvironmentOrphanSweep::default();
             sweep.mark_ready();
+            if let Some(changes) = provider.changes() {
+                self.told.push(named(changes, |environment| environment));
+            }
             let runtime = DockerControllerRuntime { state: Arc::clone(state) };
-            self.0.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+            self.sweeps.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
         }
     }
 
     fn due(&mut self) -> Option<tokio::time::Instant> {
-        self.0.iter_mut().filter_map(|(_, sweep)| sweep.get_mut().due()).min()
+        self.sweeps.iter_mut().filter_map(|(_, sweep)| sweep.get_mut().due()).min()
     }
 
     fn waits_on(&mut self, environment: &str) -> bool {
-        self.0.iter_mut().any(|(_, sweep)| sweep.get_mut().waiting().any(|waiting| waiting == environment))
+        self.sweeps.iter_mut().any(|(_, sweep)| sweep.get_mut().waiting().any(|waiting| waiting.environment_id.as_str() == environment))
+    }
+
+    /// The backings that wait out their grace, each with its provider.
+    fn waiting(&mut self) -> Vec<(Arc<dyn EnvironmentProvider>, EnvironmentBacking)> {
+        let waiting = |(swept, sweep): &mut (SweptProvider, Mutex<EnvironmentOrphanSweep>)| {
+            let backings = sweep.get_mut().waiting().cloned();
+            backings.map(|backing| (Arc::clone(&swept.provider), backing)).collect::<Vec<_>>()
+        };
+        self.sweeps.iter_mut().flat_map(waiting).collect()
     }
 
     /// Whether one that waits out its grace need not any longer, as its replacement runs and its
-    /// logs are saved.
+    /// logs are saved, or is kept and a person is to be told.
     async fn freed(&mut self, state: &ControllerRuntimeState) -> bool {
-        let waiting: Vec<_> = self.0.iter_mut().flat_map(|(_, sweep)| sweep.get_mut().waiting().map(str::to_owned)).collect();
+        let waiting: Vec<_> = self.waiting().into_iter().map(|(_, backing)| backing.environment_id.to_string()).collect();
         if waiting.is_empty() {
             return false;
         }
         let saved = SavedLogs::of(state).await;
         let reads = state.daemon.lifecycle_reads();
         // One that cannot be read is told of by the sweep.
-        waiting
-            .iter()
-            .any(|environment| saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment).unwrap_or(true))
+        waiting.iter().any(|environment| {
+            (saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment).unwrap_or(true))
+                || self.unseen.untold(reads.as_ref(), environment)
+        })
     }
 
     /// Sweeps each provider once; false where one is to be tried again.
-    async fn pass(&self, state: &ControllerRuntimeState, environments: &dyn EnvironmentRecords) -> bool {
+    async fn pass(&mut self, state: &ControllerRuntimeState, environments: &dyn EnvironmentRecords) -> bool {
         let reads = state.daemon.lifecycle_reads();
         let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments, RecordSet::Vessels, RecordSet::Checkouts]);
         kinds.push(EnvironmentLaunchFacts::CODE);
         let saved = SavedLogs::of(state).await;
-        let replaced = |environment: &str| Ok(saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment)?);
-        let swept = futures::future::join_all(self.0.iter().map(|(swept, sweep)| async {
-            let Err(error) = sweep.lock().await.sweep(environments, &*swept.provider, swept, &replaced, tokio::time::Instant::now()).await
+        let unseen = &self.unseen;
+        let leftover = |environment: &str| {
+            if let Some(leftover) = unseen.leftover(reads.as_ref(), environment)? {
+                return Ok(leftover);
+            }
+            let replaced = saved.of_each_crew_in(environment) && relaunches::replaced(reads.as_ref(), environment)?;
+            Ok(if replaced { Leftover::Nothing } else { Leftover::Grace })
+        };
+        let swept = futures::future::join_all(self.sweeps.iter().map(|(swept, sweep)| async {
+            let Err(error) = sweep.lock().await.sweep(environments, &*swept.provider, swept, &leftover, tokio::time::Instant::now()).await
             else {
                 return true;
             };

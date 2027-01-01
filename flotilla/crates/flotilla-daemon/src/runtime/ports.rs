@@ -347,6 +347,12 @@ impl CloneRuntime for RoutingCloneRuntime {
     }
 }
 
+/// The replicated observations of change requests a checkout's commits are judged landed against.
+pub(super) fn change_request_observations(state: &ControllerRuntimeState) -> ChangeRequestObservations {
+    let reads = state.daemon.resource_reads();
+    ChangeRequestObservations::new(reads.queried(), reads.queried(), &state.namespace)
+}
+
 pub(super) struct RoutingCheckoutRuntime {
     pub(super) state: Arc<ControllerRuntimeState>,
     pub(super) change_requests: Option<ChangeRequestObservations>,
