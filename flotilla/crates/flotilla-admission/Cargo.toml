@@ -29,6 +29,7 @@ flotilla-schema = {workspace = true}
 flotilla-verbs = {workspace = true}
 rand = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
+tokio-util = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 async-trait = {workspace = true}

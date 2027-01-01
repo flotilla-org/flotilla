@@ -183,9 +183,9 @@ impl super::EnvironmentDetection for HostDirectEnvironmentProvider {
         binary: &str,
         args: &[&str],
         scratch: &std::path::Path,
-    ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+    ) -> Result<flotilla_provider_runtime::CommandOutput, super::VesselError> {
         if image.is_some() {
-            return Err("host-direct detection does not accept an image".into());
+            return Err(super::VesselError::Refused("host-direct detection does not accept an image".into()));
         }
         super::detection::host_detection(self.runner.clone(), context, binary, args, scratch).await
     }
