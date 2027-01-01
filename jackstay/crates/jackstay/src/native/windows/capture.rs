@@ -640,6 +640,16 @@ impl WgcCapture {
             let region = window::client_region(inner.target.window, content_size.Width as u32, content_size.Height as u32);
             let (size, _) = plan(policy.output_size, region);
             let (publisher, mode) = Publisher::new(&device, &policy.arena, policy.publication, size)?;
+            if let Publisher::D3d11 { mirror, .. } = &publisher {
+                // A new CPU consumer wakes the watcher, which primes the
+                // mirror, rather than waiting for its next interval.
+                let weak = Arc::downgrade(shared);
+                mirror.writer.mirror().on_prime(move || {
+                    if let Some(shared) = weak.upgrade() {
+                        shared.wake(&mut lock(&shared.inner));
+                    }
+                });
+            }
             let id = shared.next_engine.fetch_add(1, Ordering::Relaxed);
             let weak: Weak<Shared> = Arc::downgrade(shared);
             frame_token = Some(
@@ -1015,8 +1025,9 @@ fn retry_deferred(shared: &Shared, inner: &mut Inner) {
     record(shared, inner, engine_id, result);
 }
 
-/// Lock/disconnect, device removal, recovery, deferred publication and item
-/// closure, once per `watch_interval` unless woken for a new event.
+/// Lock/disconnect, device removal, recovery, deferred publication, mirror
+/// priming and item closure, once per `watch_interval` unless woken for a new
+/// event.
 fn watch(shared: &Arc<Shared>) {
     let (desktop, interval) = {
         let inner = lock(&shared.inner);

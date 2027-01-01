@@ -40,7 +40,11 @@ struct Shared {
     /// Demand rose from zero: the newest frame should be copied once even if
     /// the content does not change.
     prime: AtomicBool,
+    /// Told when `prime` is set, so the copier reacts at once.
+    on_prime: Mutex<Option<PrimeHook>>,
 }
+
+type PrimeHook = Arc<dyn Fn() + Send + Sync>;
 
 impl CpuMirror {
     /// Mirror into `producer` while CPU consumers are served.
@@ -62,6 +66,7 @@ impl CpuMirror {
                 demand: AtomicUsize::new(0),
                 always,
                 prime: AtomicBool::new(false),
+                on_prime: Mutex::new(None),
             }),
         }
     }
@@ -85,12 +90,24 @@ impl CpuMirror {
         self.shared.prime.swap(false, Ordering::AcqRel)
     }
 
+    /// Call `hook` each time demand rises from zero, after the prime is
+    /// recorded: whoever copies into the mirror wakes to take it. The hook
+    /// runs on the thread that took the demand, so it must not need a lock
+    /// that thread may hold. Replaces an earlier hook.
+    pub fn on_prime(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.shared.on_prime.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
+    }
+
     /// Count a CPU consumer as served until the guard drops. Hosts that run
     /// their own CPU setup loop hold one for its duration.
     #[must_use]
     pub fn demand(&self) -> Demand {
         if self.shared.demand.fetch_add(1, Ordering::AcqRel) == 0 && !self.shared.always {
             self.shared.prime.store(true, Ordering::Release);
+            let hook = self.shared.on_prime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         Demand(Arc::clone(&self.shared))
     }
@@ -320,6 +337,28 @@ mod tests {
         assert!(!mirror.wanted());
         let _again = mirror.demand();
         assert!(mirror.take_prime(), "a new rise primes again");
+    }
+
+    #[test]
+    fn a_rise_from_zero_calls_the_prime_hook() {
+        let writer = mirror((1, 1), false);
+        let mirror = writer.mirror().clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        mirror.on_prime(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let first = mirror.demand();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(mirror.take_prime(), "the prime is recorded before the hook runs");
+        let second = mirror.demand();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "only a rise from zero");
+        drop((first, second));
+        let _again = mirror.demand();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let always = super::CpuMirror::always(Arc::clone(writer.mirror().producer()));
+        always.on_prime(|| panic!("a CPU-only mirror never primes"));
+        let _demand = always.demand();
     }
 
     #[test]

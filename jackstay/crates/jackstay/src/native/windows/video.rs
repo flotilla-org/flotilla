@@ -54,12 +54,6 @@ impl VideoPublication {
         Self { d3d11: None, cpu }
     }
 
-    /// The D3D11 arena and its adapter, if frames are D3D11 textures.
-    #[must_use]
-    pub fn d3d11_producer(&self) -> Option<(&D3d11Producer, &AdapterInfo)> {
-        self.d3d11.as_ref().map(|(producer, adapter)| (producer, adapter))
-    }
-
     /// The CPU arena: the mirror, or the only arena.
     #[must_use]
     pub fn cpu(&self) -> &CpuMirror {

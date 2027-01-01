@@ -84,8 +84,10 @@ pub struct JsVideoForm {
     pub render_node: u64,
 }
 
-/// A video track's forms, in the producer's order of preference. Zero
-/// forms offers CPU frames only, as video did before forms.
+/// A video track's forms, in the producer's order of preference. On an
+/// offer the caller writes, zero forms offers CPU frames only, as video did
+/// before forms. A consumer reads CPU-only as the one form `cpu`; reading
+/// zero forms means none was one this library can import.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JsVideoDescriptor {
@@ -105,10 +107,7 @@ impl TryFrom<&JsVideoDescriptor> for video::Descriptor {
             .map(|entry| {
                 let form = form(entry.form).ok_or(())?;
                 let known_formats = FORMATS.iter().fold(0, |bits, (_, bit)| bits | bit);
-                // C has no absent value: a zero LUID or dev_t is none, and
-                // facts belong only to their own form.
-                let (adapter, render_node) = (entry.adapter != [0; 8], entry.render_node != 0);
-                if entry.formats & !known_formats != 0 || adapter != (form == Form::D3d11) || render_node != (form == Form::Dmabuf) {
+                if entry.formats & !known_formats != 0 {
                     return Err(());
                 }
                 Ok(video::Offered {
@@ -118,8 +117,11 @@ impl TryFrom<&JsVideoDescriptor> for video::Descriptor {
                         .filter(|(_, bit)| entry.formats & bit != 0)
                         .map(|(f, _)| *f)
                         .collect(),
-                    adapter: (form == Form::D3d11).then_some(entry.adapter),
-                    render_node: (form == Form::Dmabuf).then_some(entry.render_node),
+                    // C has no absent value: a zero LUID or dev_t is none.
+                    // Whether each form has its own facts and no others is
+                    // the offer's check (`Descriptor::offerable`).
+                    adapter: (entry.adapter != [0; 8]).then_some(entry.adapter),
+                    render_node: (entry.render_node != 0).then_some(entry.render_node),
                 })
             })
             .collect::<Result<_, _>>()?;
