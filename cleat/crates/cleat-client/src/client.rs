@@ -697,6 +697,19 @@ impl Client {
         Some(&self.view(channel, view)?.view_state)
     }
 
+    /// Whether the view has control that it, or a view before it, took. Every
+    /// other view then watches.
+    pub fn is_exclusive(&self, channel: u32, view: u32) -> bool {
+        self.role_state(channel, view).is_some_and(|state| state.role == ChannelRole::Controller && state.exclusive.is_some())
+    }
+
+    /// The newest protocol of the process that has the attachment's session,
+    /// while the daemon says.
+    pub fn session_protocol(&self, channel: u32) -> Option<u16> {
+        let session = &self.attachments.get(&channel).filter(|_| self.status.connected)?.session_id;
+        self.directory.entries.get(session).map(|entry| entry.protocol)
+    }
+
     fn view(&self, channel: u32, view: u32) -> Option<&View> {
         self.attachments.get(&channel)?.view(view)
     }
