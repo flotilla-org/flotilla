@@ -8336,7 +8336,7 @@ rd_path_fit(Arena *arena, FNT_Tag font, F32 size, String8Array parts, F32 width)
   for EachIndex(i, parts.count) { w[i] = fnt_dim_from_tag_size_string(font, size, 0, 0, parts.v[i]).x; total += w[i]; }
   // Each round takes from a range of parts, down to a mark that they go on.
   U64 last = parts.count-1;
-  Rng1U64 rounds[] = {{1, Max(1, last)}, {0, Min(1, last)}};
+  Rng1U64 rounds[] = {r1u64(1, Max(1, last)), r1u64(0, Min(1, last))};
   F32 *allowed = push_array(scratch.arena, F32, parts.count);
   for EachIndex(i, parts.count) { allowed[i] = w[i]; }
   for EachElement(r, rounds)
