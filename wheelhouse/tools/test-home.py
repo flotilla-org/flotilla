@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -134,18 +135,44 @@ class Home(ServedApp):
         return self.parts('one column', lambda start, waiting, running: start['x'] == waiting['x'] == running['x'] and
                           start['y'] < waiting['y'] < running['y'])
 
+    def strip(self):
+        """What the tool strip lists, without where the keys are."""
+        return [n['name'] for n in self.entries()]
+
+    def keyed(self):
+        return next((n['name'] for n in self.entries() if 'focused' in n.get('state', [])), '')
+
+    def choose_layout(self, name, *keys):
+        """Chooses from the tool strip's menu of layouts, which `keys` go
+        along. It opens on the one chosen last."""
+        self.invoke('focus_tool_strip')
+        self.until('the keys in the strip', self.keyed)
+        for _ in range(len(self.strip())):
+            if self.keyed().endswith(', Layout'):
+                break
+            was = self.keyed()
+            self.screen.key('Down')
+            self.until('the next entry', lambda: self.keyed() != was)
+        self.screen.key('Return')
+        time.sleep(.3)
+        for key in (*keys, 'Return'):
+            self.screen.key(key)
+        self.until('the keys back in the strip', lambda: self.keyed() == name + ', Layout')
+        self.screen.key('Escape')
+
     def look(self, width, theme):
         self.start(fleet(MESSAGES, CONVOYS, REQUESTS), size=(width, 950), user='theme: "Default (%s)"\n' % theme.title())
         name = '%s-%s' % ('wide' if width > 1000 else 'narrow', theme)
-        start = self.reading()['start']
+        self.reading()
+        self.assertEqual(self.strip(), ['Start, Views', 'Waiting, Views', 'Running, Views', 'Reading, Layout'])
         self.screen.move(width - 20, 900)
         self.pictures('reading-' + name)
-        self.screen.click(start['x'] - 22, start['y'] + 73)
+        self.choose_layout('Running', 'Down', 'Down')
         self.parts('the cards large, the rest beside them', lambda start, waiting, running: running['x'] < start['x'] == waiting['x'] and
                    running['width'] > start['width'] and start['y'] < waiting['y'])
         self.screen.move(width - 20, 900)
         self.pictures('running-' + name)
-        self.screen.click(start['x'] - 22, start['y'] + 46)
+        self.choose_layout('Reading', 'Up')
         self.reading()
 
     def test_wide_dark(self):

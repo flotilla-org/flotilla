@@ -40,22 +40,21 @@ uishell_tool_strip_is_wide(F32 width, F32 font_size)
 }
 
 internal void
-uishell_tool_strip_set(B32 wide, F32 em)
+uishell_tool_strip_set(U32 change, B32 wide, F32 em)
 {
-  CFG_Node *user = rd_user_cfg();
-  if(wide != rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE)) { rd_cfg_setting_write(user, UISHELL_TOOL_STRIP_WIDE, wide ? str8_lit("1") : str8_lit("0")); }
   if(abs_f32(em - rd_setting_f32_from_name(UISHELL_TOOL_STRIP_WIDTH)) >= 0.005f)
   {
     Temp scratch = scratch_begin(0, 0);
-    rd_cfg_setting_write(user, UISHELL_TOOL_STRIP_WIDTH, push_str8f(scratch.arena, "%.2f", em));
+    rd_setting_change(UISHELL_TOOL_STRIP_WIDTH, change, push_str8f(scratch.arena, "%.2f", em));
     scratch_end(scratch);
   }
+  if(wide != rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE)) { rd_setting_change(UISHELL_TOOL_STRIP_WIDE, change, wide ? str8_lit("1") : str8_lit("0")); }
 }
 
 internal void
 uishell_tool_strip_toggle_wide(void)
 {
-  uishell_tool_strip_set(!rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE), rd_setting_f32_from_name(UISHELL_TOOL_STRIP_WIDTH));
+  uishell_tool_strip_set(WHEELHOUSE_CHANGE_TO, !rd_setting_b32_from_name(UISHELL_TOOL_STRIP_WIDE), rd_setting_f32_from_name(UISHELL_TOOL_STRIP_WIDTH));
 }
 
 internal UI_Key
@@ -83,7 +82,7 @@ uishell_tool_strip_edge_drag(RD_WindowState *ws, F32 font_size)
   if(abs_f32(ui_drag_delta().x) < 1.f) { return 0; }
   F32 em = (drag->width + ui_drag_delta().x)/font_size;
   B32 wide = em >= UISHELL_TOOL_STRIP_SETTLE_EM;
-  uishell_tool_strip_set(wide, wide ? Clamp(UISHELL_TOOL_STRIP_LEAST_EM, em, UISHELL_TOOL_STRIP_MOST_EM) : drag->em);
+  uishell_tool_strip_set(uishell_change_along(), wide, wide ? Clamp(UISHELL_TOOL_STRIP_LEAST_EM, em, UISHELL_TOOL_STRIP_MOST_EM) : drag->em);
   return 1;
 }
 
@@ -105,8 +104,8 @@ uishell_tool_strip_edge_ui(RD_WindowState *ws, Rng2F32 rect)
     if(ui_double_clicked(sig))
     {
       ui_kill_action();
-      rd_cfg_setting_write(rd_user_cfg(), UISHELL_TOOL_STRIP_WIDE, str8_zero());
-      rd_cfg_setting_write(rd_user_cfg(), UISHELL_TOOL_STRIP_WIDTH, str8_zero());
+      rd_setting_change(UISHELL_TOOL_STRIP_WIDE, WHEELHOUSE_CHANGE_TO, str8_zero());
+      rd_setting_change(UISHELL_TOOL_STRIP_WIDTH, WHEELHOUSE_CHANGE_TO, str8_zero());
       changed = 1;
     }
     else if(ui_pressed(sig))

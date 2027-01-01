@@ -24,6 +24,10 @@ pub static REMOVED: &[&str] = &[
     "popup_tooltips",
     "popup_cards",
     "overview_readable_tile_width",
+    "tool_strip_subject_size",
+    "tool_strip_layouts_size",
+    "tool_strip_views_size",
+    "tool_strip_related_size",
 ];
 
 pub static SCOPES: &[Scope] = &[

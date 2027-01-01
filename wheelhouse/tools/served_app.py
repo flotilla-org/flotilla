@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -45,6 +46,12 @@ def field(name, title=None, roles=(), kind='string', where=False):
 
 def link(field, table, key):
     return {'fields': [field], 'reference': {'resource': table, 'fields': [key]}}
+
+
+def entry_name(entry):
+    """What an entry of the tool strip is called, without its section and what
+    else it says."""
+    return re.split(', (?:Agents|Views|Go to|Layout)\\b', entry['name'])[0]
 
 
 class Screen:
@@ -202,6 +209,17 @@ class ServedApp(unittest.TestCase):
                 yield node
                 yield from walk(node.get('children', []))
         return list(walk(self.windows()))
+
+    def entries(self):
+        """The tool strip's."""
+        return [n for n in self.nodes() if n['kind'] == 'strip_entry']
+
+    def entry(self, called):
+        return next(n for n in self.entries() if entry_name(n) == called)
+
+    def middle(self, called):
+        bounds = self.entry(called)['bounds']
+        return bounds['x'] + bounds['width']/2, bounds['y'] + bounds['height']/2
 
     def invoke(self, command, target=None, **args):
         status, _, body = self.ask('POST', '/v1/commands/invoke', {'command': 'command/' + command, 'target': target or self.windows()[0]['id'], 'args': args})

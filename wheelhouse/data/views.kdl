@@ -24,7 +24,7 @@ view "table" title="Table" icon="table" slot=true {
 }
 
 // Where something is started.
-view "picker" slot=true
+view "picker" title="Start" icon="add" slot=true
 
 // The cell pressed.
 view "scroll_region_fixture" slot=true {

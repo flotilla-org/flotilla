@@ -10,7 +10,6 @@ PICTURES set to a directory, it also writes what the strip looks like there.
 import json
 import os
 from pathlib import Path
-import re
 import socketserver
 import sys
 import threading
@@ -18,7 +17,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from served_app import ServedApp, field
+from served_app import ServedApp, entry_name as name, field
 
 CONVOY = 'project:wheelhouse/convoy:strip'
 LONG = 'The tool strip as one list, narrow or wide, with a name and an icon for every kind'
@@ -85,11 +84,6 @@ for line in sys.stdin: pass
 '''
 
 
-def name(entry):
-    """What an entry is called, without its section and what else it says."""
-    return re.split(', (?:Agents|Views|Go to|Layout)\\b', entry['name'])[0]
-
-
 class ToolStrip(ServedApp):
     def crew(self, user='', **more):
         """The fleet, its first agent's thread published where Tender would
@@ -143,14 +137,8 @@ class ToolStrip(ServedApp):
             return answer and answer[0] == 200
         self.until(identity, done)
 
-    def entries(self):
-        return [n for n in self.nodes() if n['kind'] == 'strip_entry']
-
     def names(self):
         return [name(n) for n in self.entries()]
-
-    def entry(self, called):
-        return next(n for n in self.entries() if name(n) == called)
 
     def strip_width(self):
         return self.entry('coder')['bounds']['width']
@@ -179,10 +167,6 @@ class ToolStrip(ServedApp):
     def opened(self):
         """The Views in the workspace besides its agents'."""
         return [n['id'] for n in self.nodes() if n['kind'] == 'view' and 'role-' not in n['id']]
-
-    def middle(self, called):
-        bounds = self.entry(called)['bounds']
-        return bounds['x'] + bounds['width']/2, bounds['y'] + bounds['height']/2
 
     def drag_edge(self, by):
         """The strip's edge, dragged `by` pixels: its rows end short of it."""
