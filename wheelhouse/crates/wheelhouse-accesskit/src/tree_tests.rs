@@ -417,3 +417,28 @@ fn a_visible_mark_takes_focus_and_loses_its_route_when_removed() {
     assert!(model.take(&walk.records));
     assert_eq!(model.route(id, Action::Click), None);
 }
+
+#[test]
+fn the_tool_strips_entries_are_a_named_list_that_takes_focus_and_clicks() {
+    use crate::records::Text;
+    let mut window = example();
+    window.palette = None;
+    let mut walk = Walk::of(&window);
+    let keys = ["slot/t:shell", "document/p/strip/tasks"];
+    for (entry, key) in walk.records.iter_mut().filter(|r| r.kind == TILE).zip(keys) {
+        entry.kind = STRIP_ENTRY;
+        entry.state = 0;
+        entry.id.view.key = Text::borrow(key);
+    }
+    walk.records.iter_mut().rfind(|r| r.kind == STRIP_ENTRY).unwrap().state = FOCUSED;
+    let mut model = Model::new(&window.id_string());
+    assert!(model.take(&walk.records));
+    let tree = Tree::new(model.update(), true);
+    let list = by_author(&tree, &format!("{}/strip", window.id_string()));
+    assert_eq!((list.role(), list.label().as_deref(), list.children().count()), (Role::ListBox, Some("Tool strip"), 2));
+    let focus = tree.state().focus().unwrap();
+    let expected = format!("{}/strip/{}", window.id_string(), keys[1]);
+    assert_eq!((focus.role(), focus.data().author_id()), (Role::ListBoxOption, Some(expected.as_str())));
+    let route = model.route(NodeId(node_id(expected.as_bytes())), Action::Click);
+    assert!(matches!(route, Some(Route::ChooseStripEntry { entry }) if entry.key == keys[1]));
+}

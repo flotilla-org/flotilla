@@ -8,6 +8,7 @@ binnacle-testkit's fake-tables, under X. With PICTURES set to a directory, it
 also writes what each step looks like there, light and dark, wide and narrow.
 """
 import json
+import os
 from pathlib import Path
 import sys
 import unittest

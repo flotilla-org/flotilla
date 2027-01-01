@@ -216,13 +216,11 @@ fn the_table_is_consistent() {
     let shape = ThemeSet::default().shape;
     let shaped = |setting: &&Setting| themes::default_from(&shape, setting.name, you::want_of(setting)).is_some();
     let user = SCOPES.iter().find(|scope| scope.name == "user").unwrap();
-    assert_eq!(user.settings.iter().filter(shaped).count(), 9, "a theme shapes settings of the types it gives");
+    assert_eq!(user.settings.iter().filter(shaped).count(), 10, "a theme shapes settings of the types it gives");
 }
 
-/// Settings a person has, but not on a page: the tool strip's sizes, which
-/// are dragged, and the colors a project's file may hold.
-const NOT_ON_A_PAGE: [&str; 5] =
-    ["tool_strip_subject_size", "tool_strip_layouts_size", "tool_strip_views_size", "tool_strip_related_size", "project.theme_colors"];
+/// What a person has, but not on a page: the colors a project's file may hold.
+const NOT_ON_A_PAGE: [&str; 1] = ["project.theme_colors"];
 
 #[test]
 fn every_setting_is_on_a_page_or_was_removed() {

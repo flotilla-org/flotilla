@@ -1,17 +1,32 @@
-// What each kind of View can set a workspace's variables from, and what types
-// of variable it can be narrowed by (docs/core/sidebar-design/following-panels.md).
-// A kind not here does neither.
+// What each kind of View is called where it has no name of its own (`title`),
+// the icon the tool strip marks it with, the state document of an agent's
+// thread it shows (`document`), whether a template's slot can be one (`slot`),
+// and what it can set a workspace's variables from and be narrowed by
+// (docs/core/sidebar-design/following-panels.md).
+// An icon is a symbolic name, as a subject's `presentation.icon` is. A kind
+// not here has none of them: its Views get the plain mark.
+
+view "terminal" title="Terminal" icon="terminal"
+view "text" title="Text" icon="file"
+view "binary" title="Binary" icon="file"
+view "rich_text" title="Document" icon="file"
+view "conversation" title="Conversation" icon="agent"
+view "web" title="Web page" icon="web"
+view "sessions" title="Sessions" icon="terminal"
+view "agent_output" title="Output" icon="terminal"
+view "checklist" title="Checklist" icon="checklist" document="checklist"
+view "agent_tasks" title="Tasks" icon="tasks" document="tasks"
 
 // Its chosen row.
-view "table" {
+view "table" title="Table" icon="table" slot=true {
   sets "row" type="item"
   narrowed-by "item"
 }
 
 // Where something is started.
-view "picker"
+view "picker" title="Start" icon="add" slot=true
 
 // The cell pressed.
-view "scroll_region_fixture" {
+view "scroll_region_fixture" slot=true {
   sets "cell" type="item"
 }

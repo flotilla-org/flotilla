@@ -609,7 +609,7 @@ pub(crate) fn parse_kdl_workspace(
         match child.name().value() {
             "slot" => slots.push(parse_slot(child)?),
             "layout" => layouts.push(parse_layout(child)?),
-            "strip" if strip.is_none() => strip = Some(crate::tool_strip::parse_kdl_strip(child, kind)?),
+            "strip" if strip.is_none() => strip = Some(crate::tool_strip::parse_kdl_strip(child, Some(kind))?),
             "strip" => return Err(invalid(format!("workspace {kind} declares strip twice"))),
             other => return Err(invalid(format!("workspace only accepts slot, layout and strip, not {other}"))),
         }
@@ -718,7 +718,9 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
             endpoint: required("endpoint")?,
             thread: required("thread")?,
         },
-        kind if view_kind(kind).is_some() => RecipeTemplate::View { kind: kind.to_owned(), link: required("link")?, scope: text("scope")? },
+        kind if view_kind(kind).is_some_and(|kind| kind.slot) => {
+            RecipeTemplate::View { kind: kind.to_owned(), link: required("link")?, scope: text("scope")? }
+        }
         other => return Err(invalid(format!("template slot {name} has unknown kind {other}"))),
     };
     if !children.is_empty() {
@@ -819,6 +821,13 @@ fn parse_matcher(node: &KdlNode, layout: &str) -> Result<SlotMatcher, TemplateCo
         rest,
         predicates: parse_predicates(node, layout)?,
     })
+}
+
+/// A strip's `slots`: a matcher, and its `title` and `icon`.
+pub(crate) fn parse_strip_matcher(node: &KdlNode, strip: &str) -> Result<SlotMatcher, TemplateConfigError> {
+    let mut matcher = node.clone();
+    matcher.entries_mut().retain(|entry| !entry.name().is_some_and(|name| ["title", "icon"].contains(&name.value())));
+    parse_matcher(&matcher, strip)
 }
 
 /// A node's `match` children, as the visibility rules write them.

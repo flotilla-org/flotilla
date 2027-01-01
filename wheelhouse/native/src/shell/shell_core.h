@@ -797,6 +797,8 @@ struct RD_WindowState
   F32 chrome_trailing_px; // pixel extent of the right zone (trailing buttons + window controls)
   // Whether the visible workspace shows its tool strip, as this frame began.
   B32 tool_strip_shown;
+  // The tool strip has the keys, as the menu bar may (rd_window_chrome_has_keys).
+  B32 tool_strip_focused;
 
   // rjf: menu bar state
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
@@ -1636,6 +1638,8 @@ internal void rd_store_view_paramf(String8 key, char *fmt, ...);
 internal String8 rd_push_window_title(Arena *arena);
 internal CFG_Node *rd_window_from_cfg(CFG_Node *cfg);
 internal RD_WindowState *rd_window_state_from_cfg__existing(CFG_Node *cfg);
+// The menu bar or the tool strip has the keys, not a panel.
+internal B32 rd_window_chrome_has_keys(RD_WindowState *ws);
 internal RD_WindowState *rd_window_state_from_cfg(CFG_Node *cfg);
 internal RD_SurfaceCacheNode *rd_window_surface_node_from_key(RD_WindowState *ws, U64 key, Vec2S32 size);
 internal RD_SurfaceCacheNode *rd_window_surface_node_lookup(RD_WindowState *ws, U64 key);

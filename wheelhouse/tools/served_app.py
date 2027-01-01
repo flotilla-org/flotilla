@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -47,6 +48,12 @@ def link(field, table, key):
     return {'fields': [field], 'reference': {'resource': table, 'fields': [key]}}
 
 
+def entry_name(entry):
+    """What an entry of the tool strip is called, without its section and what
+    else it says."""
+    return re.split(', (?:Agents|Views|Go to|Layout)\\b', entry['name'])[0]
+
+
 class Screen:
     """The X display's pointer and keys, moved as a person would."""
 
@@ -78,11 +85,21 @@ class Screen:
             self.x11.XSetInputFocus(self.display, child, 1, 0)
         self.flush()
 
+    def button(self, down, which=1):
+        self.xtst.XTestFakeButtonEvent(self.display, which, down, 0)
+        self.flush()
+
     def click(self, x, y):
         self.move(x, y)
         for down in (1, 0):
-            self.xtst.XTestFakeButtonEvent(self.display, 1, down, 0)
-            self.flush()
+            self.button(down)
+
+    def drag(self, start, end):
+        self.move(*start)
+        self.button(1)
+        for step in range(1, 5):
+            self.move(*(a + (b - a)*step/4 for a, b in zip(start, end)))
+        self.button(0)
 
     def key(self, name):
         code = self.x11.XKeysymToKeycode(self.display, ctypes.c_ulong(self.x11.XStringToKeysym(name.encode())))
@@ -97,6 +114,9 @@ class Screen:
 
 class ServedApp(unittest.TestCase):
     maxDiff = None
+    # What the app's environment has besides this one's.
+    env = {}
+    template = ROOT / 'data/sidebar/daily-driver.kdl'
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix='wh-ot-', dir='/tmp')
@@ -126,14 +146,19 @@ class ServedApp(unittest.TestCase):
             workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [text], size=size, label='Desk')
             (root / 'dashboard/id').write_text('tables')
         (root / 'user').write_text('// uishell 0.1.0 user file\n\n' + user)
+        self.launch(daemon)
+        if daemon:
+            self.invoke('add_flotilla_subscription', string='default')
+
+    def launch(self, daemon):
+        """The app over what `open`, or its last run, left."""
+        root = self.root
         self.path = str(root / 'w.sock')
         self.app = self.run_process([os.environ['WHEELHOUSE_TEST_BINARY'], '--user:%s/user' % root, '--dashboard:%s/dashboard' % root,
                                      '--project:%s/project' % root, '--andamento_socket:' + self.path,
-                                     '--andamento_config:' + str(ROOT / 'data/sidebar/daily-driver.kdl')], root / 'log',
-                                    env={'FLOTILLA_DAEMON_SOCKET': str(daemon)} if daemon else {})
+                                     '--andamento_config:' + str(self.template)], root / 'log',
+                                    env={**({'FLOTILLA_DAEMON_SOCKET': str(daemon)} if daemon else {}), **self.env})
         self.until('the window', lambda: os.path.exists(self.path) and self.windows())
-        if daemon:
-            self.invoke('add_flotilla_subscription', string='default')
 
     def run_process(self, argv, log, env={}):
         with open(log, 'wb') as out:
@@ -184,6 +209,17 @@ class ServedApp(unittest.TestCase):
                 yield node
                 yield from walk(node.get('children', []))
         return list(walk(self.windows()))
+
+    def entries(self):
+        """The tool strip's."""
+        return [n for n in self.nodes() if n['kind'] == 'strip_entry']
+
+    def entry(self, called):
+        return next(n for n in self.entries() if entry_name(n) == called)
+
+    def middle(self, called):
+        bounds = self.entry(called)['bounds']
+        return bounds['x'] + bounds['width']/2, bounds['y'] + bounds['height']/2
 
     def invoke(self, command, target=None, **args):
         status, _, body = self.ask('POST', '/v1/commands/invoke', {'command': 'command/' + command, 'target': target or self.windows()[0]['id'], 'args': args})

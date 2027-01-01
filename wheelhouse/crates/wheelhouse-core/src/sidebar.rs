@@ -51,6 +51,7 @@ use crate::{
 };
 
 mod finished;
+mod strip;
 use finished::Finished;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2688,18 +2689,6 @@ impl Sidebar {
         }
         cache.insert(entity.clone(), card.clone());
         card
-    }
-
-    /// What the tool strip of `subject`'s workspace lists, in order
-    /// (docs/core/sidebar-design/tool-strip.md).
-    pub fn strip(&self, subject: &EntityRef) -> Vec<crate::tool_strip::StripEntry> {
-        self.state.strip_in(self.evaluation(), subject)
-    }
-
-    /// Whether `subject`'s workspace keeps its tool strip whatever it holds:
-    /// its kind declares a strip.
-    pub fn strip_declared(&self, subject: &EntityRef) -> bool {
-        self.state.strip_declared_in(self.evaluation(), subject)
     }
 
     pub(crate) fn controller_state(&self) -> &ControllerState {

@@ -465,7 +465,7 @@ A named, task-focused arrangement of a **Workspace**'s **Slots**, defined as a t
 _Avoid_: Suggested Layout (the provider's baseline), arrangement, preset
 
 **Tool Strip**:
-The thin strip at an edge of the **Workspace Region** that shows a **Workspace Subject**, its **Workspace Layouts**, its views, related workspaces and linked items.
+The list at an edge of the **Workspace Region** of a **Workspace**'s agents, what it can show and where it goes, with its **Workspace Layout** at the foot. It is narrow (icons) or wide (names too), and lists the same things either way.
 _Avoid_: Toolbar, workspace controls, tab strip
 
 **Arrange Mode**:

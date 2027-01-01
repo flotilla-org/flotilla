@@ -164,6 +164,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_rich_text_diagnostics.c"
 #include "uishell/uishell_page_still_diagnostics.c"
 #include "uishell/uishell_parts_diagnostics.c"
+#include "uishell/uishell_tool_strip_diagnostics.c"
 #include "uishell/uishell_picker_page_diagnostics.c"
 #include "uishell/uishell_connect_diagnostics.c"
 #include "uishell/uishell_settings_page_diagnostics.c"
@@ -575,6 +576,7 @@ entry_point(CmdLine *cmd_line)
         rd_state->frame_diagnostic = uishell_page_parts_diagnostics;
         uishell_parts_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("page_parts_screenshots"));
       }
+      if(cmd_line_has_flag(cmd_line, str8_lit("tool_strip_diagnostics"))) { rd_state->frame_diagnostic = uishell_tool_strip_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("picker_page_diagnostics")))
       {
         rd_state->frame_diagnostic = uishell_picker_page_diagnostics;
@@ -774,6 +776,7 @@ entry_point(CmdLine *cmd_line)
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
                                     "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, wide and narrow, the composer with one line and with many, and the completion popup; then the same in the light theme. Fails if the conversation is not evenly spaced.\n\n"
                                     "--notices_diagnostics [--notices_screenshots:DIR]\nCheck the notices' count and list and the sidebar's footer, write each state into DIR, and exit.\n\n"
+                                    "--tool_strip_diagnostics\nCheck that the tool strip's names fit and its entries stay where they are, narrow and wide, light and dark, and exit.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--settings_page_diagnostics [--settings_page_screenshots:DIR]\nCheck each of Settings' pages, light and dark at a narrow and a wide pane, write some of them into DIR, and exit.\n\n"

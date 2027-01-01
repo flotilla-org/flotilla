@@ -159,6 +159,16 @@ def native_checks(build):
         srcs = ["tools/test-home.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
         env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
     )
+    _run(
+        "tool-strip",
+        _on_display(["{python}", "tools/test-tool-strip.py"]),
+        LINUX,
+        srcs = ["tools/test-tool-strip.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env | {
+            "FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)",
+            "FEARNOUGHT": "$(location //fearnought:fearnought-bin-fearnought)",
+        },
+    )
     _run("table-startup", _on_display(["{python}", "tools/test-table-startup.py"]), UNIX + WINDOWS,
          srcs = ["tools/test-table-startup.py"], env = app_env)
     _run("fresh-sidebar", _on_display(["{python}", "tools/test-fresh-sidebar.py"]), UNIX + WINDOWS,

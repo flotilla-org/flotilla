@@ -17,6 +17,8 @@ struct UIShell_AgentDocumentState
   String8 source;
   WheelhouseAgentWatch *watch;
   WheelhouseRichText *doc;
+  // `doc` once its watch has been open.
+  WheelhouseRichText *heard;
   U64 sub;
   // The file's size and modified time when last read.
   U64 fed;
@@ -137,6 +139,7 @@ uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s
     {
       WheelhouseBytes why = {0};
       U32 connection = wheelhouse_agent_watch_connection(s->watch, &why, &error);
+      if(connection == WHEELHOUSE_AGENT_OPEN) { s->heard = s->doc; }
       uishell_agent_document_fail(s, &error);
       String8 reason = why.data ? push_str8_copy(scratch.arena, str8(why.data, why.len)) : str8_zero();
       if(why.data) { wheelhouse_bytes_free(why); }
@@ -166,6 +169,14 @@ uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s
     }
   }
   scratch_end(scratch);
+}
+
+// As uishell_rt_thread_read, for a document's own View.
+internal WheelhouseRichText *
+uishell_agent_document_thread_read(RD_ViewAddress view)
+{
+  UIShell_AgentDocumentState *s = (UIShell_AgentDocumentState *)rd_view_state_from_view(view)->user_data;
+  return s && s->doc && (s->fed || s->heard == s->doc) ? s->doc : 0;
 }
 
 // `view`'s state, following its thread: from its Renderer, or for its tab

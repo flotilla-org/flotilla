@@ -57,6 +57,8 @@ pub enum Kind {
     Tile,
     /// A visible summary or world occurrence, scoped to its window.
     OverviewMark,
+    /// An entry of a window's tool strip.
+    StripEntry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
