@@ -266,9 +266,11 @@ ACP harnesses, so the feeder holds the queue itself.
   under way is ended and the last of it written before the feeder exits. On a resume the saved messages are
   read once, through a server of OpenCode's own that then ends, and the file is given what it lacks; a
   message that was cut off is marked `cutOff`; a turn that ended before its reply began, and messages that
-  could not be read, are marked `missing`. A session that the home does not have, or has only the start of,
-  is imported from the file, and one OpenCode will not take is said on stderr. The
-  account's key is written `[key]`.
+  could not be read, are marked `missing`. Sessions that the home does not have, or has only some of,
+  are imported from the file, in place of what it has of them. Where OpenCode does not take them the
+  feeder exits and says so, and the next start imports them again, as it does after one that was
+  killed part-way. An import is waited for while OpenCode answers or uses the processor, and given up
+  after 20 s of neither. The account's key is written `[key]`.
 - `--approval never` answers each permission with the harness's own allow option.
 
 `ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in

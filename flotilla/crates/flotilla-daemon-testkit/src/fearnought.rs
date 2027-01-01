@@ -124,21 +124,29 @@ exec '{}' --thread "$thread"
 
 /// Writes in `dir` a stand-in for OpenCode's feeder: the test feeder, on the session its arguments
 /// name or else a new one. It adds the key it was given, and its home, to [`opencode_starts`], and
-/// leaves OpenCode's sessions in the home with no log of them, as a feeder before #6072 did.
+/// leaves OpenCode's sessions in the home with no log of them, as a feeder before #6072 did. While
+/// [`opencode_loads_fail`] has files, a start that continues a session takes one away and exits, as
+/// one whose load of the session was cut off.
 pub fn opencode_feeder(dir: &Path) -> PathBuf {
     let path = dir.join(ACP_FEEDER);
     let script = format!(
         r#"#!/bin/sh
 thread=ses_new
 for arg; do
-    case "$before" in --thread) thread=$arg ;; --home) home=$arg ;; --key-file) key=$(cat "$arg") || exit ;; esac
+    case "$before" in --thread) thread=$arg resumes=yes ;; --home) home=$arg ;; --key-file) key=$(cat "$arg") || exit ;; esac
     before=$arg
 done
 echo "$key $home" >> '{}'
 mkdir -p "$home/data/opencode" && : >> "$home/data/opencode/opencode.db"
+if [ "$resumes" ]; then
+    for failing in '{}'/*; do
+        [ -e "$failing" ] && rm "$failing" && echo 'the load was cut off' >&2 && exit 1
+    done
+fi
 exec '{}' --thread "$thread"
 "#,
         opencode_starts(dir).display(),
+        opencode_loads_fail(dir).display(),
         test_feeder().display()
     );
     write_program(&path, &script)
@@ -147,6 +155,12 @@ exec '{}' --thread "$thread"
 /// Where the stand-in for OpenCode's feeder in `dir` writes a line for each of its starts.
 pub fn opencode_starts(dir: &Path) -> PathBuf {
     dir.join("opencode-starts")
+}
+
+/// The directory with a file for each load of a session that the stand-in for OpenCode's feeder in
+/// `dir` is to fail.
+pub fn opencode_loads_fail(dir: &Path) -> PathBuf {
+    dir.join("opencode-loads-fail")
 }
 
 /// What the host's PATH probe for a program answers.

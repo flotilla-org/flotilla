@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::{By, Leaf};
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::{HoldAct, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
+use flotilla_resources::{HoldAct, LeafMaker, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung};
 use flotilla_store::{
     kind_ports::{KindKeyed, KindQueried},
     Followed,
@@ -505,6 +505,18 @@ impl LeafSubscriptionTable {
                     if convoys.contains(convoy))
         });
         watched.cloned().collect()
+    }
+
+    /// The convoys with a row that a crew of one of `convoys` is to move as its supervisor.
+    pub(crate) async fn supervised_by(&self, convoys: &HashSet<String>) -> HashSet<String> {
+        let rows = self.inner.rows.lock().await;
+        let supervised = rows.values().filter_map(|row| match (&row.maker, &row.watcher) {
+            (LeafMaker::Supervisor { convoy, .. }, LeafWatcher::ReconcilerWake { convoy: supervised }) if convoys.contains(convoy) => {
+                Some(supervised.clone())
+            }
+            _ => None,
+        });
+        supervised.collect()
     }
 
     pub async fn diagnostics(&self) -> Vec<(LeafSubscriptionRow, Vec<LeafFiringRecord>)> {

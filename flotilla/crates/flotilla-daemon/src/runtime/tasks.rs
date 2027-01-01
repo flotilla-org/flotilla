@@ -1391,7 +1391,7 @@ pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespac
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
             }
         });
-        let sessions = crew_changes::changes(Arc::clone(&reads))
+        let sessions = crew_changes::recorded_changes(Arc::clone(&reads))
             .filter(|change| std::future::ready(matches!(change, CrewChange::Session { .. } | CrewChange::Every)))
             .map(|_| ())
             .boxed();

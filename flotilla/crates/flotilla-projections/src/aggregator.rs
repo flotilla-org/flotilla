@@ -158,6 +158,9 @@ pub struct Aggregator {
     projection_delivery: ConvoyProjectionDelivery,
     #[builder(skip)]
     projection_full: bool,
+    /// Whether the next flush works out salience again.
+    #[builder(skip)]
+    salience_due: bool,
     #[builder(skip)]
     projection_keys: HashSet<ConvoyKey>,
     #[builder(skip)]
@@ -237,6 +240,7 @@ impl Aggregator {
             engine_namespace: String::new(),
             projection_delivery: ConvoyProjectionDelivery::Immediate,
             projection_full: false,
+            salience_due: false,
             projection_keys: HashSet::new(),
             known_origins: HashSet::new(),
             emitted_queries: HashSet::new(),
@@ -781,20 +785,23 @@ impl Aggregator {
     }
 
     /// Convoys' or their crews' records changed: the convoys they are of are read and projected
-    /// again, and a session that is no crew's is read by its name.
+    /// again, and a session that is no crew's is read by its name. What goes over every crew is worked
+    /// out again only where a record changed: none of it is read from what is observed of a terminal.
     async fn crews_changed(&mut self, changes: impl IntoIterator<Item = CrewChange>) {
+        let mut recorded = false;
         let mut convoys = BTreeSet::new();
         let mut sessions = BTreeSet::new();
         for change in changes {
+            recorded |= !matches!(change, CrewChange::Observed { .. });
             // Where its record is gone, what was held of it says which convoy it was of.
             let held = change.vessel().and_then(|vessel| self.crews.convoy_of(vessel)).map(str::to_owned);
             convoys.extend(change.convoy().map(str::to_owned).or(held));
             match change {
                 CrewChange::Every => return self.reread_every_convoy().await,
-                CrewChange::Session { session, convoy: None, .. } => {
+                CrewChange::Session { session, convoy: None, .. } | CrewChange::Observed { session, convoy: None, .. } => {
                     sessions.insert(session);
                 }
-                CrewChange::Convoy(_) | CrewChange::Vessel { .. } | CrewChange::Session { .. } => {}
+                CrewChange::Convoy(_) | CrewChange::Vessel { .. } | CrewChange::Session { .. } | CrewChange::Observed { .. } => {}
             }
         }
         let (mut read, mut vessels, mut crews) = (ConvoyReads::default(), Vec::new(), Vec::new());
@@ -823,15 +830,20 @@ impl Aggregator {
                 Err(error) => tracing::warn!(session = %name, %error, "a session could not be read; its row keeps what was last read"),
             }
         }
-        self.convoys_read(convoys, changed).await;
+        self.convoys_read(convoys, changed, recorded).await;
     }
 
-    /// `convoys` and their crews were read anew, which `changed` what is held of them: projects
-    /// them, and what is read from which convoys there are.
-    async fn convoys_read(&mut self, convoys: BTreeSet<String>, changed: ConvoysChanged) {
+    /// `convoys` and their crews were read anew, as records changed where `recorded`, which `changed`
+    /// what is held of them: projects them, and what is read from which convoys there are.
+    async fn convoys_read(&mut self, convoys: BTreeSet<String>, changed: ConvoysChanged, recorded: bool) {
         // One that is gone is held under no name to project it by.
         self.projection_keys.extend(changed.keys);
-        self.project_crews(convoys).await;
+        if recorded {
+            self.project_crews(convoys).await;
+        } else {
+            self.hold_due(convoys);
+            self.schedule_rows().await;
+        }
         // A checkout is an orphan while its convoy is held nowhere.
         if changed.membership {
             if let Err(error) = self.rebuild_checkout_rows().await {
@@ -931,6 +943,15 @@ impl Aggregator {
     }
 
     async fn schedule_local_projection(&mut self) {
+        self.salience_due = true;
+        self.schedule_rows().await;
+    }
+
+    /// Projects the convoys due, whose salience reads as it did.
+    async fn schedule_rows(&mut self) {
+        if self.projection_keys.is_empty() && !self.projection_full {
+            return;
+        }
         if let ConvoyProjectionDelivery::Coalesced { deadline } = &mut self.projection_delivery {
             // Keep the first deadline: a continuous stream cannot postpone delivery.
             deadline.get_or_insert_with(|| Instant::now() + CONVOY_PROJECTION_COALESCE_INTERVAL);
@@ -946,7 +967,7 @@ impl Aggregator {
         }
         let keys = std::mem::take(&mut self.projection_keys);
         let every = if full { self.every_convoy() } else { Vec::new() };
-        let salience_changed = self.rebuild_salience_projection().await;
+        let salience_changed = std::mem::take(&mut self.salience_due) && self.rebuild_salience_projection().await;
         let mut local_replacement = HashMap::new();
         let mut replica_replacements: HashMap<HostName, HashMap<ResourceRef, ConvoyRow>> = HashMap::new();
         for (key, convoy) in every {
@@ -1063,10 +1084,15 @@ impl Aggregator {
 
     /// Projects again every convoy named by one of `names`, at any home, and those already due.
     async fn project_convoys_named(&mut self, names: impl IntoIterator<Item = String>) {
-        self.projection_keys.extend(names.into_iter().flat_map(|name| self.convoys.named(&name).cloned().collect::<Vec<_>>()));
+        self.hold_due(names);
         if !self.projection_keys.is_empty() {
             self.schedule_local_projection().await;
         }
+    }
+
+    /// Every convoy named by one of `names`, at any home, is projected at the next flush.
+    fn hold_due(&mut self, names: impl IntoIterator<Item = String>) {
+        self.projection_keys.extend(names.into_iter().flat_map(|name| self.convoys.named(&name).cloned().collect::<Vec<_>>()));
     }
 
     /// Says what `agent_sessions` holds now.
@@ -3316,7 +3342,7 @@ mod tests {
     async fn hold_convoys(aggregator: &mut Aggregator, name: &str, reads: ConvoyReads) {
         let names = BTreeSet::from([name.to_owned()]);
         let changed = aggregator.convoys.replace_named(OWN_HOME, &names, reads);
-        aggregator.convoys_read(names, changed).await;
+        aggregator.convoys_read(names, changed, true).await;
     }
 
     /// Convoy `name` as this home holds and reads it: Active, its one vessel `implement`, which has

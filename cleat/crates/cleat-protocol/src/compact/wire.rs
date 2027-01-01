@@ -172,14 +172,7 @@ pub(super) enum FromDaemon {
         size: u64,
         path: String,
     },
-    Image {
-        channel: u32,
-        image: u32,
-        generation: u64,
-        size: u64,
-        offset: u64,
-        bytes: Bytes,
-    },
+    Image(Image),
     Render(Box<Render>),
     History(History),
     ViewState {
@@ -245,6 +238,16 @@ pub(super) struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
     pub protocol: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Image {
+    pub channel: u32,
+    pub image: u32,
+    pub generation: u64,
+    pub size: u64,
+    pub offset: u64,
+    pub bytes: Bytes,
 }
 
 /// A part that is left out is as in the last render of the same stream.
