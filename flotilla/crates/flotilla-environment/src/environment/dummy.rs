@@ -547,6 +547,7 @@ impl DummyEnvironmentProvider {
         }
         handle.set(RUNNING);
         self.record(DummyVendorChange::Started { id: handle.id.to_string() });
+        self.changed(&handle.id);
         true
     }
 

@@ -700,7 +700,7 @@ async fn a_replaced_vessel_that_runs_again_is_not_reclaimed_until_it_stops() {
     assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "{counts:?}");
 }
 
-// A crew whose vessel stops as it ends leaves work nobody has looked at: it is said to be not known, and is looked at once the vessel runs again. Nothing unsaved there, or a clone on the host to
+// A crew whose vessel stops as it ends, before its link lets anyone look, leaves work nobody has looked at: it is said to be not known, and is looked at once the vessel runs again. Nothing unsaved there, or a clone on the host to
 // save it in, and the vessel goes as any other does.
 #[tokio::test(start_paused = true)]
 async fn a_crew_that_ends_in_a_stopped_vessel_is_settled_once_it_runs_again() {
@@ -714,6 +714,7 @@ async fn a_crew_that_ends_in_a_stopped_vessel_is_settled_once_it_runs_again() {
         }
         let (convoy, environment) = aboard_its_own_clone(&daemon).await;
         let before = daemon.counts();
+        assert!(daemon.vendor().drop_link(&environment, true));
         ended(&daemon, &convoy).await;
         assert!(daemon.vendor().stop(&environment));
         tokio::time::sleep(30 * MINUTE).await;
