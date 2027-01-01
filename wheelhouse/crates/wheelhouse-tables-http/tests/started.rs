@@ -25,7 +25,7 @@ const TITLE: &str = "Hello there";
 /// Wheelhouse as its host runs it, reading a daemon whose vessels take a
 /// while to fail.
 struct Desk {
-    daemon: TestDaemon,
+    _daemon: TestDaemon,
     socket: std::path::PathBuf,
     provider: ServedProvider,
     woken: Arc<Mutex<Receiver<()>>>,
@@ -46,7 +46,7 @@ impl Desk {
         let serving = daemon.serve_socket(&socket);
         let (provider, woken) = reading(&socket);
         let mut desk = Desk {
-            daemon,
+            _daemon: daemon,
             socket,
             provider,
             woken,
@@ -172,7 +172,9 @@ impl Desk {
 fn reading(socket: &std::path::Path) -> (ServedProvider, Arc<Mutex<Receiver<()>>>) {
     let (wake, woken) = channel();
     let wake = Mutex::new(wake);
-    let wake = Box::new(move || drop(wake.lock().unwrap().send(())));
+    let wake = Box::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    });
     (ServedProvider::start(Endpoint::Unix(socket.to_owned()), wake).unwrap(), Arc::new(Mutex::new(woken)))
 }
 
