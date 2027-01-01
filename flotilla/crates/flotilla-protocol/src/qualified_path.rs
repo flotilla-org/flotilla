@@ -8,7 +8,7 @@ use crate::{EnvironmentId, HostPath};
 ///
 /// A UUID generated on first daemon start and stored on-disk. Stable across
 /// hostname changes, reboots, and network reconfigurations.
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize, flotilla_schema::Shaped)]
 #[serde(transparent)]
 pub struct HostId(String);
 
@@ -35,7 +35,8 @@ impl fmt::Display for HostId {
 /// - `HostName(HostName)` — legacy hostname-derived qualifier. Each usage is
 ///   a migration target for future phases.
 /// - `Environment(EnvironmentId)` — sandboxed execution environment.
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, flotilla_schema::Shaped)]
+#[shape(serde)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 pub enum PathQualifier {
     Host(HostId),
@@ -48,7 +49,8 @@ pub enum PathQualifier {
 /// Used as the identity key for checkouts in `ProviderData`, correlation keys,
 /// and work item identity. The qualifier determines which namespace the path
 /// belongs to.
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, flotilla_schema::Shaped)]
+#[shape(serde)]
 pub struct QualifiedPath {
     pub qualifier: PathQualifier,
     pub path: PathBuf,

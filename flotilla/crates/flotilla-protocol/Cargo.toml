@@ -33,6 +33,8 @@ uuid = {workspace = true, features = ["v4", "serde"]}
 tokio = {workspace = true, features = ["io-util"]}
 
 [dev-dependencies]
+flotilla-cbor = {workspace = true}
+sha2 = {workspace = true}
 hegeltest = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 serde_yml = {workspace = true}
