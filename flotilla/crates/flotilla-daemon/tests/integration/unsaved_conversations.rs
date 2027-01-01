@@ -222,7 +222,7 @@ async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
     assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
 }
 
-// Behaviour: a crew that ends while its vessel is stopped and kept has the rest of its conversation in
+// Behaviour: a crew whose vessel stops as it ends, and is kept, has the rest of its conversation in
 // there still, so no one is told that it is lost until the vessel is gone, and then once.
 #[tokio::test(start_paused = true)]
 async fn a_conversation_in_a_stopped_vessel_is_lost_only_once_the_vessel_is_gone() {
@@ -232,9 +232,9 @@ async fn a_conversation_in_a_stopped_vessel_is_lost_only_once_the_vessel_is_gone
     thread_of(&daemon, &convoy).await;
     shipped(&daemon, &convoy).await;
     let environment = environment_of(&daemon, &convoy).await;
-    assert!(daemon.vendor().stop(&environment));
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
     assert!(matches!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { .. }));
+    assert!(daemon.vendor().stop(&environment));
     assert_eq!(told_during(&daemon, 10 * MINUTE).await, [], "its files are still there");
     assert!(daemon.vendor().vanish(&environment));
     let seen = told_during(&daemon, 10 * MINUTE).await;

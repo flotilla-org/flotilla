@@ -14,8 +14,9 @@
 //! An ended environment's backing that was replaced, and holds nothing more its crew needs, is
 //! reclaimed at the first sweep that finds it so: its record, not an absence, says it is done with.
 //! A vessel that ended Lost because it stopped, and runs again, is left alone past its grace: someone
-//! started it for what it holds. Its grace begins again once it stops. Once its record is archived
-//! nothing says how it ended, and it is reclaimed as any other.
+//! started it for what it holds. It is looked at again after another grace, and reclaimed at the first
+//! such look that finds it stopped. Once its record is archived nothing says how it ended, and it is
+//! reclaimed as any other.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -188,7 +189,7 @@ impl EnvironmentOrphanSweep {
                     Ok(false) => {}
                     Ok(true) => {
                         self.pending_cleanup.remove(&backing);
-                        self.absent_since.remove(&backing);
+                        self.absent_since.insert(backing, now);
                         continue;
                     }
                     Err(error) => {
@@ -231,7 +232,8 @@ impl EnvironmentOrphanSweep {
                     Ok(false) => {}
                     Ok(true) => {
                         tracing::info!(%environment, container = %backing.backing_id, "a lost vessel runs again; it is left alone until it stops");
-                        self.absent_since.remove(&backing);
+                        // Nothing tells of its stopping: it is looked at again as this grace ends.
+                        self.absent_since.insert(backing, now);
                         continue;
                     }
                     Err(error) => {

@@ -638,7 +638,8 @@ pub(super) async fn record_environment_observation(
 /// crew session about to start in it, or that could not start or disappeared there. One gone is
 /// judged lost now, as the next provisioned-environments pass would judge it: its vessel is lost
 /// and relaunched, and no session starts or ends in it meanwhile. The reason it is gone; none
-/// while it runs or is kept, stopped, for what an ended crew left in it, for the host's own and SSH host environments, or where nothing can tell.
+/// while it runs or is kept, stopped, for what an ended crew left in it, for the host's own and SSH
+/// host environments, or where nothing can tell.
 pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
     if env_ref == state.host_direct_environment_name || state.ssh_host.contains_key(env_ref) {
         return None;
