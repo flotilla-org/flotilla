@@ -48,7 +48,7 @@ impl Table {
         let mut size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: both descriptors are out parameters, and are ours alone once it succeeds.
         let (master, slave) = unsafe {
-            assert_eq!(libc::openpty(&mut master, &mut slave, none, none.cast(), &mut size), 0, "a terminal");
+            assert_eq!(libc::openpty(&mut master, &mut slave, none, none.cast(), std::ptr::from_mut(&mut size)), 0, "a terminal");
             // A table holding the master would keep its own terminal open.
             libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
