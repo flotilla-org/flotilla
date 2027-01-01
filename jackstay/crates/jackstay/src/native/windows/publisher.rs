@@ -19,7 +19,7 @@ use ::windows::Win32::Graphics::{
 };
 
 use super::{
-    D3d11CapturedFrame, D3d11Device, D3d11FrameBackend,
+    D3d11CapturedFrame, D3d11Device, D3d11FrameBackend, D3d11Slot, Rendered,
     capture::{CaptureArena, Publication, PublicationMode, PublicationPreference},
     failure,
     setup::D3d11Producer,
@@ -298,7 +298,7 @@ impl Publisher {
     /// has just begun, or while the mirror's last copy was dropped: the
     /// content may not change again.
     pub(super) fn prime(&mut self, device: &D3d11Device) -> Result<()> {
-        let Self::D3d11 { producer, mirror } = self else {
+        let Self::D3d11 { mirror, .. } = self else {
             return Ok(());
         };
         let primed = mirror.writer.mirror().take_prime();
@@ -310,6 +310,15 @@ impl Publisher {
         if !primed && !mirror.missed {
             return Ok(());
         }
+        self.mirror_latest(device)
+    }
+
+    /// Copy the newest published D3D11 frame into the mirror, while CPU
+    /// consumers are served.
+    fn mirror_latest(&mut self, device: &D3d11Device) -> Result<()> {
+        let Self::D3d11 { producer, .. } = self else {
+            return Ok(());
+        };
         let latest = lock(producer)
             .latest()
             .and_then(|(pool, frame)| pool.texture(frame.slot_id).map(|texture| (texture.clone(), frame.timestamp_ns)));
@@ -464,6 +473,12 @@ impl D3d11Publisher {
         })
     }
 
+    /// The device frames must belong to, and that renderers draw on.
+    #[must_use]
+    pub fn device(&self) -> &Arc<D3d11Device> {
+        &self.device
+    }
+
     /// Where frames are published, and why CPU if so.
     #[must_use]
     pub fn mode(&self) -> &PublicationMode {
@@ -507,6 +522,48 @@ impl D3d11Publisher {
                 Published::Published
             }
             _ => Published::Dropped,
+        })
+    }
+
+    /// Lend `render` a free slot of `size` for a whole frame (an adopted
+    /// slot), publish it, and copy it into the CPU mirror while CPU
+    /// consumers are served. A new size reconfigures the arena and drops
+    /// frames until the replacement is ready; the closure then does not run.
+    /// A CPU-only publisher ([`Self::mode`]) has no shared slots and fails:
+    /// render into a texture of the source's own and [`Self::publish`] it.
+    ///
+    /// # Safety
+    /// As for [`NativeArenaProducer::render_into`]: a full-frame write,
+    /// submitted before `render` returns, ordered before the readiness value
+    /// as its [`Rendered`] says.
+    pub unsafe fn render(
+        &mut self,
+        size: (u32, u32),
+        timestamp_ns: u64,
+        render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
+    ) -> Result<Published> {
+        // Refused before anything else: a CPU publication is left as it was.
+        let Publication::D3d11(producer) = self.publisher.publication() else {
+            return Err(failure(
+                "render-slot",
+                "CPU publication has no shared slots: render into a texture of your own and publish it",
+            ));
+        };
+        if timestamp_ns != 0 && timestamp_ns <= self.last_timestamp {
+            return Ok(Published::Dropped);
+        }
+        if !self.publisher.ready_for(size).map_err(arena_failure)? {
+            return Ok(Published::Dropped);
+        }
+        // SAFETY: the caller meets render_into's contract.
+        let outcome = unsafe { lock(&producer).render_into(timestamp_ns, render) }.map_err(arena_failure)?;
+        Ok(match outcome {
+            PublishOutcome::Published { .. } => {
+                self.publisher.mirror_latest(&self.device)?;
+                self.last_timestamp = timestamp_ns;
+                Published::Published
+            }
+            PublishOutcome::Dropped => Published::Dropped,
         })
     }
 

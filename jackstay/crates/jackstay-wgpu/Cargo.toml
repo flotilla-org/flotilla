@@ -7,7 +7,7 @@ rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/flotilla-org/jackstay"
 
-# Metal only so far. Elsewhere the crate is empty.
+# Metal on macOS, Direct3D 12 on Windows. Elsewhere the crate is empty.
 [target.'cfg(target_os = "macos")'.dependencies]
 jackstay = {workspace = true, features = ["backend-macos"]}
 jackstay-frame = {workspace = true}
@@ -16,6 +16,14 @@ objc2-io-surface = {version = "0.3.2"}
 objc2-metal = {version = "0.3.2", default-features = false, features = ["MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLEvent", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface", "std"]}
 pollster = {version = "0.4"}
 wgpu = {version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"]}
+
+[target.'cfg(windows)'.dependencies]
+jackstay = {workspace = true, features = ["backend-windows"]}
+wgpu = {version = "=31.0.1", default-features = false, features = ["dx12", "std", "wgsl"]}
+windows = {workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"]}
+
+[target.'cfg(windows)'.dev-dependencies]
+pollster = {version = "0.4"}
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

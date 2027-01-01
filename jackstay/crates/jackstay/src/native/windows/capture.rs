@@ -93,6 +93,46 @@ pub fn capture_item_for_window(window: HWND) -> Result<GraphicsCaptureItem> {
     unsafe { interop.CreateForWindow(window) }.map_err(|error| failure("capture-item", error))
 }
 
+/// `Windows.UI.Composition.IVisual`, the default interface of `Visual`.
+const IID_IVISUAL: ::windows::core::GUID = ::windows::core::GUID::from_u128(0x117e202d_a859_4c89_873b_c2aa566788e3);
+
+/// `IGraphicsCaptureItemStatics`' vtable with its one method typed. The
+/// `windows` crate types `CreateFromVisual` only with its `UI_Composition`
+/// feature, which this build does not enable; the WinRT ABI is fixed.
+#[repr(C)]
+struct CaptureItemStaticsVtbl {
+    base: ::windows::core::IInspectable_Vtbl,
+    create_from_visual:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void, *mut *mut core::ffi::c_void) -> ::windows::core::HRESULT,
+}
+
+/// A capture item for a `Windows.UI.Composition.Visual`, such as the root
+/// visual a WebView2 composition controller renders into, passed as any of
+/// its interfaces (`visual.cast::<IInspectable>()`). The visual must be in a
+/// tree the compositor renders (attached to a target); its owner keeps the
+/// compositor's thread pumping. Capture it with [`CaptureTarget::item`].
+pub fn capture_item_for_visual(visual: &IInspectable) -> Result<GraphicsCaptureItem> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: QueryInterface on a live object, into a local out pointer.
+    unsafe { visual.query(&IID_IVISUAL, &mut raw) }
+        .ok()
+        .map_err(|error| failure("capture-item", format!("not a composition visual: {error}")))?;
+    // SAFETY: QueryInterface returned an owned IVisual reference.
+    let visual = unsafe { IInspectable::from_raw(raw) };
+    let statics = ::windows::core::factory::<GraphicsCaptureItem, ::windows::Graphics::Capture::IGraphicsCaptureItemStatics>()
+        .map_err(|error| failure("capture-item", error))?;
+    let mut item = std::ptr::null_mut();
+    // SAFETY: the statics' vtable has this layout in the WinRT ABI; both
+    // pointers are live and the out pointer is a local.
+    unsafe {
+        let vtable = &**statics.as_raw().cast::<*const CaptureItemStaticsVtbl>();
+        (vtable.create_from_visual)(statics.as_raw(), visual.as_raw(), &mut item).ok()
+    }
+    .map_err(|error| failure("capture-item", error))?;
+    // SAFETY: an owned GraphicsCaptureItem reference on success.
+    Ok(unsafe { GraphicsCaptureItem::from_raw(item) })
+}
+
 /// What to capture: the host's item, and the window it was created for when
 /// the published image should be cropped to that window's client area.
 #[derive(Clone)]

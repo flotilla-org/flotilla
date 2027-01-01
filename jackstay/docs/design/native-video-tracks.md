@@ -2,14 +2,20 @@
 
 Status: proposed (31 December 2026). Step 1 of [Order](#order), forms in the
 handshake with only `cpu` served, is built (ABI 0.22, renamed to `js_` in 0.23).
-Step 2 is under way. Built: the CPU mirror (`acquisition::mirror`), the
-doorbell on D3D11 setup, the Windows `VideoPublication` that WGC capture
-serves both forms through, the cross-platform `acquisition::video::Video`
-that `jackstay-producer` serves (with the doorbell, for CPU frames too),
-borrowed publish on Windows (`native::windows::publisher::D3d11Publisher`,
-whose pieces WGC capture also publishes through), and device loss as an
-`updated` video notice (`Source::replace_video`). Not yet built: adopted
-slots and `capture_item_for_visual`.
+Step 2 is built:
+- the CPU mirror (`acquisition::mirror`) and the doorbell on D3D11 setup;
+- the cross-platform `acquisition::video::Video` that `jackstay-producer`
+  serves, with the doorbell for CPU frames too;
+- device loss as an `updated` video notice (`Source::replace_video`);
+- on Windows, borrowed publish and adopted slots
+  (`native::windows::publisher::D3d11Publisher`,
+  `NativeArenaProducer::render_into`), which WGC capture also publishes
+  through, and `capture_item_for_visual`;
+- `jackstay-wgpu`'s `slots` on Windows: wgpu on Direct3D 12 renders into the
+  D3D11 arena's shared slots and signals its shared fence.
+
+macOS and Linux implement `Video`, borrowed publish and their adopted slots
+in step 3, alongside their native forms.
 
 The [v3 track handshake](track-handshake.md) carries video only through the
 [CPU arena](acquisition-cpu-setup.md). Yet Jackstay already shares GPU frames on
@@ -144,7 +150,12 @@ native video beside its CPU `Frame`:
   needs its buffer back intact (CEF on macOS), once it has completed.
 - **Adopted slots.** A producer that can render into the pool reserves a
   writable slot, renders, and signals. This generalises `jackstay-wgpu`'s
-  `slots` beyond Metal.
+  `slots` beyond Metal. On Windows a slot is lent with its texture, shared
+  handle and the readiness fence's value. A renderer on the arena's own D3D11
+  context lets Jackstay signal. One on another queue, such as wgpu on
+  Direct3D 12, waits there for the preceding frame's value and then signals
+  its own, so readiness completes in frame order whichever queue wrote each
+  frame. Jackstay queues a wait for it before its own later copies.
 - **Capture helpers.** `capture_item_for_visual` (a Windows.UI.Composition
   visual, as a WebView2 composition controller exposes) beside
   `capture_item_for_window`. `WgcCapture` becomes one user of borrowed publish
