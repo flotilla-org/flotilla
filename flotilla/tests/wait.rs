@@ -274,7 +274,7 @@ async fn a_wait_that_is_not_an_agents_is_refused() {
         let refused = refusal(&desk.run(&[CLAUDE], &["wait", flag, value]).await);
         assert!(refused.contains(flag) && refused.contains("`--for`"), "{refused}");
     }
-    let unread = refusal(&desk.run(&[CLAUDE], &["wait", "--received", "m1"]).await);
+    let unread = refusal(&desk.run(&[CLAUDE], &["wait", "--timeout", "0", "--received", "m1"]).await);
     assert!(unread.contains("`m1` is no message address"), "{unread}");
     let sessions = desk.daemon.rows("agent_session", "").await;
     assert_eq!(sessions.len(), 1, "the last alone called as its session: {sessions:?}");
