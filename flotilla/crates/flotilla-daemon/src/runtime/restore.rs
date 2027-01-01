@@ -87,6 +87,8 @@ pub(super) struct Rebuilt {
     pub thread_project: Option<String>,
     /// The project directory the newest of the memory files is in.
     pub memory_project: Option<String>,
+    /// What a person is told once the launch has started, where its conversation could not be had back.
+    pub anew: Option<Attention>,
     /// The conversation the launch carries on; none for a crew whose vessel is not held here.
     pub conversation: Option<MemoryKey>,
 }
@@ -260,7 +262,8 @@ async fn rebuild(state: &ControllerRuntimeState, launching: &Launching<'_>, agen
         // A host with no fleet store saves none, nor does a harness that declares no log: each launch
         // away from the last starts anew there.
         if let (Some(convoy), Some(_), false) = (convoy, home.log, home.stores.is_empty()) {
-            tell_lost(state, launching, convoy, &reason).await;
+            let fact = Fact::ConversationStartedAnew { convoy, role: launching.role.to_owned() };
+            rebuilt.anew = Some(Attention::new(fact, format!("{reason}."), flotilla_resources::clock::now()));
         }
         new_thread(reason);
     }
@@ -268,14 +271,13 @@ async fn rebuild(state: &ControllerRuntimeState, launching: &Launching<'_>, agen
     Ok(rebuilt)
 }
 
-/// Tells a person that the crew `launching` is of starts a new conversation, and why. One who cannot be
-/// told now is not told later: the daemon's log has it.
-async fn tell_lost(state: &ControllerRuntimeState, launching: &Launching<'_>, convoy: String, reason: &str) {
-    let launch = launching.launch;
-    let fact = Fact::ConversationStartedAnew { convoy, role: launching.role.to_owned() };
-    let attention = Attention::new(fact, format!("{reason}."), flotilla_resources::clock::now());
+/// Tells a person that `launch`, which has started, is on a new conversation, where `anew` says so: a try
+/// that fails may be followed by one that has the old one back. One who cannot be told now is not told
+/// later: the daemon's log has it.
+pub(super) async fn tell_anew(state: &ControllerRuntimeState, launch: &str, anew: Option<Attention>) {
+    let Some(attention) = anew else { return };
     if let Err(error) = state.daemon.attentions().raise(&state.namespace, &attention).await {
-        warn!(%launch, %error, "a person could not be told that the launch starts a new thread");
+        warn!(%launch, %error, "a person could not be told that the launch started a new thread");
     }
 }
 

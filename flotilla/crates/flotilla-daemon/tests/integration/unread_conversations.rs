@@ -92,12 +92,19 @@ impl Store {
         }
     }
 
-    async fn delete_all(&self, prefix: &str) -> usize {
+    /// Loses what it holds under `prefix`: all of it, or the end of each object.
+    async fn loses(&self, prefix: &str, lost: Lost) {
         let held: Vec<ObjectMeta> = self.held.list(Some(&Path::from(prefix))).try_collect().await.expect("a listing");
-        for object in &held {
-            self.held.delete(&object.location).await.expect("deleted");
+        assert!(!held.is_empty(), "nothing is held under {prefix}");
+        for ObjectMeta { location, .. } in &held {
+            match lost {
+                Lost::Whole => self.held.delete(location).await.expect("deleted"),
+                Lost::Ends => {
+                    let bytes = self.held.get(location).await.expect("held").bytes().await.expect("its bytes");
+                    self.held.put(location, bytes.slice(..bytes.len() - 2).into()).await.expect("cut short");
+                }
+            }
         }
-        held.len()
     }
 }
 
@@ -155,6 +162,13 @@ impl ObjectStore for Store {
         self.answers()?;
         self.held.copy_if_not_exists(from, to).await
     }
+}
+
+/// What a store loses of a conversation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    Whole,
+    Ends,
 }
 
 /// How a crew runs.
@@ -471,21 +485,26 @@ async fn a_crew_that_waits_for_its_conversation_can_be_ended() {
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
     tokio::time::sleep(HOUR).await;
     assert_eq!(crew.second_threads().await, [""; 0], "it never started");
+    let convoy = crew.fleet().convoy(&crew.convoy).expect("the convoy");
+    assert!(convoy.phase.is_terminal(), "{:?}: {:?}", convoy.phase, convoy.message());
+    let vessels = crew.fleet().rows("vessel", "").await;
+    let left: Vec<_> = vessels.iter().filter(|row| text(row, "convoy") == crew.convoy && text(row, "state") != "Gone").collect();
+    assert!(left.is_empty(), "{left:#?}");
 }
 
-// Behaviour (#6196): a conversation the store answers it does not hold is missing, not away: its crew
-// starts a new one, as before, and a person is told once which crew and why.
+// Behaviour (#6196): a conversation the store answers it does not hold, or holds in part, is missing or
+// damaged, not away: its crew starts a new one, as before, and a person is told once which crew and why.
 #[tokio::test(start_paused = true)]
-async fn a_crew_whose_conversation_is_missing_starts_a_new_one_and_a_person_is_told() {
+async fn a_crew_whose_conversation_is_missing_or_damaged_starts_a_new_one_and_a_person_is_told() {
     let (_logging, logs) = captured();
-    for way in [Way::Fed, Way::Terminal] {
+    for (way, lost) in [(Way::Fed, Lost::Whole), (Way::Terminal, Lost::Whole), (Way::Fed, Lost::Ends)] {
         let mut crew = Crew::saved(way, &logs).await;
         // It goes as the store is away, once nothing writes to it any more.
         crew.store.leaves_after(0);
         crew.relaunched().await;
         assert!(crew.waits().await, "{way:?}: {}", crew.of_threads());
         let (first, harness) = (crew.thread.clone(), way.harness());
-        assert_ne!(crew.store.delete_all(&format!("sessions/{harness}/{first}")).await, 0, "{way:?}: it was saved");
+        crew.store.loses(&format!("sessions/{harness}/{first}"), lost).await;
         crew.store.returns();
 
         let (second, thread) = crew.second().await;
@@ -493,6 +512,7 @@ async fn a_crew_whose_conversation_is_missing_starts_a_new_one_and_a_person_is_t
         tokio::time::sleep(HOUR).await;
         let told = crew.told().await;
         let [told] = told.as_slice() else { panic!("{way:?}: told once: {told:?}") };
-        assert!(told.contains(&format!("{harness}:{first}")) && told.contains("no fleet store holds its session log"), "{told}");
+        assert_eq!(told.contains("no fleet store holds its session log"), lost == Lost::Whole, "{told}");
+        assert!(told.contains(&format!("{harness}:{first}")) && told.contains("could not be restored"), "{told}");
     }
 }

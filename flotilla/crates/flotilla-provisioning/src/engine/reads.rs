@@ -709,13 +709,22 @@ pub(crate) fn waiting(state: &LifecycleState) -> Option<String> {
     }
 }
 
-/// The judgement of `held`, a `K` read in place, as its [`View`] carries it, and what it waits on ([`waiting`]).
-pub(crate) fn judgement_and_wait<K: LiveKind>(
+/// What keeps a crew's launch in `state` from starting: what its last try waits on, or why it failed. A
+/// wait after a counted failure is not told from that failure.
+pub(crate) fn held_up(state: &LifecycleState) -> Option<String> {
+    match state {
+        LifecycleState::Requested { last_failure: Some(last), .. } => Some(last.cause.detail.to_string()),
+        _ => None,
+    }
+}
+
+/// The judgement of `held`, a `K` read in place, as its [`View`] carries it, and what keeps it from starting ([`held_up`]).
+pub(crate) fn judgement_and_hold<K: LiveKind>(
     read: &Reading,
     held: &Record<K::Request, impl HeldRecord>,
 ) -> Result<(Judgement, Option<String>), ReadError> {
     let state = state_in_place::<K>(held)?;
-    Ok((judgement_of::<K>(read, &state, || held.identity())?, waiting(&state)))
+    Ok((judgement_of::<K>(read, &state, || held.identity())?, held_up(&state)))
 }
 
 /// The state of `held`, a `K`, from its columns alone.

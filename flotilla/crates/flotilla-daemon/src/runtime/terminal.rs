@@ -54,7 +54,7 @@ use super::crew_launch::{
 use super::environments::{asked_of, backing_gone_now, not_removed};
 use super::last_output::last_output;
 use super::launch_asks::{after_failure, connection, SessionAsk};
-use super::restore::{rebuild_home, Launching};
+use super::restore::{rebuild_home, tell_anew, Launching};
 use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
 use super::state::{ControllerRuntimeState, OnHost};
 use super::terminal_following::attention;
@@ -413,6 +413,7 @@ impl TerminalControllerRuntime {
         declared_env.extend(credential_env);
         credential_env = declared_env.into_iter().collect();
         place_environment(&self.state, &launch.environment, vessel.as_deref(), &mut credential_env).await;
+        let mut anew = None;
         let (command, mut env, crew) = match &launch.program {
             TerminalProgram::Tool { command } => (command.clone(), credential_env.clone(), None),
             TerminalProgram::Agent { .. } => {
@@ -547,6 +548,7 @@ impl TerminalControllerRuntime {
                     project: rebuilt.project(),
                     resume: rebuilt.resume,
                 })?;
+                anew = rebuilt.anew;
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
                 env.push(("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()));
@@ -585,7 +587,7 @@ impl TerminalControllerRuntime {
             session_id: session_id.clone(),
             facts: TerminalLaunchFacts { endpoint: None, agent: crew, build_jobs: None },
         };
-        let ask = SessionAsk { launched, recovered_from_lost };
+        let ask = SessionAsk { launched, recovered_from_lost, anew };
         self.state.session_asks.note(&launch.name, &launch.environment, ask.clone());
         pool.ensure_declared_session(&session_id, &command, &cwd, &env, &pool_tags, initial_size).await?;
         Ok(self.started(launch, &*pool, ask).await)
@@ -607,8 +609,9 @@ impl TerminalControllerRuntime {
 
     /// Completes `launch`, whose session `ask` names was started.
     async fn started(&self, launch: &TerminalRecord, pool: &dyn TerminalPool, ask: SessionAsk) -> TerminalLaunched {
-        let SessionAsk { mut launched, recovered_from_lost } = ask;
+        let SessionAsk { mut launched, recovered_from_lost, anew } = ask;
         self.state.session_asks.forget(&launch.name);
+        tell_anew(&self.state, &launch.name, anew).await;
         let (name, session_id) = (launch.session_name(), &launched.session_id);
         if recovered_from_lost {
             if let Err(error) = pool.retain_recovered_recording(name).await {

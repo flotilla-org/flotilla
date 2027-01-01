@@ -1013,7 +1013,8 @@ impl Shippers {
         let stream = (name.clone(), by.clone());
         self.unread.remove(&stream);
         // A launch that stopped has its log closed: how that went is its end's to say.
-        let failure = failure.filter(|_| self.shipments.ends().running.contains(&name));
+        let running = self.shipments.ends().running.contains(&name);
+        let failure = failure.filter(|_| running);
         match failure {
             Some(Failure { at: FailedAt::Store, said }) => {
                 self.shipments.unsaved.not_saved(&name, crew, by, Cause::store(&store, said));
@@ -1026,7 +1027,10 @@ impl Shippers {
             }
             None => {
                 self.shipments.unsaved.saved(&name, &by);
-                self.state.store_waits.store_answers();
+                // One that stopped only fails no longer: that says nothing of the store.
+                if running {
+                    self.state.store_waits.store_answers();
+                }
             }
         }
         self.tell().await;

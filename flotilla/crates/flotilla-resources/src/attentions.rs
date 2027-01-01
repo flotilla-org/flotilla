@@ -128,7 +128,8 @@ pub enum Fact {
     /// back, so it stands until a person acknowledges it.
     ConversationEndLost { convoy: String, role: String },
     /// A crew's next launch started a new conversation, the saved one being missing or damaged. Nothing
-    /// brings it back, so it stands until a person acknowledges it.
+    /// brings it back, so nothing clears it: it stands until a person acknowledges it, or the crew's
+    /// next [`Self::ConversationEndLost`], which is about the same crew, replaces it, as it does that.
     ConversationStartedAnew { convoy: String, role: String },
     /// An ended convoy's checkout, by its record name at the host that held it, went with its vessel
     /// before it was removed. Nothing brings it back, so it stands until a person acknowledges it.

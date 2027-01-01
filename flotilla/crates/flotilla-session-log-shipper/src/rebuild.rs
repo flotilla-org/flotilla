@@ -14,7 +14,7 @@ use crate::read::{read, Generation, ReadError};
 pub type Restored = BTreeMap<String, Vec<u8>>;
 
 /// Why a store gave no restore set of a thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum NotRestored {
     /// The store did not answer: what it holds of the thread is not known, and may be read later.
     Unanswered(String),
@@ -28,8 +28,6 @@ impl fmt::Display for NotRestored {
         f.write_str(reason)
     }
 }
-
-impl std::error::Error for NotRestored {}
 
 impl From<ReadError> for NotRestored {
     fn from(error: ReadError) -> Self {

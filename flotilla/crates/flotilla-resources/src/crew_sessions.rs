@@ -215,7 +215,7 @@ impl CrewLaunch {
         self.reading().reason().filter(|_| !self.is_running())
     }
 
-    /// What it waits on before it can start; none where it waits on nothing.
+    /// What keeps it from starting: what its last try waits on, or why that failed.
     pub fn waiting(&self) -> Option<&str> {
         of_record!(self, record => record.waiting.as_deref())
     }

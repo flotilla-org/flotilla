@@ -510,6 +510,19 @@ async fn a_launch_waiting_on_what_tells_nothing_is_tried_again_in_time_and_count
     world.until("ready", |world| world.ready(&launch)).await;
 }
 
+// Behaviour (#6196): a launch that waits says on what, also once a try of it has failed.
+#[tokio::test(start_paused = true)]
+async fn a_launch_says_what_it_waits_on_also_after_a_failed_try() {
+    let world = World::start(RecordingProvider::default(), true);
+    world.provider.asked().launch_error = Some(LaunchFailure::failed("the store is busy"));
+    let (launch, _lease) = world.agent("v1");
+    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { failures: 1, .. })).await;
+    let away = "the store does not answer";
+    world.provider.asked().launch_error = Some(LaunchFailure::waits(away));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(world.terminals.record(&launch).waiting.as_deref(), Some(away));
+}
+
 // Behaviour: a launch waiting for its environment's adoption is released when its vessel ends, as
 // when the restart lost the environment and the vessel's next launch replaces it: it does not
 // stay listed beside its successor's session.

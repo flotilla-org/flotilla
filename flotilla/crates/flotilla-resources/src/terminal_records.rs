@@ -113,8 +113,8 @@ pub struct TerminalRecord {
     /// When it entered its current state: realised, while running; ended, once it has.
     pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
-    /// What it waits on before it can start, its last try having found it missing; none where it waits
-    /// on nothing, or its tries fail.
+    /// What keeps it from starting: what its last try waits on, or why that failed; none once it has
+    /// started, and where nothing does.
     pub waiting: Option<String>,
     /// What it was given when it was realised; none before.
     pub facts: Option<TerminalLaunchFacts>,
