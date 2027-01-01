@@ -19,12 +19,13 @@ use client::{
 use flotilla_provider_runtime::{carry, ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_resources::PinUnpack;
 use futures::StreamExt;
+use rigging_pinned_file::PinnedFile;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio::{
     io::AsyncRead,
     net::{UnixListener, UnixStream},
-    sync::{Mutex, OnceCell},
+    sync::Mutex,
 };
 
 #[cfg(test)]
@@ -42,34 +43,23 @@ pub trait AgentConnector: Send + Sync {
 
 pub struct UnixAgentConnector {
     pub socket: PathBuf,
-    pub executable: PathBuf,
+    pub executable: PinnedFile,
     pub timeout: Duration,
     link: Arc<dyn AgentLink>,
     platform: Platform,
-    executable_bytes: Arc<OnceCell<Vec<u8>>>,
 }
 impl UnixAgentConnector {
-    pub fn new(link: Arc<dyn AgentLink>, socket: PathBuf, executable: PathBuf, platform: Platform, timeout: Duration) -> Self {
-        Self { socket, executable, timeout, link, platform, executable_bytes: Arc::new(OnceCell::new()) }
-    }
-    pub(crate) fn with_executable_cache(mut self, cache: Arc<OnceCell<Vec<u8>>>) -> Self {
-        self.executable_bytes = cache;
-        self
+    pub fn new(link: Arc<dyn AgentLink>, socket: PathBuf, executable: PinnedFile, platform: Platform, timeout: Duration) -> Self {
+        Self { socket, executable, timeout, link, platform }
     }
 }
 #[async_trait]
 impl AgentConnector for UnixAgentConnector {
     async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
-        let executable = self
-            .executable_bytes
-            .get_or_try_init(|| async {
-                tokio::fs::read(&self.executable)
-                    .await
-                    .map_err(|e| format!("read current drydock agent {}: {e}", self.executable.display()))
-            })
-            .await?;
+        // Waiting for the agent does not bring a missing build.
+        self.executable.contents().await.map_err(|error| format!("current drydock agent: {error}"))?;
         let mut open = || Box::pin(async { Ok(Box::new(UnixStream::connect(&self.socket).await?) as ByteStream) }) as _;
-        self.link.connect(&mut open, &self.platform, executable, self.timeout).await.map_err(VesselError::from)
+        self.link.connect(&mut open, &self.platform, &self.executable, self.timeout).await.map_err(VesselError::from)
     }
 }
 

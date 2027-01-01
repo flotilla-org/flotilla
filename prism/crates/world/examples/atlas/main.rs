@@ -69,13 +69,13 @@ pub fn capture(
     city.select(0);
     let full = std::env::var_os("ATLAS_FULL_UPLOADS").is_some();
     let mut frames = 0;
-    let topology = city.mesh.vertices.as_ptr();
+    let topology = city.mesh.geometry.vertices.as_ptr();
     for frame in 0..288 {
         if quick && ![0, 120, 180, 260].contains(&frame) {
             continue;
         }
         let camera = city.update(frame, labels)?;
-        assert_eq!(city.mesh.vertices.as_ptr(), topology);
+        assert_eq!(city.mesh.geometry.vertices.as_ptr(), topology);
         let mut e = device.create_command_encoder(&Default::default());
         if frames == 0 || full {
             renderer.prepare(device, queue, &mut e, &city.mesh, sun);
@@ -83,7 +83,7 @@ pub fn capture(
             assert!(renderer.refresh_vertices(
                 queue,
                 city.first_dynamic,
-                &city.mesh.vertices[city.first_dynamic..]
+                &city.mesh.geometry.vertices[city.first_dynamic..]
             ));
         }
         frames += 1;
@@ -121,7 +121,7 @@ pub fn capture(
     println!(
         "{} renders, 1 hierarchy, {} vertices, {} prepares, {} bytes",
         frames,
-        city.mesh.vertices.len(),
+        city.mesh.geometry.vertices.len(),
         renderer.prepare_count(),
         renderer.dynamic_mesh_bytes()
     );

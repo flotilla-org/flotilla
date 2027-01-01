@@ -440,6 +440,11 @@ class Rehearsal:
         self.say(f"forge: #{number} {title} is open and green at {head[:12]}")
         return number
 
+    def label(self, number, *labels):
+        """Gives a pull request exactly these labels."""
+        self.on_forge("PUT", f"/issues/{number}/labels", {"labels": labels})
+        self.say(f"forge: #{number} is labelled {', '.join(labels) or 'nothing'}")
+
     def open_stack(self, *layers):
         """Opens and links one pull request per (title, files), each on the one before, on GitHub."""
         self.git("checkout", "-q", "--detach", "origin/main")
@@ -574,6 +579,21 @@ def lands_in_part(lane):
     lane.lane(meanwhile=lambda: lane.open_pull("beta three", {"beta/value": "good three\n"}, beta))
 
 
+def review_blocks(lane):
+    """Reviews with blocking findings: one written before the batch, one during its trial. Neither pull
+    request merges, a new head alone changes nothing, and both merge once the label is taken off."""
+    alpha = lane.open_pull("alpha two", {"alpha/value": "good two\n"})
+    beta = lane.open_pull("beta two", {"beta/value": "good two\n"})
+    lane.open_pull("gamma two", {"gamma/value": "good two\n"})
+    lane.label(alpha, "review: blocking")
+    lane.lane(meanwhile=lambda: lane.label(beta, "review: blocking"))
+    lane.open_pull("alpha three", {"alpha/value": "good three\n"}, alpha)
+    lane.lane()
+    lane.label(alpha)
+    lane.label(beta)
+    lane.lane()
+
+
 def two_jobs_fail(lane):
     """A batch whose tests are split into jobs, two of which fail, each for another pull request: the
     rerun repeats those two alone, and the lane puts their reports together."""
@@ -594,7 +614,7 @@ def stack(lane):
     lane.lane()
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken, lands_in_part, two_jobs_fail, stack)}
+SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken, lands_in_part, review_blocks, two_jobs_fail, stack)}
 
 
 def show(name):

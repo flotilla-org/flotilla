@@ -23,6 +23,9 @@ impl flotilla_api::ProviderApi for Recording {
     async fn hello(&self) -> flotilla_api::ApiResult<flotilla_api::Hello> {
         self.inner.hello().await
     }
+    async fn providers(&self) -> flotilla_api::ApiResult<Vec<flotilla_api::Instance>> {
+        self.inner.providers().await
+    }
     async fn provider(&self, provider: &str) -> flotilla_api::ApiResult<flotilla_api::ProviderDeclaration> {
         self.inner.provider(provider).await
     }

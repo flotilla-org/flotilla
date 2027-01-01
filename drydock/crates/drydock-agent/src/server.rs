@@ -1198,7 +1198,7 @@ mod tests {
         let agent = Agent::new(listener, format!("{:x}", Sha256::digest(b"agent")), dir.path().join("agent"));
         let run = tokio::spawn(agent.run());
         let timeout = std::time::Duration::from_secs(5);
-        let client = crate::Client::connect_current(|| host.connect(), &Platform::current(), b"agent", timeout).await.unwrap();
+        let client = crate::Client::connect_current(|| host.connect(), &Platform::current(), &b"agent"[..], timeout).await.unwrap();
         client.processes().await.unwrap();
         run.abort();
         let _ = run.await;

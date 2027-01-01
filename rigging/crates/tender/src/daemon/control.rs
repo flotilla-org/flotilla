@@ -11,11 +11,15 @@ use axum::{
     routing::{get, post},
 };
 use rigging_http_wire::{Encoding, Wire};
+use serde::Serialize;
 
-use super::{Inner, NotSigned, TrustError, events};
+use super::{Inner, NotSigned, TrustError, events, joining::JoinError};
 use crate::{
     Error, PublicationId,
-    api::{self, Diagnostics, PublishEndpoint, SetAudience, SignDevice, TrustedInstance, Untrust},
+    api::{
+        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, SignDevice,
+        TrustedInstance, Untrust,
+    },
 };
 
 type Daemon = State<Arc<Inner>>;
@@ -30,6 +34,11 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::AUDIENCE, post(audience))
         .route(api::TRUSTED, get(trusted).post(trust))
         .route(api::UNTRUST, post(untrust))
+        .route(api::INVITES, post(make_invite))
+        .route(api::OPEN_INVITE, post(open_invite))
+        .route(api::CONFIRM_INVITE, post(confirm_invite))
+        .route(api::READ_REPLY, post(read_reply))
+        .route(api::APPROVE_REPLY, post(approve_reply))
         .route(api::DIAGNOSTICS, get(diagnostics))
         .route(api::BINDINGS, get(bindings))
         // The socket is the rest of the path, which may be empty.
@@ -94,10 +103,50 @@ async fn trust(State(inner): Daemon, encoding: Encoding, Wire(instance): Wire<Tr
 }
 
 async fn untrust(State(inner): Daemon, encoding: Encoding, Wire(untrust): Wire<Untrust>) -> Response {
-    match inner.untrust(&untrust.fingerprint).await {
+    match inner.remove(&untrust.fingerprint).await {
         Ok(()) => encoding.ok(()).into_response(),
         Err(error) => trust_refusal(encoding, error),
     }
+}
+
+async fn make_invite(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<MakeInvite>) -> Response {
+    joined(encoding, inner.make_invite(request).await)
+}
+
+async fn open_invite(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<OpenInvite>) -> Response {
+    joined(encoding, inner.open_invite(request).await)
+}
+
+async fn confirm_invite(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<ConfirmInvite>) -> Response {
+    joined(encoding, inner.confirm_invite(&request).await)
+}
+
+async fn read_reply(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<ReadReply>) -> Response {
+    joined(encoding, inner.read_reply(&request.reply).await)
+}
+
+async fn approve_reply(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<ApproveReply>) -> Response {
+    joined(encoding, inner.approve_reply(request).await)
+}
+
+fn joined<T: Serialize>(encoding: Encoding, result: Result<T, JoinError>) -> Response {
+    let (status, code, message) = match result {
+        Ok(value) => return encoding.ok(value).into_response(),
+        Err(JoinError::Invalid(reason)) => (StatusCode::BAD_REQUEST, "invalid_message", reason),
+        Err(JoinError::UnknownInvite) => (
+            StatusCode::NOT_FOUND,
+            "unknown_invite",
+            "this reply is to no invite made here. It is for another machine, or a message was altered on its way: make a new invite".into(),
+        ),
+        Err(JoinError::CheckMismatch) => (
+            StatusCode::CONFLICT,
+            "check_mismatch",
+            "that is not the check number here, so a message may have been altered on its way. Nothing was changed. If it was typed right, start again with a new invite".into(),
+        ),
+        Err(JoinError::Ssh(reason)) => (StatusCode::SERVICE_UNAVAILABLE, "ssh", reason),
+        Err(JoinError::Trust(error)) => return trust_refusal(encoding, error),
+    };
+    encoding.error_code(status, code, message)
 }
 
 async fn bindings(State(inner): Daemon, encoding: Encoding) -> Response {
@@ -173,6 +222,14 @@ fn trust_refusal(encoding: Encoding, error: TrustError) -> Response {
         TrustError::InvalidRoute(reason) => encoding.error_code(StatusCode::BAD_REQUEST, "invalid_route", reason),
         TrustError::NotMember => encoding.error_code(StatusCode::NOT_FOUND, "not_member", "no such Trusted Group member"),
         TrustError::Storage(error) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
+        TrustError::LineStays(file, error) => encoding.error_code(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "line_stays",
+            format!(
+                "it is not trusted, but its line is still in {}: {error}. Take the line out by hand, or remove it again",
+                file.display()
+            ),
+        ),
         TrustError::Tender(error) => refusal(encoding, error),
     }
 }

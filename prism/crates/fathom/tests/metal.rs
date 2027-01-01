@@ -1,7 +1,7 @@
 //! buck2 run //prism:prism-fathom-test-metal -- --ignored --test-threads=1
 use glam::Vec3;
 use prism_fathom::{block_on, Fathom};
-use prism_world::{Camera, Composition, Layer, Mesh, Renderer, Sun, ViewRole};
+use prism_world::{Camera, Composition, Layer, Mesh, Renderer, Resolve, Sun, ViewRole};
 use wgpu::*;
 
 const SIZE: [u32; 2] = [256, 144];
@@ -240,7 +240,7 @@ fn an_idle_layer_leaves_stock_pixels_alone() {
         Vec3::new(2., 0.5, 2.),
     ] {
         let i = mesh.vertex(p, -Vec3::Z, Vec3::new(0.7, 0.3, 0.1), 0.4, 0., 0.);
-        mesh.indices.push(i);
+        mesh.geometry.indices.push(i);
     }
     let sun = Sun {
         bend: Default::default(),
@@ -302,20 +302,23 @@ fn gravel_views() {
         let mut gravel = prism_world::GravelLayer::new(&d, &q);
         let mut captures = Vec::new();
         for full in [false, true, true, false, true] {
-            mesh.gravel.anchors.clear();
+            mesh.environment.gravel.anchors.clear();
             if full {
                 for i in -6..7 {
                     for j in -3..4 {
-                        mesh.gravel.anchors.push(prism_world::GrainAnchor {
-                            centre: [i as f32 * 0.45, 0.5, j as f32 * 0.45, 0.2],
-                            cell: [i, j, 1, 0],
-                        });
+                        mesh.environment
+                            .gravel
+                            .anchors
+                            .push(prism_world::GrainAnchor {
+                                centre: [i as f32 * 0.45, 0.5, j as f32 * 0.45, 0.2],
+                                cell: [i, j, 1, 0],
+                            });
                     }
                 }
             }
             if external {
-                gravel.prepare(&q, &mesh.gravel);
-                mesh.gravel.anchors.clear();
+                gravel.prepare(&q, &mesh.environment.gravel);
+                mesh.environment.gravel.anchors.clear();
             }
             for (i, x) in [0., 3.].into_iter().enumerate() {
                 let camera = Camera {
@@ -639,9 +642,12 @@ fn mixed_depth_samples() {
         bins: Buffer,
     }
     impl Layer for Census {
-        fn resolves(&self) -> bool {
-            true
+        fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+            Some(self)
         }
+    }
+
+    impl Resolve for Census {
         fn sample_inputs(&self) -> prism_world::SampleInputs {
             prism_world::SampleInputs {
                 color: false,
@@ -683,7 +689,7 @@ fn mixed_depth_samples() {
     let mut mesh = Mesh::default();
     for (x, y) in [(-2., 0.5), (0., 3.5), (2., 0.5)] {
         let i = mesh.vertex(Vec3::new(x, y, 2.), -Vec3::Z, Vec3::ONE, 0.4, 0., 0.);
-        mesh.indices.push(i);
+        mesh.geometry.indices.push(i);
     }
     let sun = Sun {
         bend: Default::default(),

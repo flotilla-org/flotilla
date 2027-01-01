@@ -1,7 +1,7 @@
 //! Adapt the dive director’s settings to Prism’s HDR resolve.
 use crate::Shared;
-use prism_world::{HdrOptics, Layer, LayerEncoder, Lens};
-use wgpu::{Device, TextureView};
+use prism_world::{HdrOptics, Layer, Resolve};
+use wgpu::Device;
 
 pub struct Optics(HdrOptics);
 
@@ -12,17 +12,7 @@ impl Optics {
 }
 
 impl Layer for Optics {
-    fn resolves(&self) -> bool {
-        self.0.resolves()
-    }
-
-    fn resolve(
-        &mut self,
-        lens: &Lens<'_>,
-        e: &mut LayerEncoder<'_>,
-        source: &TextureView,
-        target: &TextureView,
-    ) {
-        self.0.resolve(lens, e, source, target);
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        self.0.resolver()
     }
 }

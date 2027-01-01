@@ -98,8 +98,8 @@ pub(crate) fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
     let h = 9. / aspect.max(1.);
     let w = h * aspect;
     mesh.assemblies.clear();
-    mesh.vertices.clear();
-    mesh.indices.clear();
+    mesh.geometry.vertices.clear();
+    mesh.geometry.indices.clear();
     slab(mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
     for t in s.flat() {
         let [x, y, r, b] = t.rect;

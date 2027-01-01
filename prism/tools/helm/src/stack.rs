@@ -6,23 +6,20 @@ use prism_world::{HdrOptics, HdrSettings, Layer};
 pub enum Conflict {
     MultipleSkies,
     AfterDisplay,
-    MissingResolve,
 }
 
-pub fn validate(layers: &[&mut dyn Layer]) -> Result<(), Conflict> {
+pub fn validate(layers: &mut [&mut dyn Layer]) -> Result<(), Conflict> {
     let mut sky = false;
     let mut finished = false;
     for layer in layers {
         if layer.fills_sky() && std::mem::replace(&mut sky, true) {
             return Err(Conflict::MultipleSkies);
         }
-        if layer.resolves() {
+        if let Some(pass) = layer.resolver() {
             if finished {
                 return Err(Conflict::AfterDisplay);
             }
-            finished = layer.display_linear_output();
-        } else if layer.display_linear_output() {
-            return Err(Conflict::MissingResolve);
+            finished = pass.display_linear_output();
         }
     }
     Ok(())
@@ -52,16 +49,16 @@ pub fn check_conflicts(
 ) {
     let (mut sky, mut film) = dawn::layers(device);
     assert_eq!(
-        validate(&[primary_sky, &mut sky]),
+        validate(&mut [primary_sky, &mut sky]),
         Err(Conflict::MultipleSkies)
     );
     assert_eq!(
-        validate(&[primary_film, &mut film]),
+        validate(&mut [primary_film, &mut film]),
         Err(Conflict::AfterDisplay)
     );
     let mut optics = Optics::new(device);
     assert_eq!(
-        validate(&[primary_film, &mut optics.layer]),
+        validate(&mut [primary_film, &mut optics.layer]),
         Err(Conflict::AfterDisplay)
     );
 }

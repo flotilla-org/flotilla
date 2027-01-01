@@ -23,7 +23,7 @@ async fn a_tender_that_starts_late_names_its_scope() {
     let link = TenderLink::new(Ok(tender.paths.runtime.clone()), health.clone());
     let named = tokio::sync::watch::Sender::new(None);
     let read = named.subscribe();
-    let own = Arc::new(OwnScope::new(link, health.clone(), named, Arc::new(ProviderRegistry::new())));
+    let own = Arc::new(OwnScope::new(link, health.clone(), named));
     let _following = tokio_util::task::AbortOnDropHandle::new(spawn_own_scope(own));
     let told = || tokio::time::timeout(Duration::from_secs(10), health.heartbeat_now.notified());
     let missing = async || health.conditions().await.iter().any(|condition| condition.condition_type == "Drydockd/Publication");

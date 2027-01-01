@@ -10,6 +10,7 @@ repository = "https://github.com/flotilla-org/rigging"
 muster = {workspace = true}
 rigging-stream = {workspace = true}
 tender-types = {workspace = true}
+flotilla-cbor = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 async-trait = {workspace = true}
 tracing = {workspace = true, default-features = true}
@@ -48,7 +49,6 @@ hegeltest.workspace = true
 rigging-http-client = {workspace = true}
 reqwest = {workspace = true}
 http = {workspace = true}
-flotilla-cbor = {workspace = true}
 rigging-process = {workspace = true}
 tender-client = {workspace = true}
 

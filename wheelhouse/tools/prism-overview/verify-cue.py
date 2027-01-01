@@ -26,7 +26,11 @@ def capture(name, cue=None):
         recipe.write_text(source.read_text() if name != 'late' else '{}')
         env.update(WH_PRISM_RECIPE=str(recipe), WH_PRISM_RECIPE_POSE=str(cue))
     if '--audit' not in sys.argv:
-        cmd = [sys.executable, '-B', driver, out, '--world', '3D Scatter', '--live', '--phase-frames', '100', '--peer', peer]
+        events = peer
+        if name == 'join':
+            # Keep the warmed peer out of the hierarchy until after adoption.
+            events = '100 o 0 0 0;200 o 0 0 0;400 o 0 0 0;410 o 1 0 0;' + peer
+        cmd = [sys.executable, '-B', driver, out, '--world', '3D Scatter', '--live', '--phase-frames', '100', '--peer', events]
         if name != 'late':
             subprocess.run(cmd, env=env, check=True)
         else:
@@ -59,10 +63,32 @@ def capture(name, cue=None):
         assert not accents, name
     else:
         assert all(int(at) == cue <= int(pose) for _, _, pose, at in accents)
-        assert {w for w, _, pose, _ in accents if int(pose) == cue} == observers, accents
+        at_cue = {w for w, _, pose, _ in accents if int(pose) == cue}
+        if name == 'join':
+            first = frames[0][0]
+            assert at_cue == {first}, accents
+            second = next(row for row in frames if row[0] != first)
+            assert int(second[2]) > cue and second[-1] == 'true', second
+            assert any(row[2:4] == second[2:4] for row in frames[:frames.index(second)]), second
+            assert (second[0], second[1], second[2], str(cue)) in accents
+            print('peer joined pose', second[2], 'version', second[3], 'adopted at', cue)
+        else:
+            assert at_cue == observers, accents
         assert len({v for _, _, p, v, _, _ in frames if int(p) == cue}) == 1
     print(name, 'workers', len(observers), 'adoption', sorted({row[-1] for row in accents}), flush=True)
     return out
+
+
+if '--join-only' in sys.argv:
+    early = capture('early', 3)
+    joined = capture('join', 3)
+    for filename in ([f'phase-{i}.ppm' for i in range(8)] + [f'peer-phase-{i}.ppm' for i in range(4, 8)]):
+        if (joined / filename).read_bytes() != (early / filename).read_bytes():
+            raise ValueError(f'{filename}: late observer changed a settled frame')
+    if (joined / 'phase-4.ppm').read_bytes() == (joined / 'peer-phase-4.ppm').read_bytes():
+        raise ValueError('expected different cameras after joining')
+    print('8 primary, 4 peer images unchanged')
+    sys.exit(0)
 
 
 stock = capture('stock')

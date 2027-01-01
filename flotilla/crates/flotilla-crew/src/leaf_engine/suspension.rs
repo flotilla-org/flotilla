@@ -225,7 +225,7 @@ impl LeafSubscriptionTable {
 
     /// Delivers `request` through the turn actuator, once the receiving seat's vessel, if
     /// suspended, has resumed.
-    pub(super) async fn deliver(&self, request: &super::CrewTurnIntent) -> Result<super::CrewTurnAdmission, String> {
+    pub(crate) async fn deliver(&self, request: &super::CrewTurnIntent) -> Result<super::CrewTurnAdmission, String> {
         self.wake_seat(&request.namespace, &request.convoy, &request.vessel).await?;
         let actuator = self.inner.turn_delivery.lock().await.clone();
         actuator.deliver(request).await

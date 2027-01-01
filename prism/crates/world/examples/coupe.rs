@@ -120,7 +120,7 @@ pub fn capture(
         }
         eprintln!(
             "streamed {} vertices, {} triangles",
-            mesh.vertices.len(),
+            mesh.geometry.vertices.len(),
             mesh.triangle_count()
         );
         light.set(Sun {
@@ -200,7 +200,7 @@ pub fn capture(
             if !film {
                 eprintln!(
                     "tick {tick} streamed vertices {} triangles {}",
-                    world.output.mesh.vertices.len(),
+                    world.output.mesh.geometry.vertices.len(),
                     world.output.mesh.triangle_count(),
                 );
             }
@@ -419,7 +419,7 @@ pub fn capture(
     let mesh = &world.output.mesh;
     println!(
         "Scene {} streamed vertices, {} triangles",
-        mesh.vertices.len(),
+        mesh.geometry.vertices.len(),
         mesh.triangle_count()
     );
     for (name, i, offset) in [

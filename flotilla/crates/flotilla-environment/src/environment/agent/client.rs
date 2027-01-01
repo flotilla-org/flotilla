@@ -12,6 +12,7 @@ use std::{
 
 use async_trait::async_trait;
 use futures::{future::BoxFuture, stream::BoxStream};
+use rigging_pinned_file::PinnedFile;
 pub use rigging_stream::ByteStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -199,7 +200,7 @@ pub trait AgentLink: Send + Sync {
         &self,
         open: &mut Open<'a>,
         platform: &Platform,
-        executable: &[u8],
+        executable: &PinnedFile,
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>>;
     /// A client of the agent `open` reaches, whichever build it runs, for a

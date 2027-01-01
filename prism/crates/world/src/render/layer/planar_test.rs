@@ -142,13 +142,16 @@ fn custom_panel_in_stock_water() {
     let level = 0.5;
     let crest = 0.125;
     let mut mesh = Mesh {
-        shallow: Some(crate::ShallowWater { level, crest }),
+        environment: crate::Environment {
+            shallow: Some(crate::ShallowWater { level, crest }),
+            ..Default::default()
+        },
         ..Default::default()
     };
     for (x, z) in [(-6., -4.), (-6., 6.), (6., 6.), (6., -4.)] {
         mesh.vertex(Vec3::new(x, level, z), Vec3::Y, Vec3::ZERO, 0., 0., 1.);
     }
-    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    mesh.geometry.indices.extend([0, 1, 2, 2, 3, 0]);
     let sun = crate::Sun {
         direction: Vec3::new(-0.5, 0.8, 0.1).normalize(),
         time: 1.,

@@ -46,6 +46,7 @@ use crate::stdlib_image_layers::harness_session_environment;
 
 use super::capability_images::CapabilityImages;
 use super::device_probes::lent_findings;
+use super::drydock_instances::{Drydockds, Found};
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
 use flotilla_drydock::host::SshAgentReach;
@@ -429,19 +430,21 @@ impl LocalProvisioningProfile {
     }
 }
 
-/// This host's providers, with the conditions saying which of the drydock instances `daemon.toml`
-/// names could not be registered.
+/// This host's providers, with what kept an instance of `drydockds` from being one.
 pub(super) async fn probe_local_provider_registry(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
-    drydock: Option<super::DrydockSettings<'_>>,
-) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
+    drydockds: Option<&Drydockds>,
+) -> Result<(Arc<ProviderRegistry>, Found), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
     let probe_root = provider_probe_root(daemon).await;
     let mut registry = daemon.discovery_runtime().factories.probe_all(&local_bag, config, &probe_root, runner).await;
-    let conditions = super::compose_drydock(drydock, &mut registry).await;
-    Ok((Arc::new(registry), conditions))
+    let found = match drydockds {
+        Some(drydockds) => drydockds.register(&mut registry).await,
+        None => Found::default(),
+    };
+    Ok((Arc::new(registry), found))
 }
 
 /// Where this host's providers are probed from.

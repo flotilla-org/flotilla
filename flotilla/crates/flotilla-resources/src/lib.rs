@@ -171,7 +171,7 @@ pub use clock::{Clock, SystemClock};
 pub use clone::CloneSpec;
 pub use controller_retry::{
     ControllerRetry, ControllerRetryDisposition, RetryBackoff, RetryCeiling, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
-    PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
+    PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER, UNWRITTEN_RETRY_BACKOFF,
 };
 pub use convoy::{
     active_change_request_subjects, bound_change_request_address, change_request_record_names, convoy_change_request_names,
@@ -207,13 +207,13 @@ pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
-    acting_daemon_ref, canonical_host_id, drydock_driver, remote_condition_type, CachedModelProbe, CapabilityFinding, CredentialExpiry,
-    FreeSpace, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch,
-    ModelFact, ModelFactSource, ModelProbeState, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
-    CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE, DRYDOCKD_CONDITION_PREFIX,
-    ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, FLEET_PEOPLE_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS,
-    HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, RESTART_BUDGET_EXHAUSTED,
-    SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    acting_daemon_ref, canonical_host_id, drydock_driver, drydockd_unreachable_condition_type, remote_condition_type, CachedModelProbe,
+    CapabilityFinding, CredentialExpiry, FreeSpace, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection,
+    HostSpec, HostStatus, HostStatusPatch, ModelFact, ModelFactSource, ModelProbeState, AGENT_ADAPTERS_CAPABILITY,
+    AMBIENT_CLAUDE_CREDENTIAL_SCOPE, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE,
+    DRYDOCKD_CONDITION_PREFIX, ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, FLEET_PEOPLE_CONDITION_TYPE,
+    HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX,
+    RESTART_BUDGET_EXHAUSTED, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 pub use issue::{Issue, IssueSpec, IssueStatus, ObservedIssueState};
 pub use labels::{

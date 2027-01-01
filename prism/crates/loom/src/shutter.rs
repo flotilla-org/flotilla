@@ -3,7 +3,7 @@
 //! linear HDR instead, then pass the mean on to the optics.
 use prism_world::{
     gpu::{self, Slot, Stage},
-    Layer, LayerEncoder, Lens,
+    Layer, LayerEncoder, Lens, Resolve,
 };
 use wgpu::*;
 
@@ -52,10 +52,12 @@ impl Shutter {
 }
 
 impl Layer for Shutter {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
 
+impl Resolve for Shutter {
     fn resolve(
         &mut self,
         lens: &Lens<'_>,

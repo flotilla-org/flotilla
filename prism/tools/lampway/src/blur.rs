@@ -5,7 +5,7 @@ use glam::Mat4;
 use prism_world::{
     gpu::{self, Slot, Stage},
     motion::{self, MotionBlur, MotionField},
-    Layer, LayerEncoder, LayerLayouts, Lens,
+    Layer, LayerEncoder, LayerLayouts, Lens, Resolve,
 };
 use wgpu::*;
 
@@ -100,10 +100,12 @@ impl Blur {
 }
 
 impl Layer for Blur {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
 
+impl Resolve for Blur {
     fn axial_depth(&self) -> bool {
         true
     }

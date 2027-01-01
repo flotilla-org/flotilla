@@ -14,6 +14,8 @@ use super::agent::{
     AgentConnector, AgentRunner, UnixAgentConnector,
 };
 #[cfg(unix)]
+use rigging_pinned_file::PinnedFile;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -633,8 +635,6 @@ pub(super) struct DockerEnvironmentProviderInner {
     #[cfg(unix)]
     link: Option<Arc<dyn AgentLink>>,
     #[cfg(unix)]
-    agent_bytes: Arc<tokio::sync::OnceCell<Vec<u8>>>,
-    #[cfg(unix)]
     agents: tokio::sync::Mutex<HashMap<String, AgentCell>>,
     /// See [`EnvironmentProvider::changes`].
     changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
@@ -660,8 +660,6 @@ impl DockerEnvironmentProviderInner {
             link: None,
             #[cfg(unix)]
             agents: Default::default(),
-            #[cfg(unix)]
-            agent_bytes: Default::default(),
             changes: tokio::sync::broadcast::Sender::new(CHANGES_CAPACITY),
             containers: Default::default(),
         }
@@ -973,6 +971,18 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
     }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
         Some(Arc::new(DockerEnvironmentRunner::new(self.container_name.clone(), self.inner.runner.clone())))
+    }
+
+    async fn start(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["start", &self.backing_id]).await.map(drop)
+    }
+
+    async fn stop(&self) -> Result<(), String> {
+        look(self.inner.runner.as_ref(), &["stop", &self.backing_id]).await.map(drop)
+    }
+
+    fn removal_command(&self) -> Option<String> {
+        Some(format!("docker rm -f {}", self.container_name))
     }
 
     async fn destroy(&self) -> Result<(), String> {
@@ -1736,24 +1746,21 @@ impl DockerEnvironmentProviderInner {
                         .run("docker", &["inspect", "--format", "{{.Image}}", container], Path::new("/"), &ChannelLabel::Default)
                         .await?;
                     self.verify_image_platform(image.trim()).await?;
-                    tools.agent()
+                    tools.agent().clone()
                 } else {
-                    self.agent_settings.executable.clone()
+                    PinnedFile::new(self.agent_settings.executable.clone())
                 };
                 Self::start_agent(self.runner.as_ref(), container).await?;
                 let socket = directory.join("guest/agent.sock");
                 let connector = match &self.connector {
                     Some(factory) => factory(&socket),
-                    None => Arc::new(
-                        UnixAgentConnector::new(
-                            self.link()?,
-                            socket,
-                            executable,
-                            crate::guest_tools::linux_amd64(),
-                            Duration::from_secs(30),
-                        )
-                        .with_executable_cache(self.agent_bytes.clone()),
-                    ),
+                    None => Arc::new(UnixAgentConnector::new(
+                        self.link()?,
+                        socket,
+                        executable,
+                        crate::guest_tools::linux_amd64(),
+                        Duration::from_secs(30),
+                    )),
                 };
                 let root = ContainerRoot { runner: Arc::clone(&self.runner), container: container.to_owned() };
                 let agent = Arc::new(AgentRunner::new(connector, directory.join("host")).with_directory_owner(Arc::new(root)));

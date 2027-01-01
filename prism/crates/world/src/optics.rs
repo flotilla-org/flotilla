@@ -139,7 +139,7 @@ fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
                     camera.eye.z *= -1.;
                 }
                 if i == 10 || i == 12 {
-                    let start = mesh.vertices.len() as u32;
+                    let start = mesh.geometry.vertices.len() as u32;
                     for [x, y] in [[-1.2, -0.2], [1.2, -0.2], [1.2, 0.2], [-1.2, 0.2]] {
                         mesh.vertex(
                             glam::vec3(x, 1.65 + y, -0.16),
@@ -150,7 +150,9 @@ fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
                             0.,
                         );
                     }
-                    mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|j| j + start));
+                    mesh.geometry
+                        .indices
+                        .extend([0, 1, 2, 0, 2, 3].map(|j| j + start));
                 }
             }
             let bytes = render(&mesh, camera, Sun::performance(state), i < 9)?;
@@ -259,7 +261,9 @@ fn offscreen_foam_lights_a_downward_facing_panel() -> Check<()> {
     for (x, z) in [(-3., -2.), (-3., 2.), (3., 2.), (3., -2.)] {
         mesh.vertex(vec3(x, 0., z), Vec3::Y, Vec3::ONE, 0., 0., 0.9);
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+    mesh.geometry
+        .indices
+        .extend([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
     mesh.water_indices = 6..12;
     let camera = crate::Camera {
         eye: vec3(0., 1., 3.),
@@ -274,7 +278,7 @@ fn offscreen_foam_lights_a_downward_facing_panel() -> Check<()> {
             mesh.pairs.push(pair);
         }
         let mut red = |foam| -> Check<u8> {
-            for v in &mut mesh.vertices[4..] {
+            for v in &mut mesh.geometry.vertices[4..] {
                 v.color[3] = foam;
             }
             let pixels = render(&mesh, camera, Sun::performance([0.; 8]), false)?;
@@ -331,27 +335,27 @@ fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> 
         ..Sun::performance(state)
     };
     let mut render = capture(640, 400, false)?;
-    let trailing = mesh.vertices.len() + mesh.rigid[0].source.vertices.len();
+    let trailing = mesh.geometry.vertices.len() + mesh.rigid[0].source.geometry.vertices.len();
     mesh.bake_rigid();
     let view = camera.matrix(1.6);
-    assert!(mesh.vertices[trailing..].iter().all(|vertex| {
+    assert!(mesh.geometry.vertices[trailing..].iter().all(|vertex| {
         let p = view.project_point3(Vec3::from_slice(&vertex.position));
         p.x.abs() > 1. || p.y.abs() > 1.
     }));
     for blocked in [false, true] {
         if blocked {
             let mid = (a.cabin.z + b.cabin.z) / 2.;
-            for i in
-                &mesh.indices[mesh.water_indices.start as usize..mesh.water_indices.end as usize]
+            for i in &mesh.geometry.indices
+                [mesh.water_indices.start as usize..mesh.water_indices.end as usize]
             {
-                let p = &mut mesh.vertices[*i as usize].position;
+                let p = &mut mesh.geometry.vertices[*i as usize].position;
                 if (p[2] - mid).abs() < 0.95 {
                     p[1] = 1.4;
                 }
             }
         }
         let mut frame = |packed: u32| -> Check<Vec<u8>> {
-            for vertex in &mut mesh.vertices[trailing..] {
+            for vertex in &mut mesh.geometry.vertices[trailing..] {
                 if vertex.position[3] == 20. {
                     vertex.color[2] = packed as f32;
                 }
@@ -561,7 +565,7 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     for (x, z) in [(-5., -4.), (-5., 4.), (5., 4.), (5., -4.)] {
         mesh.vertex(vec3(x, 0., z), Vec3::Y, Vec3::splat(0.4), 0.45, 0., -4.);
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     let mut cars = Mesh::default();
     for x in [-3., -1., 1., 3.] {
         Coupe::Rose.place(&mut cars, &CoupePose::level(vec3(x, 0., 0.), 0., 0.), None);
@@ -577,7 +581,7 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     };
     for mist in [false, true] {
         if mist {
-            mesh.indices.clear();
+            mesh.geometry.indices.clear();
             // Only airborne droplets remain. All are behind the last car.
             for i in 0..8 {
                 mesh.spray.push(Spray {
@@ -600,7 +604,7 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     }
     let mut skies: Vec<Vec<u8>> = vec![];
     for sky in [Sky::Sea, Sky::Clear, Sky::Canyon] {
-        mesh.sky = sky;
+        mesh.environment.sky = sky;
         let image = render(&mesh, camera, sun, false)?;
         for previous in &skies {
             assert!(count(previous, &image) > 1000);
@@ -631,13 +635,18 @@ fn loaded_finish_matches_baked_contact_on_metal() -> Check<()> {
             .rigid
             .iter()
             .map(|part| &part.source)
-            .find(|m| m.vertices.iter().any(|v| v.position[3] == tyre::RUBBER))
+            .find(|m| {
+                m.geometry
+                    .vertices
+                    .iter()
+                    .any(|v| v.position[3] == tyre::RUBBER)
+            })
             .unwrap();
         [false, true].map(|load| {
             let mut m = Mesh::default();
-            m.indices.clone_from(&wheel.indices);
-            m.vertices.clone_from(&wheel.vertices);
-            for v in &mut m.vertices {
+            m.geometry.indices.clone_from(&wheel.geometry.indices);
+            m.geometry.vertices.clone_from(&wheel.geometry.vertices);
+            for v in &mut m.geometry.vertices {
                 if v.position[3] == tyre::RUBBER {
                     v.position[3] = if load {
                         crate::deformation::Deformation::LoadedTyre.encode(3.)
@@ -699,7 +708,7 @@ fn point_strip_and_sun_share_stock_surface() -> Check<()> {
             Material::Opaque,
         ));
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    mesh.geometry.indices.extend([0, 1, 2, 0, 2, 3]);
     let camera = Camera {
         eye: Vec3::Z * 3.,
         target: Vec3::ZERO,
@@ -783,7 +792,7 @@ fn receiver_plane_rejects_self_shadow_and_keeps_a_cast_shadow() -> Check<()> {
     };
     let mut mesh = Mesh::default();
     let panel = |mesh: &mut Mesh, p: Vec3, r: f32| {
-        let first = mesh.vertices.len() as u32;
+        let first = mesh.geometry.vertices.len() as u32;
         for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
             mesh.push_vertex(Vertex::world(
                 p + vec3(x, y, 0.) * r,
@@ -794,7 +803,9 @@ fn receiver_plane_rejects_self_shadow_and_keeps_a_cast_shadow() -> Check<()> {
                 Material::Opaque,
             ));
         }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + first));
+        mesh.geometry
+            .indices
+            .extend([0, 1, 2, 0, 2, 3].map(|i| i + first));
     };
     panel(&mut mesh, Vec3::ZERO, 2.5);
     // At 2048 the ordinary wall is already smooth for many angles.

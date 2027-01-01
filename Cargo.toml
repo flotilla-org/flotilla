@@ -469,6 +469,7 @@ rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
 rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
 rigging-mcp = {path = "rigging/crates/rigging-mcp"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
+rigging-pinned-file = {path = "rigging/crates/rigging-pinned-file"}
 rigging-process = {path = "rigging/crates/rigging-process"}
 rigging-question = {path = "rigging/crates/rigging-question"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}

@@ -280,6 +280,7 @@ fn folded_terrain_moves_with_the_road_and_leaves_the_running_surface_alone() {
         world
             .output
             .mesh
+            .geometry
             .vertices
             .iter()
             .filter(|v| v.position[3] == -4. && (v.position[2] - z).abs() < 0.001)
@@ -322,8 +323,9 @@ fn single_road_adds_cliffs_without_creating_a_second_lane_or_faders() {
         );
         assert!(world.output.race().as_ref().unwrap().faders.is_none());
         let mesh = &world.output.mesh;
-        assert!(!mesh.vertices.iter().any(|v| v.position[3] == 1.25));
+        assert!(!mesh.geometry.vertices.iter().any(|v| v.position[3] == 1.25));
         let row = mesh
+            .geometry
             .vertices
             .iter()
             .filter(|v| v.position[3] == -4. && v.position[2].abs() < 0.001)

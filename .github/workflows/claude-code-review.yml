@@ -6,10 +6,10 @@ jobs:
   review:
     # The shared reviewer (flotilla-org/flotilla#2754, #3709). Crew convoys that
     # review in the vessel opt out with the in-vessel-review label.
-    uses: flotilla-org/.github/.github/workflows/claude-review.yml@v1-canary
+    uses: flotilla-org/.github/.github/workflows/claude-review.yml@v2-canary
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write # the reviewer labels a pull request with blocking findings
       issues: read
       id-token: write
     with:

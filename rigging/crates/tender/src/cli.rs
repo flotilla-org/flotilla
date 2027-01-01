@@ -3,7 +3,6 @@
 
 use std::{
     collections::BTreeSet,
-    env::{consts::EXE_SUFFIX, current_exe, split_paths},
     io::{IsTerminal, stdin},
     path::{Path, PathBuf, absolute},
     process::exit,
@@ -25,10 +24,11 @@ use tokio::io::join;
 use crate::{
     BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
     api::{
-        self, BindingEntry, Diagnostics, ErrorBody, Instance, PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, TrustedInstance,
-        TrustedMember, Untrust,
+        self, ApproveReply, BindingEntry, ConfirmInvite, Diagnostics, ErrorBody, Instance, Invite, MakeInvite, OpenInvite, Parts,
+        PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, ReadReply, Reply, TrustedInstance, TrustedMember, Untrust,
     },
-    authorized, bridge,
+    authorized::{self, installed_tender, quote},
+    bridge,
     daemon::{self, Paths},
     paths,
     ssh::FAR_TENDER,
@@ -62,6 +62,53 @@ enum Command {
     Bindings,
     /// The Local Endpoint of an identity's Binding, computed without the daemon.
     Path(Identity),
+    /// Invite another machine to join this one's Tender. Prints a message to
+    /// send to whoever runs it. Nothing in it is secret, and it admits nobody:
+    /// their reply has to be approved here.
+    Invite {
+        /// Where the other machine reaches this one's sshd, as host,
+        /// host:port or user@host:port. Default user: this account.
+        address: String,
+        /// What this machine is called. Default: its host name.
+        #[arg(long)]
+        name: Option<String>,
+        /// This machine's public SSH host key. Default: the one in /etc/ssh.
+        #[arg(long)]
+        host_key: Option<String>,
+        #[command(flatten)]
+        parts: OwnParts,
+    },
+    /// Open an invite on the machine that joins. Prints the reply to send
+    /// back, and the check number to compare with the one shown where it is
+    /// approved. Nobody is trusted until the two are the same.
+    Join {
+        #[arg(required_unless_present = "check")]
+        invite: Option<String>,
+        /// Whose machine this is, for the person who approves, such as
+        /// "Ada's Mac". Default: its host name.
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        parts: OwnParts,
+        /// Finish joining by an invite opened before: the check number that
+        /// the inviting machine shows.
+        #[arg(long, conflicts_with_all = ["invite", "name", "part"])]
+        check: Option<String>,
+    },
+    /// Approve a reply to an invite made here. Shows whose machine it says it
+    /// is, its fingerprint and the check number to compare with the one that
+    /// machine shows, then trusts it and lets its SSH key open this Tender.
+    /// `tender trust remove` undoes both.
+    Approve {
+        reply: String,
+        /// Approve without asking, if this is the check number. With --json
+        /// and without it, what the reply says is printed and nothing changes.
+        #[arg(long)]
+        check: Option<String>,
+        /// The `tender` sshd runs. Default: the one on PATH, else this one.
+        #[arg(long)]
+        tender: Option<PathBuf>,
+    },
     /// Manage the Trusted Group.
     #[command(subcommand)]
     Trust(Trust),
@@ -100,6 +147,22 @@ enum ServiceCommand {
     Uninstall,
     /// Whether the service is installed and running, and the binary it runs.
     Status,
+}
+
+/// What a program built on Tender adds to a message.
+#[derive(Args)]
+struct OwnParts {
+    /// A program's own part, as NAME=TEXT. Tender carries it unread; repeat
+    /// for more.
+    #[arg(long = "part", value_parser = own_part)]
+    part: Vec<(String, String)>,
+}
+
+fn own_part(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((name, text)) if !name.is_empty() => Ok((name.into(), text.into())),
+        _ => Err("expected NAME=TEXT".into()),
+    }
 }
 
 #[derive(Args)]
@@ -152,6 +215,8 @@ enum Trust {
         #[arg(long, requires = "ssh")]
         remote_tender: Option<String>,
     },
+    /// Stop trusting an instance, which closes what it has open, and take out
+    /// the `authorized_keys` line that `tender approve` added for it.
     Remove {
         fingerprint: String,
     },
@@ -278,12 +343,75 @@ pub async fn main() -> Result<(), String> {
         }
         Command::AuthorizedKey { key, name, tender } => {
             let tender = chosen_tender(tender)?;
-            // sshd's environment has none of this shell's.
-            let root = ProcessEnvVars.get("TENDER_ROOT").map(|root| format!("env TENDER_ROOT={} ", word(&root))).unwrap_or_default();
-            println!("{}", authorized::line(&key, name.as_deref(), &format!("{root}{} bridge", word(&tender.to_string_lossy())))?);
+            println!("{}", authorized::line(&key, name.as_deref(), &authorized::command(&tender, &ProcessEnvVars))?);
             Ok(())
         }
         Command::Service(command) => service(&control, json, command).await,
+        Command::Invite { address, name, host_key, parts } => {
+            let request = MakeInvite { address, name: name.unwrap_or_else(hostname), host_key, parts: parts.collect() };
+            let invite: Invite = control.post(api::INVITES, &request).await?;
+            show(json, &invite, || {
+                eprintln!("Send this to whoever runs the machine that joins. It reaches {} here.\n", invite.address);
+                invite.link.clone()
+            })
+        }
+        Command::Join { invite, name, parts, check } => {
+            let check = match (check, invite) {
+                (Some(check), _) => check,
+                (None, invite) => {
+                    let request =
+                        OpenInvite { invite: invite.unwrap_or_default(), name: name.unwrap_or_else(hostname), parts: parts.collect() };
+                    let reply: Reply = control.post(api::OPEN_INVITE, &request).await?;
+                    let Invite { name, address, fingerprint, parts, .. } = &reply.invite;
+                    let name = quoted(name);
+                    if json {
+                        return show(json, &reply, String::new);
+                    }
+                    eprintln!("The invite says it is from {name}, at {address}, instance {}{}", fingerprint.0, own(parts));
+                    eprintln!("Send this reply to the person who invited you:\n");
+                    println!("{}", reply.link);
+                    eprintln!("\nThe inviting machine shows a check number too when your reply is opened there. {COMPARE}");
+                    eprintln!("\nThe check number here is  {}\n", reply.check);
+                    if !stdin().is_terminal() {
+                        eprintln!("Once you have compared them, run `tender join --check` with the number shown there.");
+                        return Ok(());
+                    }
+                    if !ask("Is it the same number there?")? {
+                        return Err(format!(
+                            "nothing here trusts {name}. If the numbers differ, start again with a new invite. If you haven't compared them \
+                             yet, run `tender join --check` with the number shown there once you have"
+                        ));
+                    }
+                    reply.check
+                }
+            };
+            let member: TrustedMember = control.post(api::CONFIRM_INVITE, &ConfirmInvite { check }).await?;
+            show(json, &member, || {
+                format!("joined {} ({}); it connects once your reply is approved there", member.instance.name, member.fingerprint.0)
+            })
+        }
+        Command::Approve { reply, check, tender } => {
+            let read: Reply = control.post(api::READ_REPLY, &ReadReply { reply: reply.clone() }).await?;
+            let check = match check {
+                Some(check) => check,
+                None if json => return show(json, &read, String::new),
+                None => {
+                    eprintln!("The reply says it is from {}, instance {}{}", quoted(&read.name), read.fingerprint.0, own(&read.parts));
+                    eprintln!("\nThat machine shows a check number too. {COMPARE}");
+                    eprintln!("\nThe check number here is  {}\n", read.check);
+                    if !stdin().is_terminal() {
+                        return Err("nobody to compare the check number: pass --check".into());
+                    }
+                    if !ask("Is it the same number there, and do you approve it?")? {
+                        return Err("not approved; nothing was changed".into());
+                    }
+                    read.check
+                }
+            };
+            let request = ApproveReply { reply, check, tender: Some(chosen_tender(tender)?) };
+            let member: TrustedMember = control.post(api::APPROVE_REPLY, &request).await?;
+            show(json, &member, || format!("approved {} ({})", member.instance.name, member.fingerprint.0))
+        }
         Command::Trust(trust) => self::trust(&control, json, trust).await,
         Command::Diagnostics => {
             let diagnostics: Diagnostics = control.get(api::DIAGNOSTICS).await?;
@@ -310,6 +438,28 @@ pub async fn main() -> Result<(), String> {
             })
         }
     }
+}
+
+/// How to compare two check numbers so that it means something.
+const COMPARE: &str = "Compare all of it with them by voice or in person, not in the chat that carried the messages. If it \
+                       differs, a message was altered on its way: stop, and start again with a new invite.";
+
+impl OwnParts {
+    fn collect(self) -> Parts {
+        self.part.into_iter().collect()
+    }
+}
+
+/// Which programs have a part of a message. What they say is theirs to show:
+/// here it could pass for something Tender says, such as a check number.
+fn own(parts: &Parts) -> String {
+    let names: Vec<_> = parts.keys().map(String::as_str).collect();
+    if names.is_empty() { String::new() } else { format!(", with a part for {}", names.join(", ")) }
+}
+
+/// A name as its sender's words, not Tender's.
+fn quoted(name: &str) -> String {
+    format!("“{name}”")
 }
 
 /// The same label as fleet-install's agent and Tender.app's, so that a Mac
@@ -462,10 +612,14 @@ fn confirm(destination: &str, fingerprint: &Fingerprint, expected: Option<&str>)
     if !stdin().is_terminal() {
         return Err("nobody to confirm the fingerprint: pass --expect-fingerprint".into());
     }
-    eprint!("Pair with it, so each trusts the other? [y/N] ");
+    if ask("Pair with it, so each trusts the other?")? { Ok(()) } else { Err("not paired".into()) }
+}
+
+fn ask(question: &str) -> Result<bool, String> {
+    eprint!("{question} [y/N] ");
     let mut answer = String::new();
     stdin().read_line(&mut answer).map_err(|error| error.to_string())?;
-    if matches!(answer.trim(), "y" | "Y" | "yes") { Ok(()) } else { Err("not paired".into()) }
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> Result<(), String> {
@@ -504,27 +658,8 @@ fn route(route: &Option<PeerRoute>) -> String {
 fn chosen_tender(tender: Option<PathBuf>) -> Result<PathBuf, String> {
     match tender {
         Some(tender) => absolute(&tender).map_err(|error| format!("{}: {error}", tender.display())),
-        None => installed_tender(),
+        None => installed_tender(&ProcessEnvVars),
     }
-}
-
-/// The `tender` a service or a line in `authorized_keys` can keep naming: the one found by
-/// name, such as an installer's launcher, rather than the version it runs now.
-fn installed_tender() -> Result<PathBuf, String> {
-    let name = format!("tender{EXE_SUFFIX}");
-    let path = ProcessEnvVars.get("PATH").unwrap_or_default();
-    let found = split_paths(&path).map(|directory| directory.join(&name)).find(|tender| tender.is_absolute() && tender.is_file());
-    found.map_or_else(|| current_exe().map_err(|error| format!("this program's path: {error}")), Ok)
-}
-
-/// `value` as one shell word, quoted only where a person would.
-fn word(value: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
-    if !value.is_empty() && value.chars().all(plain) { value.into() } else { quote(value) }
-}
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(windows)]
@@ -586,16 +721,6 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Whatever a name holds, the far shell sees it as one literal word.
-    #[cfg(unix)]
-    #[test]
-    fn quoted_values_stay_one_shell_word() {
-        for value in ["plain", "with space", "it's", "$(touch /tmp/x)", "'; rm -rf ~; '", ""] {
-            let output = std::process::Command::new("sh").args(["-c", &format!("printf %s {}", quote(value))]).output().expect("sh");
-            assert_eq!(String::from_utf8(output.stdout).expect("UTF-8"), value);
-        }
-    }
 
     #[test]
     fn routes_read_as_written() {

@@ -2,7 +2,7 @@
 //! pointer can arrive after this lens has rendered several newer images.
 use super::*;
 use glam::{Mat4, UVec2};
-use prism_world::{gpu, LayerEncoder, Lens};
+use prism_world::{gpu, LayerEncoder, Lens, Resolve};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct Image {
@@ -257,9 +257,12 @@ pub(super) struct Film<'a> {
 }
 
 impl Layer for Film<'_> {
-    fn resolves(&self) -> bool {
-        true
+    fn resolver(&mut self) -> Option<&mut dyn Resolve> {
+        Some(self)
     }
+}
+
+impl Resolve for Film<'_> {
     fn display_linear_output(&self) -> bool {
         true
     }

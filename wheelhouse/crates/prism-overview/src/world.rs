@@ -214,7 +214,7 @@ impl Stage {
             let mut placements = mesh.assemblies.entries_mut();
             for platform in &mut self.platforms {
                 let model = self.scratch.models.as_mut().map(|models| (models, placements.next().unwrap().1));
-                if platform.refresh(&self.sorted, &mut mesh.vertices, &mut self.patch, model) {
+                if platform.refresh(&self.sorted, &mut mesh.geometry.vertices, &mut self.patch, model) {
                     if self.scratch.models.is_some() {
                         moved = true;
                     } else {
@@ -266,8 +266,8 @@ impl Stage {
             let mut base = 0;
             self.anchors.clear();
             self.groups.clear();
-            mesh.vertices.clear();
-            mesh.indices.clear();
+            mesh.geometry.vertices.clear();
+            mesh.geometry.indices.clear();
             #[cfg(feature = "control-study")]
             {
                 mesh.clear_contact_surfaces();
@@ -818,8 +818,8 @@ mod tests {
                 let out = gpu.submission(&bind);
                 if branch == 0 && status == 0 {
                     assert!(std::ptr::eq(out, &bind));
-                    assert_eq!(bind.vertices, reference.vertices);
-                    assert_eq!(bind.indices, reference.indices);
+                    assert_eq!(bind.geometry.vertices, reference.geometry.vertices);
+                    assert_eq!(bind.geometry.indices, reference.geometry.indices);
                     assert!(bind.assemblies.iter().eq(reference.assemblies.iter()));
                     continue;
                 }
@@ -829,7 +829,7 @@ mod tests {
                 }
                 previous = Some((mounted.source.clone(), status));
                 let body = mounted.source.articulation.as_ref().unwrap();
-                for ((vertex, &slot), expected) in body.vertices.iter().zip(&body.joints).zip(&reference.vertices) {
+                for ((vertex, &slot), expected) in body.vertices.iter().zip(&body.joints).zip(&reference.geometry.vertices) {
                     let mut v = *vertex;
                     let delta = Vec3::from_slice(&mounted.palette[slot as usize].transform[3]);
                     let point = Vec3::from_slice(&v.position) + delta;
@@ -841,14 +841,15 @@ mod tests {
                 let original = terrain.get_or_insert_with(|| coast.clone());
                 assert!(Arc::ptr_eq(coast, original));
                 assert_eq!(gpu.terrain_builds, 1);
-                assert!(mounted.source.vertices.is_empty() && mounted.source.indices.is_empty());
-                assert_eq!(coast.vertices, reference.vertices[body.vertices.len()..]);
-                assert_eq!(body.indices, reference.indices[..body.indices.len()]);
+                assert!(mounted.source.geometry.vertices.is_empty() && mounted.source.geometry.indices.is_empty());
+                assert_eq!(coast.geometry.vertices, reference.geometry.vertices[body.vertices.len()..]);
+                assert_eq!(body.indices, reference.geometry.indices[..body.indices.len()]);
                 assert!(coast
+                    .geometry
                     .indices
                     .iter()
                     .map(|&i| i + body.vertices.len() as u32)
-                    .eq(reference.indices[body.indices.len()..].iter().copied()));
+                    .eq(reference.geometry.indices[body.indices.len()..].iter().copied()));
                 assert!(gpu.patches().is_empty());
                 if held.is_none() {
                     held = Some((a, b));
@@ -1045,7 +1046,7 @@ mod tests {
         let mut mesh = Mesh::default();
         let mut pose = SharedPose::default();
         let stock = pose.draw(&mut stage, &mut mesh, &scene).0;
-        let colors = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.color).collect::<Vec<_>>();
+        let colors = |mesh: &Mesh| mesh.geometry.vertices.iter().map(|v| v.color).collect::<Vec<_>>();
         let before = colors(&mesh);
         stage.scratch.accent = Some(Accent::compile(r#"{"bindings":{"print.dye":{"source":"activity"}}}"#).unwrap());
         stage.recolor = true;
@@ -1164,7 +1165,7 @@ mod tests {
             ]);
             let original = stage.draw(&mut mesh, &scene).0;
             assert!(stage.patches().is_empty());
-            let mut uploaded = mesh.vertices.clone();
+            let mut uploaded = mesh.geometry.vertices.clone();
             for (selected, expected) in [(1, 2), (2, 2), (0, 4)] {
                 for (i, tile) in scene.spatial_mut()[..3].iter_mut().enumerate() {
                     tile.current = u32::from(selected == i);
@@ -1173,14 +1174,14 @@ mod tests {
                 assert_eq!(frame.boxes, original.boxes);
                 assert_eq!(stage.patches().len(), expected);
                 for range in stage.patches() {
-                    for (dst, src) in uploaded[range.clone()].iter_mut().zip(&mesh.vertices[range.clone()]) {
+                    for (dst, src) in uploaded[range.clone()].iter_mut().zip(&mesh.geometry.vertices[range.clone()]) {
                         assert_eq!(dst.position, src.position);
                         *dst = *src;
                     }
                 }
                 let mut reference = Mesh::default();
                 Stage::default().draw(&mut reference, &scene);
-                assert_eq!(uploaded, reference.vertices);
+                assert_eq!(uploaded, reference.geometry.vertices);
                 assert!(mesh == reference);
             }
             assert_eq!(stage.builds, 1);

@@ -331,7 +331,7 @@ impl Causeway {
         let r = Vec3::Y.cross(f).try_normalize().unwrap_or(Vec3::X);
         let basis = Mat3::from_cols(r, f.cross(r), f);
         let scale = 0.22;
-        let base = m.mesh.vertices.len();
+        let base = m.mesh.geometry.vertices.len();
         let mut car = crate::CoupePose::level(Vec3::ZERO, 0., 0.);
         car.spin = [distance / (scale * crate::tyre::RADIUS); 4];
         let from = m.mesh.rigid.len();
@@ -340,7 +340,7 @@ impl Causeway {
         m.mesh.bake_from(from);
         let elevation = 0.015
             + 0.11 * (1. - ((distance - key as f32 * step).abs() - 0.45).max(0.) / 0.3).max(0.);
-        for vert in &mut m.mesh.vertices[base..] {
+        for vert in &mut m.mesh.geometry.vertices[base..] {
             let position =
                 p + basis * (Vec3::from_slice(&vert.position) * scale + Vec3::Y * elevation);
             let normal = basis * Vec3::from_slice(&vert.normal);

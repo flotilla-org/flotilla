@@ -20,7 +20,7 @@ fn kit(sides: &[f32], build: impl Fn(&mut Model, f32, Finish)) -> Mesh {
             light,
         );
     }
-    for vertex in &mut mesh.vertices {
+    for vertex in &mut mesh.geometry.vertices {
         vertex.position[3] = 5.;
     }
     mesh
@@ -308,8 +308,8 @@ fn trackside_placements_follow_the_banks_and_stay_out_of_car_reflections() {
         assert_eq!(count, mesh.triangle_count());
         for [start, end] in mesh.pairs[0].spans {
             assert!(end > start);
-            for &i in &mesh.indices[start as usize..end as usize] {
-                assert_ne!(mesh.vertices[i as usize].position[3], 5.);
+            for &i in &mesh.geometry.indices[start as usize..end as usize] {
+                assert_ne!(mesh.geometry.vertices[i as usize].position[3], 5.);
             }
         }
         world.extract(&RACE, &input);
