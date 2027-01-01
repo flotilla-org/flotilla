@@ -49,7 +49,6 @@ mod terminal_identity;
 pub mod child_observation;
 #[cfg(unix)]
 pub mod fd_transfer;
-#[cfg(unix)]
 pub mod hosting_epoch;
 #[cfg(unix)]
 mod transfer;

@@ -164,9 +164,12 @@ impl SessionRuntime {
         }
         crate::runtime::ensure_hosting_epoch(&session_dir)?;
         let cast_path = session_dir.join(crate::recording::CAST_FILE_NAME);
-        let recreating = crate::recreate::session_is_recreatable(&session_dir);
+        let recreating = crate::recreate::recording_goes_on(&session_dir);
         if recreating {
-            crate::recreate::seed_engine_from_cast(&mut *vt_engine, &cast_path)?;
+            // The program starts whatever its recording is like, below as much of it as can be read.
+            if let Err(err) = crate::recreate::seed_engine_from_cast(&mut *vt_engine, &cast_path) {
+                eprintln!("session {} starts without all of its earlier output: {err}", session.id);
+            }
             // Seeded history can contain queries from the prior activation
             // (DSR/CPR, DA, DECRQM, ...) which the engine answers synchronously
             // into its reply buffer. Those answers belong to a program that no
@@ -196,15 +199,23 @@ impl SessionRuntime {
             // reopen the existing cast (writing a boundary marker) rather than
             // truncating it with a new header.
             let mut recorder = if recreating {
-                SessionRecorder::reopen_append(&session_dir, Duration::ZERO).map_err(|err| format!("failed to resume recording: {err}"))?
+                match SessionRecorder::reopen_append(&session_dir, Duration::ZERO) {
+                    Ok(recorder) => Some(recorder),
+                    Err(err) => {
+                        eprintln!("session {} starts without recording: {err}", session.id);
+                        None
+                    }
+                }
             } else {
-                SessionRecorder::new(&session_dir, vt_engine.size().0, vt_engine.size().1, session.vt_engine.as_str())
-                    .map_err(|err| format!("failed to start recording: {err}"))?
+                let started = SessionRecorder::new(&session_dir, vt_engine.size().0, vt_engine.size().1, session.vt_engine.as_str());
+                Some(started.map_err(|err| format!("failed to start recording: {err}"))?)
             };
             // Snapshot the (possibly seeded) state. For recreation this checkpoints
             // the activation boundary; for a fresh session it is the initial frame.
-            write_replay_snapshot(&mut *vt_engine, &mut recorder, session.vt_engine.as_str(), Duration::ZERO);
-            Some(recorder)
+            if let Some(recorder) = &mut recorder {
+                write_replay_snapshot(&mut *vt_engine, recorder, session.vt_engine.as_str(), Duration::ZERO);
+            }
+            recorder
         } else {
             None
         };
@@ -902,7 +913,7 @@ impl SessionRuntime {
     /// The recording of an earlier activation, in a session recreated without
     /// recording.
     fn reopen_unattended_recording(&self) -> Result<Option<SessionRecorder>, String> {
-        crate::recreate::session_is_recreatable(&self.session_dir)
+        crate::recreate::recording_goes_on(&self.session_dir)
             .then(|| SessionRecorder::reopen_paused(&self.session_dir, self.epoch.elapsed()))
             .transpose()
     }
@@ -1453,6 +1464,67 @@ mod tests {
 
         assert!(err.contains("failed to start recording"), "{err}");
         assert!(err.contains(crate::recording::CAST_FILE_NAME), "{err}");
+    }
+
+    /// Whatever a full disk, a crash or a bad block did to one entry, or the header, the session
+    /// starts with the rest of its history, and goes on recording.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_starts_with_its_recording_damaged_at_any_byte() {
+        let temp = tempfile::tempdir().unwrap();
+        let cast = temp.path().join(crate::recording::CAST_FILE_NAME);
+        let mut recorder = SessionRecorder::new(temp.path(), 80, 24, "passthrough").unwrap();
+        let mut ends = vec![recorder.offset() as usize];
+        for text in ["before", "né日🙂", "after"] {
+            recorder.output(text.as_bytes(), Duration::ZERO);
+            recorder.flush();
+            ends.push(recorder.offset() as usize);
+        }
+        drop(recorder);
+        let recorded = std::fs::read(&cast).unwrap();
+        let (damaged, after) = (ends[1]..ends[2], &recorded[ends[2]..]);
+        let changed = |at: usize, byte: u8| [&recorded[..at], &[byte], &recorded[at + 1..]].concat();
+
+        let session = SessionMetadata {
+            id: "damaged".into(),
+            vt_engine: VtEngineKind::Passthrough,
+            cwd: None,
+            cmd: Some("sleep 30".into()),
+            argv: None,
+            tags: vec![],
+            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+            environment: vec![],
+            record: true,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let start = |bytes: &[u8], what: &str| {
+            std::fs::write(&cast, bytes).unwrap();
+            let mut runtime = SessionRuntime::spawn(temp.path().to_path_buf(), &session, Box::new(PassthroughVtEngine::new(80, 24)))
+                .unwrap_or_else(|err| panic!("{what}: {err}"));
+            runtime.write_input(b"x").unwrap();
+            runtime.flush_recording();
+            let events = crate::cast_reader::read_all_events_since(&cast, 0).unwrap_or_else(|err| panic!("{what}: {err}"));
+            assert!(events.iter().any(|event| event.data == "x"), "{what}: goes on recording");
+            events.into_iter().map(|event| event.data).collect::<Vec<_>>()
+        };
+        for at in damaged.clone() {
+            for byte in [0xff, 0, b'\n'] {
+                let held = start(&changed(at, byte), &format!("byte {at} changed to {byte}"));
+                assert!(held.contains(&"before".to_string()), "{at} {byte}: {held:?}");
+                // Without its newline, the damaged entry takes the one after it along.
+                assert!(held.contains(&"after".to_string()) || at + 1 == damaged.end, "{at} {byte}: {held:?}");
+            }
+            // As an older build left it: what it wrote next follows half an entry on the same line.
+            let held = start(&[&recorded[..at], after, after].concat(), &format!("cut at {at} in the middle"));
+            assert!(held.contains(&"before".to_string()) && held.contains(&"after".to_string()), "{at}: {held:?}");
+            let held = start(&recorded[..at], &format!("cut at {at} at the end"));
+            assert!(held.contains(&"before".to_string()), "{at}: {held:?}");
+        }
+        for at in 0..ends[0] {
+            start(&changed(at, 0xff), &format!("byte {at} of the header changed"));
+            start(&recorded[..at], &format!("header cut at {at}"));
+        }
     }
 
     /// Recording that is turned on in a session recreated without it goes on

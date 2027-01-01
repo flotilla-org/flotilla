@@ -177,7 +177,7 @@ pub fn decode_event(line: &str, prev_time: &mut Duration) -> Result<Event, Strin
 
     let delta_millis = (delta_secs * 1000.0).round() as u64;
     let delta = Duration::from_millis(delta_millis);
-    let abs_time = *prev_time + delta;
+    let abs_time = prev_time.saturating_add(delta);
     *prev_time = abs_time;
 
     if code_str.len() != 1 {
