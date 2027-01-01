@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{ext::IdentExt, DataEnum, DeriveInput, Fields, Ident};
+use syn::{ext::IdentExt, punctuated::Punctuated, DataEnum, DeriveInput, Fields, Ident};
 
 use crate::{
     attrs::{self, refuse, refuse_at, TypeAttrs},
@@ -109,13 +109,14 @@ pub(crate) fn expand(input: &DeriveInput, data: &DataEnum, type_attrs: TypeAttrs
     }
     // Ascending by code, each with the Rust name of the variant carrying it.
     let codes: Vec<(String, String)> = seen.into_iter().map(|(code, variant)| (code, variant.unraw().to_string())).collect();
+    let levels = levels_expr(&data.variants)?;
     if let Some(labels) = labels {
-        return labels_enum(input, labels, &variants, &codes, unknown);
+        return labels_enum(input, labels, &variants, &codes, unknown, &levels);
     }
     if variants.iter().all(|variant| variant.fields.is_none()) {
-        Ok(code_enum(input, &variants, &codes, unknown))
+        Ok(code_enum(input, &variants, &codes, unknown, &levels))
     } else {
-        data_enum(input, &variants, &codes, unknown)
+        data_enum(input, &variants, &codes, unknown, &levels)
     }
 }
 
@@ -158,6 +159,30 @@ fn names_expr(codes: &[(String, String)]) -> TokenStream {
     quote!(&[#(#names),*])
 }
 
+/// `&[("Name", Level::Ok), ..]`: the variants given a level; empty tokens where none is.
+fn levels_expr(variants: &Punctuated<syn::Variant, syn::Token![,]>) -> syn::Result<TokenStream> {
+    let schema = schema();
+    let mut levels = Vec::new();
+    for variant in variants {
+        if let Some(level) = attrs::variant_level(&variant.attrs)? {
+            let name = variant.ident.unraw().to_string();
+            levels.push(quote!((#name, #schema::Level::#level)));
+        }
+    }
+    Ok(if levels.is_empty() { TokenStream::new() } else { quote!(&[#(#levels),*]) })
+}
+
+/// Gives the code column just declared its values' levels.
+fn lay_levels(levels: &TokenStream) -> Option<TokenStream> {
+    (!levels.is_empty()).then(|| quote!(layout.levels(#levels);))
+}
+
+/// The `LEVELS` constant of an enum whose variants have some.
+fn levels_const(levels: &TokenStream) -> Option<TokenStream> {
+    let schema = schema();
+    (!levels.is_empty()).then(|| quote!(const LEVELS: &'static [(&'static str, #schema::Level)] = #levels;))
+}
+
 /// Arms mapping each variant to its code; the unknown variant's is the code it holds, which
 /// `code_of` reads from its field (bound as `unknown`).
 fn code_arms(variants: &[Variant<'_>], unknown: Option<(&Ident, TokenStream)>) -> Vec<TokenStream> {
@@ -197,8 +222,16 @@ fn unknown_code(unknown: Option<&Ident>) -> Option<(&Ident, TokenStream)> {
     unknown.map(|ident| (ident, quote!(#schema::Unknown::code(unknown))))
 }
 
-fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, String)], unknown: Option<&Ident>) -> TokenStream {
+fn code_enum(
+    input: &DeriveInput,
+    variants: &[Variant<'_>],
+    codes: &[(String, String)],
+    unknown: Option<&Ident>,
+    levels: &TokenStream,
+) -> TokenStream {
     let schema = schema();
+    let lay_levels = lay_levels(levels);
+    let levels = levels_const(levels);
     let ident = &input.ident;
     let generics = Generics::new(&input.generics, []);
     let Generics { impl_generics, ty_generics, where_clause } = &generics;
@@ -249,6 +282,7 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
 
             fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                 layout.code(name, <Self as #schema::CodeEnum>::CODES, <Self as #schema::CodeEnum>::NAMES, required);
+                #lay_levels
             }
 
             fn encode(&self, e: &mut #schema::Encoder) -> ::core::result::Result<(), #schema::EncodeError> {
@@ -318,6 +352,7 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
             const COLUMNS: usize = 0;
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #names;
+            #levels
             const DATA: &'static [&'static str] = &[];
             const OPEN: bool = #open;
 
@@ -620,8 +655,10 @@ fn data_enum(
     variants: &[Variant<'_>],
     codes: &[(String, String)],
     unknown: Option<&Ident>,
+    levels: &TokenStream,
 ) -> syn::Result<TokenStream> {
     let schema = schema();
+    let lay_levels = lay_levels(levels);
     let ident = &input.ident;
     let datums = datums(variants, false)?;
     let all_fields = variants.iter().flat_map(|variant| variant.fields.iter().flatten());
@@ -694,6 +731,7 @@ fn data_enum(
                 let tag = if name.is_empty() { "tag" } else { name };
                 const CODES: &[#schema::Code] = #all;
                 layout.code(tag, CODES, #names, required);
+                #lay_levels
                 let datums: ::std::vec::Vec<#schema::DatumColumns> = ::std::vec![#(#layout),*];
                 #(#guards)*
                 layout.expansion(tag, &datums);
@@ -753,7 +791,9 @@ fn labels_enum(
     variants: &[Variant<'_>],
     codes: &[(String, String)],
     unknown: Option<&Ident>,
+    levels: &TokenStream,
 ) -> syn::Result<TokenStream> {
+    let levels = levels_const(levels);
     let schema = schema();
     let ident = &input.ident;
     let datums = datums(variants, true)?;
@@ -857,6 +897,7 @@ fn labels_enum(
             const COLUMNS: usize = 0 #(+ #columns)*;
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #label_names;
+            #levels
             const DATA: &'static [&'static str] = &[#(#names),*];
             const OPEN: bool = #open;
 

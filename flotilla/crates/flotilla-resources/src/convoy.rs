@@ -1147,18 +1147,24 @@ impl ConvoyAttention {
     pub const LAUNCH_PROGRESS_SOURCE: &'static str = "launch-progress";
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, flotilla_schema::Describe)]
 pub enum ConvoyPhase {
     #[default]
+    #[shape(level = "neutral")]
     Pending,
     Active,
+    #[shape(level = "warn")]
     Interrupted,
     Landing,
+    #[shape(level = "ok")]
     Landed,
+    #[shape(level = "critical")]
     Failed,
+    #[shape(level = "neutral")]
     Abandoned,
     /// Ended, where how it ended is not held here: a retired launch restored without its end's
     /// log entry.
+    #[shape(level = "neutral")]
     Ended,
 }
 

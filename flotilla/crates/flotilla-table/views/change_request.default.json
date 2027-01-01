@@ -1,0 +1,48 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "number", "direction": "descending" }
+      ]
+    },
+    "cols": {
+      "hidden": [
+        "resource.name",
+        "service",
+        "head_sha",
+        "failing_since",
+        "made_by",
+        "address",
+        "forge",
+        "forge_kind",
+        "forge_root",
+        "web_url"
+      ]
+    }
+  },
+  "pins": {
+    "cols": {
+      "leading": [
+        "number",
+        "title",
+        "state"
+      ]
+    }
+  },
+  "order": {
+    "cols": [
+      "number",
+      "title",
+      "state",
+      "checks",
+      "review_decision",
+      "mergeable",
+      "scope",
+      "author",
+      "head_branch",
+      "actionable_at_head",
+      "review_requested_from_owner"
+    ]
+  }
+}

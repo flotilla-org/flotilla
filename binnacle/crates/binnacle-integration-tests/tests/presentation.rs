@@ -375,9 +375,9 @@ fn live_changes_while_full_screen_show_and_stay_inline() {
         if *counted.borrow() != 3 {
             return Some(Vec::new());
         }
-        let row = [("name".to_owned(), Wire::Text("alfa-zulu".into()))].into();
+        let row = [("name".to_owned(), Wire::Text("zulu".into()))].into();
         let upsert = Message::Upsert {
-            key: vec![Wire::Text("alfa-zulu".into())],
+            key: vec![Wire::Text("zulu".into())],
             row,
         };
         match source.receive(upsert) {
@@ -391,13 +391,13 @@ fn live_changes_while_full_screen_show_and_stay_inline() {
     };
     let events = vec![char('f'), None, None, char('f'), key(KeyCode::Esc)];
     let (frames, _) = Run::new().run(&mut source, events, options);
-    let has = |frame: &Buffer| lines(frame).iter().any(|l| l.contains("alfa-zulu"));
+    let has = |frame: &Buffer| lines(frame).iter().any(|l| l.contains("zulu"));
     assert!(!has(&frames[1]));
     assert!(lines(&frames[2])[0].contains("Name"), "full screen");
     assert!(has(&frames[2]), "{:#?}", lines(&frames[2]));
     assert!(
         inline_lines(&frames[4], 12)
             .iter()
-            .any(|l| l.contains("alfa-zulu"))
+            .any(|l| l.contains("zulu"))
     );
 }

@@ -6,6 +6,7 @@ use std::ops::{BitOr, BitOrAssign};
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::palette::Level;
 use crate::time::{Zone, absolute, relative};
 use crate::units::{Num, bytes, with_unit};
 use crate::{Timestamp, Value};
@@ -52,6 +53,14 @@ impl Style {
     pub const WARNING: Style = Style(2);
     /// Not settled yet.
     pub const PENDING: Style = Style(4);
+    /// Drawn as what its schema calls good: a category at [`Level::Ok`].
+    pub const OK: Style = Style(8);
+    /// Drawn as wanting a look: a category at [`Level::Warn`].
+    pub const WARN: Style = Style(16);
+    /// Drawn as bad: a category at [`Level::Critical`].
+    pub const CRITICAL: Style = Style(32);
+    /// Drawn as neither good nor bad: a category at [`Level::Neutral`].
+    pub const NEUTRAL: Style = Style(64);
 
     pub fn bits(self) -> u8 {
         self.0
@@ -59,7 +68,7 @@ impl Style {
 
     /// Unknown bits are dropped.
     pub fn from_bits(bits: u8) -> Style {
-        Style(bits & 0b111)
+        Style(bits & 0b111_1111)
     }
 
     pub fn contains(self, other: Style) -> bool {
@@ -68,6 +77,19 @@ impl Style {
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+}
+
+/// The hint a value's level draws with; none for no level.
+impl From<Option<Level>> for Style {
+    fn from(level: Option<Level>) -> Style {
+        match level {
+            None => Style::NONE,
+            Some(Level::Ok) => Style::OK,
+            Some(Level::Warn) => Style::WARN,
+            Some(Level::Critical) => Style::CRITICAL,
+            Some(Level::Neutral) => Style::NEUTRAL,
+        }
     }
 }
 
@@ -109,11 +131,14 @@ pub enum Role {
     TransitionTo,
     /// Values that are colours, for a series or category to take.
     Color,
+    /// Values that are file paths: one too wide for its cell loses its
+    /// middle, not its end.
+    Path,
 }
 
 impl Role {
     /// Every role, `None` first.
-    pub const ALL: [Role; 9] = [
+    pub const ALL: [Role; 10] = [
         Role::None,
         Role::Time,
         Role::State,
@@ -123,6 +148,7 @@ impl Role {
         Role::TransitionFrom,
         Role::TransitionTo,
         Role::Color,
+        Role::Path,
     ];
 
     /// The role a server names; a name this crate does not know is `None`.
@@ -136,6 +162,7 @@ impl Role {
             "transition-from" => Role::TransitionFrom,
             "transition-to" => Role::TransitionTo,
             "color" => Role::Color,
+            "path" => Role::Path,
             _ => Role::None,
         }
     }
@@ -152,6 +179,7 @@ impl Role {
             Role::TransitionFrom => "transition-from",
             Role::TransitionTo => "transition-to",
             Role::Color => "color",
+            Role::Path => "path",
         }
     }
 }

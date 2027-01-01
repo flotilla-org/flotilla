@@ -26,6 +26,7 @@ states! {
     /// A service runs until its retirement is observed.
     pub enum ServiceState => ServiceLabel {
         Running = "ru",
+        #[store(level = "neutral")]
         Retired = "re",
     }
 }

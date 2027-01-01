@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use binnacle_core::{Axis, Grid, Key};
+use binnacle_core::{Axis, Grid, Key, StripItem};
 
+use crate::width::width;
 use crate::{Content, fit_width};
 
 /// An item's starting size.
@@ -18,6 +19,12 @@ pub enum InitialSize {
     /// A column's header and the values in view, as a double-click on its
     /// edge fits it. Rows hold one line, so a row's fit is the default.
     Fit,
+    /// As [`InitialSize::Fit`], up to this many cells, with room in the header
+    /// for the marks of a sort. The room the columns leave goes to those this
+    /// cuts, and is shared again when it or the columns shown change; what a
+    /// column's values want is measured once. A table with no row waits for
+    /// its first. For a row, the default.
+    FitUpTo(f32),
     /// A share of the room the axis has left, equal among the items that
     /// fill, once every item is laid out. An item that already is as large
     /// as its share keeps its size, and an axis that overflows fills nothing.
@@ -49,6 +56,11 @@ pub struct InitialSizes {
     pending: [Pending; 2],
     /// The fits and fills set, by Key.
     computed: [HashMap<Key, f32>; 2],
+    /// The columns that fit up to a limit: the width that shows each whole
+    /// once measured, and its limit.
+    capped: HashMap<Key, (Option<f32>, f32)>,
+    /// What the room was last shared for: its cells, and the columns shown.
+    shared: Option<(f32, Vec<Key>)>,
 }
 
 impl InitialSizes {
@@ -79,10 +91,22 @@ impl InitialSizes {
     /// returns whether any size changed, so the frame wants laying out again.
     /// `content` measures fits through its Cell Renderers.
     pub fn settle(&mut self, grid: &mut Grid, content: &impl Content) -> bool {
-        let mut changed = false;
-        for axis in Axis::ALL {
-            changed |= self.arrive(grid, axis);
-        }
+        let drawn = keys(grid.snapshot().strip(Axis::Cols));
+        self.settle_columns(grid, content, &drawn)
+    }
+
+    /// As [`InitialSizes::settle`], for a host that knows every column shown,
+    /// `columns`: those pinned or scrolled out of view are sized with the rest.
+    pub fn settle_columns(
+        &mut self,
+        grid: &mut Grid,
+        content: &impl Content,
+        columns: &[Key],
+    ) -> bool {
+        let rows = keys(grid.snapshot().strip(Axis::Rows));
+        let mut changed = self.arrive(grid, Axis::Rows, rows);
+        changed |= self.arrive(grid, Axis::Cols, columns.to_vec());
+        changed |= self.share(grid, content, columns);
         let shown: Vec<Option<Key>> = grid
             .snapshot()
             .drawn(Axis::Rows)
@@ -117,16 +141,13 @@ impl InitialSizes {
 
     /// Asks for the Keys of `axis` that have not been asked: fixed sizes are
     /// set now, fits and fills wait.
-    fn arrive(&mut self, grid: &mut Grid, axis: Axis) -> bool {
+    fn arrive(&mut self, grid: &mut Grid, axis: Axis, keys: Vec<Key>) -> bool {
         let a = axis.index();
         let Some(choose) = self.choose[a].as_mut() else {
             return false;
         };
         let pending = &mut self.pending[a];
         let mut changed = false;
-        let keys: Vec<Key> = (grid.snapshot().strip(axis).iter())
-            .filter_map(|item| item.key)
-            .collect();
         for key in keys {
             if !pending.seen.insert(key) {
                 continue;
@@ -140,12 +161,90 @@ impl InitialSizes {
                     }
                 }
                 InitialSize::Fit if axis == Axis::Cols => pending.fits.push(key),
-                InitialSize::Fit => {}
+                InitialSize::FitUpTo(limit) if axis == Axis::Cols => {
+                    self.capped.insert(key, (None, limit));
+                }
+                InitialSize::Fit | InitialSize::FitUpTo(_) => {}
                 InitialSize::Fill => pending.fills.push(key),
             }
         }
         changed
     }
+
+    /// Sizes the columns that fit up to a limit among `columns`, those shown.
+    fn share(&mut self, grid: &mut Grid, content: &impl Content, columns: &[Key]) -> bool {
+        let snapshot = grid.snapshot();
+        let rows: Vec<Key> = (snapshot.drawn(Axis::Rows))
+            .filter_map(|item| item.key)
+            .collect();
+        let gaps = snapshot.gap(Axis::Cols) * columns.len().saturating_sub(1) as f32;
+        let room = snapshot.extent(Axis::Cols) - snapshot.header(Axis::Cols) - gaps;
+        let now = Some((room, columns.to_vec()));
+        if self.capped.is_empty() || rows.is_empty() || self.shared == now {
+            return false;
+        }
+        self.shared = now;
+        let every = columns.len() as u64 == snapshot.count(Axis::Cols);
+        let mut left = room;
+        let mut open: Vec<Open> = Vec::new();
+        for &col in columns {
+            let set = grid.size_override(Axis::Cols, col);
+            let theirs = set.filter(|&size| !self.computed(Axis::Cols, col, size));
+            match self.capped.get_mut(&col).filter(|_| theirs.is_none()) {
+                Some((whole, limit)) => {
+                    let whole = *whole.get_or_insert_with(|| {
+                        // The marks: a sort's arrow, and its rank among several keys.
+                        let header = width(&content.column_header(col)) + 2;
+                        fit_width(content, &rows, col).max(header) as f32
+                    });
+                    let size = whole.min(limit.min(room.max(1.0)));
+                    left -= size;
+                    open.push(Open { col, whole, size });
+                }
+                None => left -= set.unwrap_or(grid.default_size(Axis::Cols)),
+            }
+        }
+        // With columns not known yet, the axis has no room to give.
+        if every {
+            widen(&mut open, left.floor());
+        }
+        let mut changed = false;
+        for Open { col, size, .. } in open {
+            if grid.size_override(Axis::Cols, col) != Some(size) {
+                compute(grid, &mut self.computed, Axis::Cols, col, size);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// A column that fits up to a limit, being sized.
+struct Open {
+    col: Key,
+    /// The width that shows it whole.
+    whole: f32,
+    size: f32,
+}
+
+/// Shares `left` cells evenly among the columns that are cut.
+fn widen(open: &mut [Open], mut left: f32) {
+    loop {
+        let cut = open.iter().filter(|col| col.size < col.whole).count();
+        if cut == 0 || left < 1.0 {
+            return;
+        }
+        let each = (left / cut as f32).floor().max(1.0);
+        for col in open.iter_mut().filter(|col| col.size < col.whole) {
+            let more = each.min(col.whole - col.size).min(left);
+            col.size += more;
+            left -= more;
+        }
+    }
+}
+
+fn keys(items: &[StripItem]) -> Vec<Key> {
+    items.iter().filter_map(|item| item.key).collect()
 }
 
 /// Sets `size` on the item as a Size Override, recording it as computed.

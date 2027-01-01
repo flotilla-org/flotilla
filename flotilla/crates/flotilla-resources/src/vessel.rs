@@ -5,16 +5,23 @@ use serde::{Deserialize, Serialize};
 pub const ACTUATOR_SOURCE_ROOT_ANNOTATION: &str = "flotilla.work/actuator-source-root";
 
 /// What a vessel is doing, judged from its launch and its crew's sessions; stored nowhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, flotilla_schema::Describe)]
 pub enum VesselPhase {
+    #[shape(level = "neutral")]
     Pending,
+    #[shape(level = "warn")]
     Provisioning,
+    #[shape(level = "ok")]
     Ready,
+    #[shape(level = "warn")]
     Interrupted,
+    #[shape(level = "warn")]
     Lost,
+    #[shape(level = "critical")]
     Failed,
     /// Ended on purpose: its lease was given back. No stored record holds it; the engine's
     /// reading is its only source.
+    #[shape(level = "neutral")]
     Released,
 }
 

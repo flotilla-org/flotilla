@@ -163,6 +163,10 @@ pub fn style_names(style: Style) -> String {
         (Style::DIM, "dim"),
         (Style::WARNING, "warning"),
         (Style::PENDING, "pending"),
+        (Style::OK, "ok"),
+        (Style::WARN, "warn"),
+        (Style::CRITICAL, "critical"),
+        (Style::NEUTRAL, "neutral"),
     ]
     .into_iter()
     .filter(|&(flag, _)| style.contains(flag))

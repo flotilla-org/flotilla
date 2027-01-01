@@ -56,6 +56,7 @@ impl<E: StateData> Columns for State<E> {
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         layout.field(name, true, |layout| {
             layout.code(name, E::CODES, E::NAMES, required);
+            layout.levels(E::LEVELS);
             layout.role("state");
             Timestamp::layout(layout, &Layout::join(name, "since"), required);
             layout.role("since");

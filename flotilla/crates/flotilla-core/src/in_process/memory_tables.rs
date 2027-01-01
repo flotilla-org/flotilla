@@ -35,16 +35,22 @@ pub trait MemoryTable: Send + Sync {
 /// A column beside the key: its name, its type, whether every row has it, and its title.
 pub(super) type Column = (&'static str, ColumnType, bool, &'static str);
 
+/// Declares a column holding an enum, as the enum describes itself.
+pub(super) type State = (&'static str, fn(&mut Layout, &str, bool));
+
 /// The layout of table `name`, keyed by the text column `key` and with `columns` beside it, those
-/// `addresses` names holding addresses.
-pub(super) fn layout(name: &'static str, key: &'static str, columns: &[Column], addresses: &[&str]) -> Layout {
+/// `addresses` names holding addresses and each of `states` its enum's values.
+pub(super) fn layout(name: &'static str, key: &'static str, columns: &[Column], addresses: &[&str], states: &[State]) -> Layout {
     let mut layout = Layout::description(name);
     layout.key(|layout| {
         layout.column(key, ColumnType::Text, true);
         layout.property("title", json!("Name"));
     });
     for (name, ty, required, title) in columns {
-        layout.column(name, ty.clone(), *required);
+        match states.iter().find(|(state, _)| state == name) {
+            Some((_, describe)) => describe(&mut layout, name, *required),
+            None => layout.column(name, ty.clone(), *required),
+        }
         layout.property("title", json!(title));
         if addresses.contains(name) {
             layout.address();

@@ -139,6 +139,9 @@ pub enum Described {
     Link { table: &'static str, fields: &'static [(&'static str, &'static str)] },
     /// The column takes `role`, such as a card's `caption` or `badge`.
     Role { column: &'static str, role: &'static str },
+    /// What the column is headed, where its name does not say it well: a column is otherwise headed
+    /// by its name.
+    Heading { column: &'static str, title: &'static str },
     /// The reference column names the row's parent: the `table` row whose `key` holds the
     /// column's name, so the key reaches the table serving the parent's subject.
     Parent { column: &'static str, table: &'static str, key: &'static str },
@@ -387,6 +390,18 @@ pub(crate) fn heading(name: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
+/// How well or badly a state stands, given beside the state's own declaration
+/// (`#[store(level = "warn")]`, or `#[shape(level = "warn")]` on a described enum's variant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Ok,
+    Warn,
+    Critical,
+    /// Over, or not begun: nothing to look at.
+    Neutral,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct ColumnDef {
     pub name: String,
@@ -394,6 +409,10 @@ pub struct ColumnDef {
     pub nullable: bool,
     /// Enum values and their Rust variant names (ascending code order for stored enums).
     pub categories: Vec<(String, String)>,
+    /// How well or badly a value stands, by its variant's name, for a surface to draw it by; a
+    /// value without one is ordinary. Storage reads none of it.
+    #[heap(with = held::flat)]
+    pub levels: Vec<(&'static str, Level)>,
     /// Logical target table of a reference; identities without a static kind target
     /// the shared resource identity table.
     pub reference: Option<String>,
@@ -415,7 +434,16 @@ impl ColumnDef {
     }
 
     pub fn new(name: impl Into<String>, ty: ColumnType, nullable: bool) -> Self {
-        Self { name: name.into(), ty, nullable, categories: Vec::new(), reference: None, address: false, properties: Default::default() }
+        Self {
+            name: name.into(),
+            ty,
+            nullable,
+            categories: Vec::new(),
+            levels: Vec::new(),
+            reference: None,
+            address: false,
+            properties: Default::default(),
+        }
     }
 
     pub fn add_role(&mut self, role: &str) {

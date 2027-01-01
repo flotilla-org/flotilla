@@ -9,7 +9,7 @@ use flotilla_address::Address;
 use crate::{
     code::Code,
     codec::{DecodeError, Decoder, EncodeError, Encoder},
-    descriptor::{ColumnType, TableSet},
+    descriptor::{ColumnType, Level, TableSet},
     history::Labelled,
     layout::Layout,
     state::StateDelta,
@@ -103,6 +103,8 @@ pub trait StateData: Labelled + Sized {
     const CODES: &'static [Code];
     /// The Rust name of each label, in the order of [`StateData::CODES`].
     const NAMES: &'static [&'static str];
+    /// The labels given a level, by name.
+    const LEVELS: &'static [(&'static str, Level)] = &[];
     /// The data's names in declaration order; empty for a code enum.
     const DATA: &'static [&'static str];
     /// Whether a label outside [`StateData::CODES`] decodes, to the enum's `Unknown` variant.
