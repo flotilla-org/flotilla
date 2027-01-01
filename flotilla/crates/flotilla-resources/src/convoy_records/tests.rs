@@ -373,6 +373,11 @@ fn a_person_is_told_whom_it_happened_to() {
             "why",
             "fixer ended, and lost a checkout with its vessel",
         ),
+        (
+            Fact::CheckoutKept { convoy: of(), host: "kiwi".into(), checkout: "demo-work".into() },
+            "why",
+            "fixer ended, but not all it used could be removed",
+        ),
     ] {
         assert_eq!(told(fact, reason, &convoy), line);
     }

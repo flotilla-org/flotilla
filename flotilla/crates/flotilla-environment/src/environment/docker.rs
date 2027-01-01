@@ -234,6 +234,8 @@ const CONTAINER_EVENTS: &[&str] = &[
     "--filter",
     "event=oom",
     "--filter",
+    "event=start",
+    "--filter",
     "event=destroy",
     "--format",
     "{{index .Actor.Attributes \"flotilla.environment\"}}",
@@ -929,6 +931,21 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
                 reason: super::UnknownReason::ProviderApiError { message },
             }),
         }
+    }
+
+    #[cfg(unix)]
+    async fn ended(&self) {
+        let changes = self.inner.changes.subscribe();
+        self.inner.follow_containers();
+        let has_ended = || async {
+            let status = look(self.inner.runner.as_ref(), &["inspect", "--format", "{{.State.Status}}", &self.backing_id]).await;
+            match status {
+                Ok(status) => matches!(status.trim(), "paused" | "exited" | "removing" | "dead"),
+                // Docker holds it no more.
+                Err(error) => error.to_lowercase().contains("no such"),
+            }
+        };
+        super::until_ended(changes, &self.id, has_ended).await
     }
 
     async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {

@@ -189,6 +189,11 @@ impl PathProbe {
         Self { program: "opencode", path: "/usr/bin/opencode".into(), answer: watch::channel(ProbeAnswer::Found).1 }
     }
 
+    /// cleat's, there, which no test runs.
+    pub fn cleat() -> Self {
+        Self { program: "cleat", path: "/usr/bin/cleat".into(), answer: watch::channel(ProbeAnswer::Found).1 }
+    }
+
     /// Claude Code's, which no test runs.
     pub fn claude(answer: watch::Receiver<ProbeAnswer>) -> Self {
         Self { program: "claude", path: CLAUDE.into(), answer }

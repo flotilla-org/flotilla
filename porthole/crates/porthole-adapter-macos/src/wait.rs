@@ -4,9 +4,8 @@ use std::time::{Duration, Instant};
 
 use porthole_core::{
     ErrorCode, PortholeError,
-    element::Stopped,
     surface::SurfaceInfo,
-    wait::{LastObserved, WAIT_SAMPLE_INTERVAL, WaitCondition, WaitOutcome, WaitTimeout},
+    wait::{LastObserved, WAIT_SAMPLE_INTERVAL, WaitCondition, WaitOutcome, WaitTimeout, until_present},
 };
 use regex::Regex;
 use tokio::time::sleep;
@@ -66,7 +65,7 @@ pub async fn wait(
                 sleep(WAIT_SAMPLE_INTERVAL).await;
             }
         }
-        WaitCondition::Element { selector } => until_present(|| elements::present(adapter, surface, selector), start, deadline).await,
+        WaitCondition::Element { selector } => until_present(|| elements::present(adapter, surface, selector), deadline).await,
         WaitCondition::Stable { window_ms, threshold_pct } => {
             let mut last_fp = sample_fingerprint(adapter, surface).await.map_err(|e| timeout_from_err(start, e))?;
             let mut last_change_at = Instant::now();
@@ -116,27 +115,6 @@ pub async fn wait(
                 }
             }
         }
-    }
-}
-
-/// A window often can't be read while it changes, so a failed read is not the end of the wait.
-async fn until_present<R: Future<Output = Result<bool, Stopped>>>(
-    mut read: impl FnMut() -> R,
-    start: Instant,
-    deadline: Instant,
-) -> Result<WaitOutcome, WaitTimeout> {
-    loop {
-        let present = read().await.ok();
-        if present == Some(true) {
-            return Ok(outcome("element", start));
-        }
-        if Instant::now() >= deadline {
-            return Err(WaitTimeout {
-                last_observed: LastObserved::Element { present },
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            });
-        }
-        sleep(WAIT_SAMPLE_INTERVAL).await;
     }
 }
 
@@ -193,32 +171,4 @@ async fn sample_fingerprint(adapter: &MacOsAdapter, surface: &SurfaceInfo) -> Re
     let shot = capture::screenshot(adapter, surface).await?;
     Fingerprint::from_png(&shot.png_bytes)
         .map_err(|e| PortholeError::new(ErrorCode::CapabilityMissing, format!("frame decode failed: {e}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unreadable() -> Result<bool, Stopped> {
-        Err(PortholeError::new(ErrorCode::InternalError, "the window changed").into())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_element_may_take_a_moment_and_the_window_be_unreadable_meanwhile() {
-        let mut reads = [Ok(false), unreadable(), Ok(true)].into_iter();
-        let now = Instant::now();
-        let waited = until_present(|| std::future::ready(reads.next().unwrap()), now, now + Duration::from_secs(3600)).await;
-        assert_eq!(waited.unwrap().condition, "element");
-        assert!(reads.next().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_wait_that_runs_out_says_whether_the_window_could_be_read() {
-        for (read, present) in [(Ok(false), Some(false)), (unreadable(), None)] {
-            let mut read = Some(read);
-            let now = Instant::now();
-            let waited = until_present(|| std::future::ready(read.take().unwrap()), now, now).await;
-            assert_eq!(waited.unwrap_err().last_observed, LastObserved::Element { present });
-        }
-    }
 }

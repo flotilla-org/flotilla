@@ -259,9 +259,12 @@ impl Vcs for DummyVcs {
         if self.runner.path_exists(path).await? {
             if self.recorded(path) && (self.dirty(path) || self.unpushed(path)) {
                 saved = Some(format!("refs/flotilla/abandoned/{}/{}", context.owner, context.checkout));
-                self.fleet.count(Counter::CheckoutsSaved);
             }
             self.run(&["mv", "--", target, &aside]).await?;
+            // Nothing is saved from a vessel that refuses the move, as one whose link is down does.
+            if saved.is_some() {
+                self.fleet.count(Counter::CheckoutsSaved);
+            }
         }
         if self.runner.path_exists(Path::new(&aside)).await? {
             let mut failed = self.fleet.checkouts.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -458,8 +461,56 @@ mod host_tests {
     use flotilla_config::{dummy_fleet::DummyFleetConfig, ConfigStore};
     use flotilla_discovery_api::EnvironmentAssertion;
     use flotilla_environment::environment::dummy::DummyCommandRunner;
+    use flotilla_provider_runtime::{CommandRewrite, RefusableCall};
 
     use super::*;
+
+    /// A vessel's runner whose link is down for its first `refused` moves.
+    struct Silent {
+        vessel: DummyCommandRunner,
+        refused: std::sync::atomic::AtomicU64,
+    }
+
+    #[async_trait]
+    impl CommandRewrite for Silent {
+        const REFUSED: &'static [RefusableCall] = &[];
+
+        fn inner(&self) -> &dyn CommandRunner {
+            &self.vessel
+        }
+
+        async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if cmd == "mv" && self.refused.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok() {
+                return Err("operation was canceled".into());
+            }
+            Ok((cmd.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()))
+        }
+    }
+
+    // A removal tried again and again in a vessel that does not answer saves its work once, when it does.
+    #[tokio::test]
+    async fn work_is_saved_once_however_often_its_vessel_did_not_answer() {
+        let directory = tempfile::tempdir().expect("configuration");
+        let config = ConfigStore::with_base(directory.path().to_path_buf());
+        let fleet = DummyFleet::new(DummyFleetConfig {
+            vcs: flotilla_config::dummy_fleet::DummyVcsConfig { unpushed_rate: 1.0, ..Default::default() },
+            ..DummyFleetConfig::default()
+        });
+        let factory = DummyVcsFactory { fleet: Arc::clone(&fleet) };
+        let runner = Arc::new(Silent { vessel: DummyCommandRunner::default(), refused: 3.into() });
+        let root = ExecutionEnvironmentPath::new("/workspace/fleet");
+        let vcs = factory.probe(&vessel_bag("one"), &config, &root, runner).await.unwrap_or_else(|_| panic!("claimed"));
+        let (branch, target) = ("dummy/convoy/aide", "/workspace/aide");
+        vcs.materialise_checkout(branch, Some("main"), target, "test").await.expect("worktree");
+        let context = RemovalContext { owner: "convoy-aide", checkout: "aide", merged_head: None, keeper: None };
+        for _ in 0..3 {
+            vcs.remove_materialised_checkout(branch, target, &context).await.expect_err("it does not answer");
+            assert_eq!(fleet.snapshot().checkouts_saved, 0);
+        }
+        vcs.remove_materialised_checkout(branch, target, &context).await.expect("removal");
+        assert_eq!(fleet.snapshot().checkouts_saved, 1);
+    }
 
     // On a host, the dummy VCS claims a repository on the dummy forge, named by the
     // remote its record gives, and nothing else; its checkouts are directories there.
