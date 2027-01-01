@@ -86,11 +86,13 @@ pub(crate) fn header_extent(path: &Path) -> Result<(u64, u64), CastError> {
 /// An open cast file, read line by line.
 struct CastFile {
     reader: BufReader<File>,
+    /// Its first line.
+    header: Vec<u8>,
     /// As it was opened. It only grows, unless it is discarded.
     bounds: Bounds,
     /// The offset of the next line.
     pos: u64,
-    line: String,
+    line: Vec<u8>,
 }
 
 impl CastFile {
@@ -98,17 +100,17 @@ impl CastFile {
     fn open(path: &Path) -> Result<Self, CastError> {
         let file = File::open(path).map_err(|e| CastError::Read(format!("open {path:?}: {e}")))?;
         let mut reader = BufReader::new(file);
-        let mut line = String::new();
-        reader.read_line(&mut line).map_err(|e| CastError::Read(format!("read header: {e}")))?;
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).map_err(|e| CastError::Read(format!("read header: {e}")))?;
         let len = reader.get_ref().metadata().map_err(|e| CastError::Read(format!("metadata {path:?}: {e}")))?.len();
         // Only a discard empties a recording.
         if line.is_empty() || len < line.len() as u64 {
             return Err(CastError::discarded_while_read());
         }
-        let header = crate::asciicast::decode_header(line.trim()).ok();
+        let header = std::str::from_utf8(&line).ok().and_then(|line| crate::asciicast::decode_header(line.trim()).ok());
         let start = header.and_then(|header| header.cleat).map_or(0, |cleat| cleat.starts_at);
         let bounds = Bounds { start, end: start + len };
-        Ok(Self { reader, bounds, pos: start + line.len() as u64, line })
+        Ok(Self { reader, bounds, pos: start + line.len() as u64, header: line, line: Vec::new() })
     }
 
     fn open_at(path: &Path, offset: u64) -> Result<Self, CastError> {
@@ -124,10 +126,10 @@ impl CastFile {
     /// Read the next line and return the offset it starts at.
     fn next_line(&mut self) -> Result<Option<u64>, CastError> {
         self.line.clear();
-        let read = self.reader.read_line(&mut self.line).map_err(|e| CastError::Read(format!("read line: {e}")))?;
-        if !self.line.ends_with('\n') {
+        let read = self.reader.read_until(b'\n', &mut self.line).map_err(|e| CastError::Read(format!("read line: {e}")))?;
+        if !self.line.ends_with(b"\n") {
             let len = self.reader.get_ref().metadata().map_err(|e| CastError::Read(format!("read line: {e}")))?.len();
-            if self.bounds.start + len < self.bounds.end {
+            if self.bounds.start + len < self.bounds.end && !self.keeps_its_header()? {
                 return Err(CastError::discarded_while_read());
             }
         }
@@ -136,12 +138,25 @@ impl CastFile {
         Ok((read > 0).then_some(start))
     }
 
-    /// Read the next event whose line starts before `end`. Malformed lines are
-    /// skipped.
+    /// Whether a file that grew shorter still starts with the header it was opened with: then only
+    /// an entry that was not finished has been cut off its end. A discard writes another header.
+    fn keeps_its_header(&mut self) -> Result<bool, CastError> {
+        let failed = |e| CastError::Read(format!("read header again: {e}"));
+        let at = self.reader.stream_position().map_err(failed)?;
+        self.reader.seek(SeekFrom::Start(0)).map_err(failed)?;
+        let mut header = Vec::new();
+        self.reader.read_until(b'\n', &mut header).map_err(failed)?;
+        self.reader.seek(SeekFrom::Start(at)).map_err(failed)?;
+        Ok(header == self.header)
+    }
+
+    /// Read the next event whose line starts before `end`. Malformed lines, such
+    /// as a full disk or a crash leaves, are skipped, whatever bytes they hold.
     fn next_event(&mut self, end: u64, prev_time: &mut Duration) -> Result<Option<(u64, Event)>, CastError> {
         while self.pos < end {
             let Some(start) = self.next_line()? else { break };
-            if let Ok(event) = decode_event(self.line.trim_end(), prev_time) {
+            let event = std::str::from_utf8(&self.line).ok().and_then(|line| decode_event(line.trim_end(), prev_time).ok());
+            if let Some(event) = event {
                 return Ok(Some((start, event)));
             }
         }

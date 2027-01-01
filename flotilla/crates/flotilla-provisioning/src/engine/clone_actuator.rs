@@ -68,13 +68,22 @@ pub enum CloneFailure {
     Other,
 }
 
+/// Whether `message`, an error's or a program's, says that a disk is full.
+pub(super) fn disk_full(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["no space left on device", "disk quota exceeded", "no storage space", "not enough space on the disk", "database or disk is full"]
+        .iter()
+        .any(|sign| message.contains(sign))
+}
+
 /// Why `message`, a clone's or an inspection's error, failed.
 pub fn classify(message: &str) -> CloneFailure {
+    if disk_full(message) {
+        return CloneFailure::DiskFull;
+    }
     let message = message.to_ascii_lowercase();
     let any = |needles: &[&str]| needles.iter().any(|needle| message.contains(needle));
-    if any(&["no space left on device", "disk quota exceeded"]) {
-        CloneFailure::DiskFull
-    } else if any(&["already exists but is not a reusable clone", "already exists with origin", "does not appear to be a git repository"]) {
+    if any(&["already exists but is not a reusable clone", "already exists with origin", "does not appear to be a git repository"]) {
         CloneFailure::Misconfigured
     } else if any(&[
         "repository not found",
