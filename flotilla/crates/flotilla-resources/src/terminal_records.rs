@@ -26,6 +26,7 @@ use flotilla_protocol::{result_set::CleatEndpoint, ConfiguredResourceLimits, Lif
 
 pub use crate::clone_records::launched;
 use crate::{
+    background_runs::BackgroundRuns,
     launch_observations::{Observations, Observed},
     permission_asks::PermissionAsks,
     ScreenObstruction, Selector, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief, TerminalOccupancy,
@@ -304,6 +305,8 @@ pub struct TerminalObservation {
     pub daemon_unreachable: Option<String>,
     /// The permission prompts open there, as the harness's hooks tell of them (#6005).
     pub asks: PermissionAsks,
+    /// What its agent left running as its last turn ended, until its next one (#6114).
+    pub own_runs: Option<BackgroundRuns>,
 }
 
 impl TerminalObservation {

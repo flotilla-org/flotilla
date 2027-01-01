@@ -8,6 +8,7 @@ use std::sync::Arc;
 use flotilla_protocol::{AgentEventType, AgentHookEvent};
 use flotilla_resources::{
     agent_activity::PERMISSION_REQUEST,
+    background_runs::BackgroundRuns,
     lifecycle_reads::{LifecycleReads, TerminalsOnly},
     terminal_records::TerminalRecords,
     TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -32,6 +33,17 @@ pub(crate) fn observe_hook_attention(
         observation.observe_attention(attention);
     });
     Ok(())
+}
+
+/// Takes `event`, a hook of terminal launch `launch`, into what its agent left running as its turn ended
+/// (#6114).
+pub(crate) fn observe_own_runs(terminals: &dyn TerminalRecords, launch: &str, event: &AgentHookEvent) {
+    let now = flotilla_resources::clock::now();
+    let held = terminals.observations().get(launch).and_then(|observation| observation.own_runs);
+    let left = BackgroundRuns::after(held.clone(), event, now);
+    if left != held {
+        terminals.observations().update(launch, |observation| observation.own_runs = left);
+    }
 }
 
 /// Takes `event`, a hook of terminal launch `launch`, into the permission prompts open there

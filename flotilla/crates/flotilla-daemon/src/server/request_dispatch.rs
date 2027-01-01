@@ -830,6 +830,7 @@ async fn agent_hook(
     if let Some((daemon, launch)) = daemon.as_ref().zip(launch.as_ref().ok().and_then(Option::as_ref)) {
         let terminals = daemon.lifecycle_reads();
         let terminals = terminals.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::HOOKS)?;
+        crate::agent_attention::observe_own_runs(terminals, &launch.name, &event);
         answered = crate::agent_attention::observe_asks(terminals, &launch.name, &mut event);
     }
     if let Some((daemon, primitives)) = daemon.as_ref().zip(primitives) {
