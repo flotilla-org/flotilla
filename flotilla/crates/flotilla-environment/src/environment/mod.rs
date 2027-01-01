@@ -648,6 +648,11 @@ pub trait EnvironmentProvider: Send + Sync {
     fn declarations(&self) -> Option<futures::stream::BoxStream<'static, ()>> {
         None
     }
+    /// Each message says this provider may have room for an environment it had none for; none for
+    /// a provider that reports no room.
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        None
+    }
     async fn prepare(
         &self,
         spec: &flotilla_resources::EnvironmentSpec,

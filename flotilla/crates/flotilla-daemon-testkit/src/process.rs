@@ -257,6 +257,10 @@ impl EnvironmentProvider for Vendor {
         self.0.declarations()
     }
 
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        self.0.room_reports()
+    }
+
     async fn prepare(
         &self,
         spec: &flotilla_resources::EnvironmentSpec,

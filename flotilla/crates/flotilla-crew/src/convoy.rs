@@ -350,6 +350,14 @@ impl ConvoyReconciler {
             .map_err(ResourceError::other)
     }
 
+    async fn room_waits(&self, convoy: &ConvoyRead, launches: &[VesselRecord]) -> Result<BTreeMap<String, String>, ResourceError> {
+        let (reads, convoy, launches) = (Arc::clone(&self.lifecycle_reads), convoy.clone(), launches.to_vec());
+        tokio::task::spawn_blocking(carry(move || flotilla_resources::vessel_records::room_waits(reads.as_ref(), &convoy, &launches)))
+            .await
+            .map_err(|error| ResourceError::other(format!("read what the convoy's vessels wait for: {error}")))?
+            .map_err(ResourceError::other)
+    }
+
     /// Notes and traces each repository of `convoy` whose change request landed on a target other
     /// than the one it declared, as its checkout's landing evidence shows. Nothing decides on it:
     /// it explains the convoy until its notes are dropped, and the trace keeps it.
@@ -593,7 +601,12 @@ impl ConvoyReconciler {
         let waiting = WaitingWork::of(convoy, &launches);
         let hosts = waiting.iter().map(|work| work.decision.target_host.reference.as_str().to_owned()).collect();
         memory.note_evidence(convoy.name(), Host::API_PATHS.kind, hosts);
-        let capacity = self.capacity(&waiting).await?;
+        let mut capacity = self.capacity(&waiting).await?;
+        // A leased vessel its provider has no room for waits as well (#6089).
+        let refused = self.room_waits(convoy, &launches).await?;
+        if !refused.is_empty() {
+            capacity.reason = Some(capacity.reason.into_iter().chain(refused.into_values()).collect::<Vec<_>>().join("\n"));
+        }
         self.note_capacity(convoy, capacity.reason.as_ref(), now).map_err(ResourceError::other)?;
         let look_again = capacity.until.map(|until| until.signed_duration_since(now).to_std().unwrap_or_default());
         if capacity.reason.is_some() && !has_vessel(&launches) {

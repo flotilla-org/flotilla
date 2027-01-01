@@ -152,7 +152,14 @@ impl Daemon {
         let _turn = turn.lock().await;
         let Weighing { refusals, aside } = self.weigh(provider, &request.into()).await?;
         if let Some(refusal) = refusals.into_iter().next() {
-            return Err(refusal.error.into());
+            // One that no environment's end would change is not a quota to wait on.
+            return Err(match refusal.error {
+                ProtocolError::QuotaExhausted { reason } if refusal.lasting => {
+                    ProtocolError::Refused { reason: format!("{reason}; it could never fit, however long it waited") }
+                }
+                error => error,
+            }
+            .into());
         }
         let name = Name { provider: provider.to_owned(), holder: request.holder() };
         let provisioning = |bytes| Provisioning { machine: root.to_owned(), name, bytes, devices: request.devices.clone() };

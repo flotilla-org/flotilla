@@ -4905,6 +4905,7 @@ mod tests {
         vessel.phase = VesselPhase::Ready;
         vessel.limits = Some(limits.clone());
         vessel.environment = Some(EnvironmentRecord {
+            room_wait: None,
             name: "env-work".into(),
             home: OWN_HOME.into(),
             spec: EnvironmentSpec::default(),

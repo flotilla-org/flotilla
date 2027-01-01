@@ -15,7 +15,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
 };
 use drydock_protocol::*;
 use rigging_process::helper::Helper;
@@ -111,6 +111,8 @@ pub struct Inner {
     dialer: Arc<dyn crate::agent::SshDialer>,
     builds: Arc<dyn AgentBuilds>,
     exposures: crate::exposures::Exposures,
+    /// The instances a provision gave its room back on, for `/v1/room`.
+    room: tokio::sync::broadcast::Sender<String>,
     staging: crate::staging::Staging,
     /// Held by [`holder`], so two first provisions of a label share one key
     /// and provisions of other labels never wait on it.
@@ -456,6 +458,7 @@ impl Daemon {
             placements,
             unavailable,
             exposures: crate::exposures::Exposures::new(weak.clone(), run, keys.clone(), guest, timing),
+            room: tokio::sync::broadcast::channel(16).0,
             keys,
             resolver,
             #[cfg(unix)]
@@ -688,6 +691,7 @@ impl Daemon {
     /// shared router. Each request comes with its caller's [`scope::Scoped`].
     fn router(self: &Arc<Self>) -> Router {
         Router::new()
+            .route("/v1/room", get(room_route))
             .route("/v1/providers/{provider}/launch", post(launch_route))
             .route("/v1/providers/{provider}/prepare", post(prepare_route))
             .route("/v1/providers/{provider}/environments/{id}/shell", post(shell_route))
@@ -1128,9 +1132,22 @@ impl ProviderApi for Daemon {
             false => None,
         };
         let request = &self.chosen(p, request)?;
-        let _reserved = self.fits(p, request).await?;
+        let reserved = self.fits(p, request).await?;
         let keyed = self.keyed(p, request).await?;
-        let provisioned = self.invalidating(p, self.runtime(p)?.provision(p, keyed.as_ref().unwrap_or(request)).await).await?;
+        let provisioned = self.invalidating(p, self.runtime(p)?.provision(p, keyed.as_ref().unwrap_or(request)).await).await;
+        // What was set aside for a provision that failed is free again, and no
+        // event says so. One its vendor had no room for frees nothing.
+        let provisioned = match provisioned {
+            Ok(provisioned) => provisioned,
+            Err(error) => {
+                let full = matches!(error.error, Error::Protocol(ProtocolError::QuotaExhausted { .. }));
+                if reserved.is_some() && !full {
+                    drop(reserved);
+                    let _ = self.room.send(p.to_owned());
+                }
+                return Err(error);
+            }
+        };
         if self.uploads(p) {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
             let left = |error| ProvisionError::made(error, p, &environment.id);
@@ -1384,6 +1401,15 @@ async fn launch_route(
 ) -> Result<Json<Environment>, ProvisionAnswer> {
     Ok(Json(scoped.launch(&p, &o).await?))
 }
+async fn room_route(Extension(scoped): Extension<scope::Scoped>) -> impl axum::response::IntoResponse {
+    use futures::StreamExt;
+    let lines = scoped.room().map(|record| {
+        let mut line = serde_json::to_vec(&record).expect("wire record serializes");
+        line.push(b'\n');
+        Ok::<_, std::io::Error>(line)
+    });
+    ([(axum::http::header::CONTENT_TYPE, "application/x-ndjson")], axum::body::Body::from_stream(lines))
+}
 async fn shell_route(
     Extension(scoped): Extension<scope::Scoped>,
     ApiPath((p, id)): ApiPath<(String, String)>,
@@ -1432,6 +1458,31 @@ impl Daemon {
             }
             std::future::pending::<()>().await;
         })
+    }
+    /// A record each time an environment of any caller is gone, or a failed
+    /// provision gave back what was set aside for it.
+    fn room_stream(&self) -> futures::stream::BoxStream<'static, RoomFreed> {
+        use futures::{StreamExt, stream::BoxStream};
+        let mut streams: Vec<BoxStream<'static, RoomFreed>> = self
+            .hosts
+            .iter()
+            .map(|host| Box::pin(gone(host.handle.client.clone())) as BoxStream<'static, _>)
+            .collect();
+        let mut failed = self.room.subscribe();
+        streams.push(Box::pin(async_stream::stream! {
+            loop {
+                match failed.recv().await {
+                    Ok(provider) => yield RoomFreed { provider },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
+        let mut stopping = self.stopping.subscribe();
+        let stopped = async move {
+            let _ = stopping.wait_for(|stopping| *stopping).await;
+        };
+        Box::pin(futures::stream::select_all(streams).take_until(stopped))
     }
     fn observation_stream(&self, since: Option<&str>) -> crate::api::ObservationStream {
         use futures::{StreamExt, stream::BoxStream};
@@ -1517,6 +1568,51 @@ impl Daemon {
                 yield Ok(record);
             }
         })
+    }
+}
+
+/// A record for each environment of one host that is gone, by its events, or
+/// by a snapshot after a gap no longer listing one seen before.
+fn gone(host: crate::runtime::Runtime) -> impl futures::Stream<Item = RoomFreed> {
+    use futures::StreamExt;
+    async_stream::stream! {
+        let mut known: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            if let Ok(mut records) = ProviderApi::observe(&host, cursor.as_deref()).await {
+                while let Some(Ok(record)) = records.next().await {
+                    match record {
+                        ObserveRecord::Event { event } => {
+                            cursor = Some(event.cursor);
+                            let environment = (event.provider, event.id);
+                            if matches!(event.event, EventKind::Gone { .. }) {
+                                known.remove(&environment);
+                                yield RoomFreed { provider: environment.0 };
+                            } else if matches!(event.event, EventKind::Created | EventKind::Running { .. }) {
+                                known.insert(environment);
+                            }
+                        }
+                        ObserveRecord::Snapshot { cursor: next, environments, unavailable_providers } => {
+                            cursor = Some(next);
+                            let listed: BTreeSet<_> = environments
+                                .into_iter()
+                                .filter(|row| !matches!(row.state, Observation::Gone { .. }))
+                                .map(|row| (row.provider, row.id))
+                                .collect();
+                            let (kept, missing): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut known)
+                                .into_iter()
+                                .partition(|environment| listed.contains(environment) || unavailable_providers.contains_key(&environment.0));
+                            known = kept;
+                            known.extend(listed);
+                            for (provider, _) in missing {
+                                yield RoomFreed { provider };
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 }
 

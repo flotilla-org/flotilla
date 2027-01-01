@@ -238,6 +238,9 @@ pub struct DummyEnvironmentProvider {
     /// does the rest, as a drydockd does.
     making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
+    /// The backings the vendor's machine holds at once; any number while none.
+    room: Mutex<Option<u64>>,
+    room_reports: tokio::sync::broadcast::Sender<()>,
     exiting: Mutex<Option<String>>,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     losing_answer: Arc<Mutex<Option<LaunchAnswer>>>,
@@ -260,6 +263,8 @@ impl DummyEnvironmentProvider {
             handles: Mutex::new(HashMap::new()),
             making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
+            room: Mutex::default(),
+            room_reports: tokio::sync::broadcast::channel(8).0,
             exiting: Mutex::default(),
             holding_directories: Arc::default(),
             losing_answer: Arc::default(),
@@ -492,12 +497,36 @@ impl DummyEnvironmentProvider {
             cleanup(handle.id.as_str());
         }
         self.changed(&handle.id);
+        let _ = self.room_reports.send(());
         true
     }
 
     fn changed(&self, id: &EnvironmentId) {
         // No receiver is no one to tell.
         let _ = self.changes.send(Some(id.clone()));
+    }
+
+    /// The vendor's machine holds at most `backings` at once; none for any number. A machine of
+    /// none holds no environment, however long it is waited for. Room made by raising it is
+    /// reported, as a backing that vanishes is; what the daemon destroys itself is not.
+    pub fn limit_room(&self, backings: Option<u64>) {
+        *self.room.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = backings;
+        let _ = self.room_reports.send(());
+    }
+
+    /// Refuses a new backing the vendor's machine has no room for.
+    fn refused_for_room(&self) -> Result<(), super::EnvironmentProvisionError> {
+        let Some(limit) = *self.room.lock().unwrap_or_else(std::sync::PoisonError::into_inner) else { return Ok(()) };
+        if limit == 0 {
+            return Err("this environment asks for more memory than the dummy machine has".to_owned().into());
+        }
+        let held = self.handles().values().filter(|handle| handle.held()).count() as u64;
+        if held < limit {
+            return Ok(());
+        }
+        Err(super::EnvironmentProvisionError::Held(format!(
+            "the dummy machine is full: this environment asks for 1 backing's room and {held} of {limit} are taken"
+        )))
     }
 
     /// The devices `environment`'s backing was given; empty when the vendor holds no such backing.
@@ -688,6 +717,9 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
     }
+    fn room_reports(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        Some(self.room_reports.subscribe())
+    }
     fn offered_devices(&self) -> Option<Vec<String>> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.behaviour.devices.clone())
     }
@@ -770,6 +802,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
             }
             environment.insert(DUMMY_DEVICES_ENV.into(), opts.devices.join(" "));
         }
+        self.refused_for_room()?;
         let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         if !self.behaviour.realise_delay.is_zero() {
             self.making().insert(id.clone(), Arc::clone(&handle));

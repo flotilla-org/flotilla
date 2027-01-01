@@ -265,6 +265,7 @@ mod tests {
 
         fn record(name: &str) -> EnvironmentRecord {
             EnvironmentRecord {
+                room_wait: None,
                 name: name.to_owned(),
                 home: "home".into(),
                 spec: EnvironmentSpec::default(),
