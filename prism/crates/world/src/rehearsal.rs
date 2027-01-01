@@ -1,5 +1,6 @@
 //! Trusted local recipe rehearsal. See prism/docs/live-contributions.md.
 //! A producer publishes whole revisions. Consumers sample at their own boundary.
+use crate::handoff::Handoff;
 use notify::{RecursiveMode, Watcher};
 #[cfg(test)]
 use std::time::Duration;
@@ -9,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{sync_channel, SyncSender},
-    sync::{Arc, Mutex},
+    sync::Arc,
     thread,
 };
 
@@ -38,12 +39,7 @@ fn read(path: &Path, text: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-struct Exchange<T> {
-    ready: Option<T>,
-    retired: Option<T>,
-}
-
-pub struct Rehearsal<T>(Arc<Mutex<Exchange<T>>>, Arc<SyncSender<()>>);
+pub struct Rehearsal<T>(Arc<Handoff<T>>, Arc<SyncSender<()>>);
 
 impl<T: Send + 'static> Rehearsal<T> {
     /// Opt in with a private regular file. Publish by atomic rename. Read and
@@ -66,6 +62,9 @@ impl<T: Send + 'static> Rehearsal<T> {
         // Watch the directory because an atomic replacement changes the inode.
         // A weak sender lets dropping the host disconnect a sleeping worker.
         let sender = Arc::downgrade(&host.1);
+        // File and retirement notifications can coalesce in either order.
+        let changed = Arc::new(AtomicBool::new(true));
+        let dirty = changed.clone();
         let path = std::path::absolute(path)?;
         let parent = path
             .parent()
@@ -76,6 +75,7 @@ impl<T: Send + 'static> Rehearsal<T> {
                     return;
                 }
                 if let Some(sender) = sender.upgrade() {
+                    dirty.store(true, Ordering::Release);
                     let _ = sender.try_send(());
                 }
             })
@@ -94,6 +94,10 @@ impl<T: Send + 'static> Rehearsal<T> {
                 let mut confirm = String::new();
                 let _watcher = watcher;
                 while events.recv().is_ok() {
+                    drop(slot.collect());
+                    if !changed.swap(false, Ordering::AcqRel) {
+                        continue;
+                    }
                     let result = (|| {
                         let input = read(&path, &mut text);
                         if input.is_ok() && text == previous {
@@ -101,13 +105,10 @@ impl<T: Send + 'static> Rehearsal<T> {
                         }
                         // Invalidate a queued value before starting expensive work, even
                         // when the replacement is invalid. Never retire the active one here.
-                        let stale = {
-                            let mut exchange = slot.lock().unwrap();
-                            if let Some(valid) = current.take() {
-                                valid.store(false, Ordering::Release);
-                            }
-                            exchange.ready.take()
-                        };
+                        let stale = slot.publish(None);
+                        if let Some(valid) = current.take() {
+                            valid.store(false, Ordering::Release);
+                        }
                         drop(stale);
                         previous.clear();
                         input?;
@@ -122,7 +123,7 @@ impl<T: Send + 'static> Rehearsal<T> {
                         std::mem::swap(&mut previous, &mut text);
                         let next = result?;
                         current = Some(valid);
-                        slot.lock().unwrap().ready = Some(next);
+                        slot.publish(Some(next));
                         Ok(())
                     })();
                     if let Err(reason) = result {
@@ -133,8 +134,6 @@ impl<T: Send + 'static> Rehearsal<T> {
                     } else {
                         last_error = None;
                     }
-                    let old = slot.lock().unwrap().retired.take();
-                    drop(old);
                 }
             })?;
         Ok(host)
@@ -142,45 +141,19 @@ impl<T: Send + 'static> Rehearsal<T> {
 
     fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
         let (wake, events) = sync_channel(1);
-        let state = Exchange {
-            ready: None,
-            retired: None,
-        };
-        (Self(Arc::new(Mutex::new(state)), Arc::new(wake)), events)
+        (Self(Arc::default(), Arc::new(wake)), events)
     }
 
     /// A busy producer costs a single missed opportunity. Leave destruction
     /// of even a large previous graph to the worker.
     pub fn adopt(&self, current: &mut Option<T>) -> bool {
-        let Ok(mut slot) = self.0.try_lock() else {
-            return false;
-        };
-        if slot.retired.is_some() {
-            return false;
+        let replacing = current.is_some();
+        let applied = self.0.try_apply(|_| true, |next| current.replace(next));
+        if applied && replacing {
+            let _ = self.1.try_send(());
         }
-        let Some(next) = slot.ready.take() else {
-            return false;
-        };
-        slot.retired = current.replace(next);
-        true
+        applied
     }
-}
-
-#[test]
-fn busy_or_empty_preserves_active_and_retirement_is_deferred() {
-    let (source, _) = Rehearsal::new();
-    let mut current = Some(1);
-    assert!(!source.adopt(&mut current));
-    let mut producer = source.0.lock().unwrap();
-    producer.ready = Some(2);
-    assert!(!source.adopt(&mut current));
-    producer.ready = Some(3);
-    drop(producer);
-    assert_eq!(current, Some(1));
-    assert!(source.adopt(&mut current));
-    assert_eq!(current, Some(3));
-    assert_eq!(source.0.lock().unwrap().retired.take(), Some(1));
-    assert!(!source.adopt(&mut current));
 }
 
 #[test]
@@ -231,7 +204,7 @@ fn a_replaced_file_cancels_ready_and_held_work_even_if_its_successor_fails() {
     publish("queued");
     assert_eq!(wait(), "queued");
     let start = std::time::Instant::now();
-    while worker.0.lock().unwrap().ready.is_none() {
+    while !worker.0.pending() {
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(5));
     }
@@ -242,5 +215,35 @@ fn a_replaced_file_cancels_ready_and_held_work_even_if_its_successor_fails() {
     assert_eq!(wait(), "held");
     assert!(adopt().1.is_current());
     drop(worker);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replacing_reclaims_without_another_edit() {
+    let dir = std::env::temp_dir().join(format!("prism-collect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("input");
+    std::fs::write(&file, "new").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    struct Witness(Option<std::sync::mpsc::Sender<thread::ThreadId>>);
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(thread::current().id());
+            }
+        }
+    }
+    let source = Rehearsal::watch(file, |_| Ok(Witness(None))).unwrap();
+    let mut current = Some(Witness(Some(tx)));
+    let start = std::time::Instant::now();
+    while !source.adopt(&mut current) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_ne!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        thread::current().id()
+    );
+    drop(source);
     std::fs::remove_dir_all(dir).unwrap();
 }
