@@ -7,6 +7,7 @@ use regex::Regex;
 use crate::{
     ErrorCode, PortholeError,
     adapter::Adapter,
+    element::Stopped,
     handle::HandleStore,
     surface::SurfaceId,
     wait::{LastObserved, WaitCondition, WaitOutcome},
@@ -37,12 +38,21 @@ impl WaitPipeline {
         validate_condition(condition)?;
         let info = self.handles.require_alive(surface).await.map_err(WaitPipelineError::Porthole)?;
         self.adapter.validate_wait(condition).map_err(WaitPipelineError::Porthole)?;
+        if let Wc::Element { selector } = condition {
+            self.adapter.check_selector(selector).map_err(|stopped| {
+                WaitPipelineError::Porthole(match stopped {
+                    Stopped::Refused(refusal) => PortholeError::new(ErrorCode::InvalidArgument, refusal.reason),
+                    Stopped::Failed(error) => error,
+                })
+            })?;
+        }
 
         // Preflight: check permissions before dispatching into the adapter.
         // Stable/Dirty conditions use frame-diff; TitleMatches needs window titles
-        // (screen_recording + accessibility). All other conditions need accessibility only.
+        // (screen_recording + accessibility), as do a window's elements. All other conditions
+        // need accessibility only.
         let required: &[&str] = match condition {
-            Wc::Stable { .. } | Wc::Dirty { .. } | Wc::TitleMatches { .. } => &["screen_recording", "accessibility"],
+            Wc::Stable { .. } | Wc::Dirty { .. } | Wc::TitleMatches { .. } | Wc::Element { .. } => &["screen_recording", "accessibility"],
             _ => &["accessibility"],
         };
         for name in required {
@@ -89,7 +99,7 @@ fn validate_condition(condition: &WaitCondition) -> Result<(), WaitPipelineError
             })?;
             Ok(())
         }
-        WaitCondition::Exists | WaitCondition::Gone => Ok(()),
+        WaitCondition::Exists | WaitCondition::Gone | WaitCondition::Element { .. } => Ok(()),
     }
 }
 
@@ -132,6 +142,20 @@ mod tests {
             Err(WaitPipelineError::Porthole(e)) => assert_eq!(e.code, ErrorCode::InvalidArgument),
             _ => panic!("expected invalid_argument error"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_selector_that_cannot_be_read_is_refused_without_waiting() {
+        let (adapter, handles, id) = setup().await;
+        adapter.refuse_selectors("no such role");
+        let condition = WaitCondition::Element { selector: "[[".into() };
+        let waited = WaitPipeline::new(adapter.clone(), handles)
+            .wait(&id, &condition, Duration::from_secs(1))
+            .await;
+        assert!(
+            matches!(waited, Err(WaitPipelineError::Porthole(error)) if error.code == ErrorCode::InvalidArgument && error.message == "no such role")
+        );
+        assert!(adapter.wait_calls().await.is_empty());
     }
 
     #[tokio::test]

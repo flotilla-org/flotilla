@@ -172,7 +172,7 @@ pub async fn text(adapter: &MacOsAdapter, surface: &SurfaceInfo, text: &str) -> 
 /// "alive" since it implies the process exists but is privilege-protected;
 /// matches Peekaboo's `isProcessAlive` so behavior is consistent across
 /// macOS automation tools.
-fn is_pid_alive(pid: i32) -> bool {
+pub(crate) fn is_pid_alive(pid: i32) -> bool {
     // SAFETY: kill(pid, 0) sends no signal; it only tests existence and
     // signal permission. No preconditions on the pid value beyond it
     // being an int.

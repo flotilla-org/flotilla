@@ -63,11 +63,14 @@ pub struct Outcome {
     /// `done`: what a verb that answers returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// What a refusing verb says beyond its reason, for a program to act on: its own shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
 }
 
 impl Outcome {
     fn new(subject: String, status: Status) -> Self {
-        Self { subject, status, condition: None, reason: None, error: None, result: None }
+        Self { subject, status, condition: None, reason: None, error: None, result: None, detail: None }
     }
 
     pub fn done(subject: String, result: Option<Value>) -> Self {
@@ -80,6 +83,10 @@ impl Outcome {
 
     pub fn refused(subject: String, reason: String) -> Self {
         Self { reason: Some(reason), ..Self::new(subject, Status::Refused) }
+    }
+
+    pub fn with_detail(self, detail: Value) -> Self {
+        Self { detail: Some(detail), ..self }
     }
 
     pub fn failed(subject: String, error: String) -> Self {

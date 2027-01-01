@@ -134,6 +134,7 @@ members = [
     "porthole/crates/porthole-adapter-macos",
     "porthole/crates/porthole-adapter-windows",
     "porthole/crates/porthole-core",
+    "porthole/crates/porthole-elements",
     "porthole/crates/porthole-protocol",
     "porthole/crates/porthole-transport",
     "porthole/crates/portholed",
@@ -430,6 +431,7 @@ porthole-adapter-kwin = {path = "porthole/crates/porthole-adapter-kwin"}
 porthole-adapter-macos = {path = "porthole/crates/porthole-adapter-macos"}
 porthole-adapter-windows = {path = "porthole/crates/porthole-adapter-windows"}
 porthole-core = {path = "porthole/crates/porthole-core"}
+porthole-elements = {path = "porthole/crates/porthole-elements"}
 porthole-protocol = {path = "porthole/crates/porthole-protocol"}
 porthole-transport = {path = "porthole/crates/porthole-transport"}
 postcard = "1"
@@ -564,6 +566,8 @@ windows-core = "0.62.2"
 windows-sys = "0.61.2"
 winnow = "1"
 worker = "0.9.0"
+xa11y-core = {version = "=0.17.2", default-features = false}
+xa11y-macos = {version = "=0.17.2", default-features = false}
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"

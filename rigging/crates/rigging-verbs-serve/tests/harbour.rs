@@ -60,6 +60,9 @@ impl NativeVerb for Mooring {
 
     async fn run(&self, call: Call<'_, Harbour>, params: &Moor) -> Result<Option<Value>, Failure> {
         let [boat] = call.subjects else { return Err("one boat at a time".into()) };
+        if params.berth > 9 {
+            return Err(Failure::RefusedWith { reason: "no such berth".into(), detail: json!({"last": 9}) });
+        }
         if params.berth < 0 {
             return Err(Failure::Refused("no such berth".into()));
         }
@@ -155,8 +158,11 @@ async fn a_request_that_does_not_fit_is_refused() {
     }
     let params = entry.params(Map::from_iter([("berth".into(), json!(-1))])).unwrap();
     let ada = entry.subject(&"boat:ada".parse().unwrap(), boat("adrift")).unwrap();
-    let outcomes = entry.run(&"Grace".to_owned(), &[ada], "i", &params).await;
+    let outcomes = entry.run(&"Grace".to_owned(), std::slice::from_ref(&ada), "i", &params).await;
     assert_eq!((outcomes[0].status, outcomes[0].reason.as_deref()), (Status::Refused, Some("no such berth")));
+    let params = entry.params(Map::from_iter([("berth".into(), json!(10))])).unwrap();
+    let outcomes = entry.run(&"Grace".to_owned(), &[ada], "i", &params).await;
+    assert_eq!((outcomes[0].status, &outcomes[0].detail), (Status::Refused, &Some(json!({"last": 9}))));
     assert!(matches!(catalog.callable("boat.sink"), Err(Refusal::UnknownVerb(_))));
 }
 

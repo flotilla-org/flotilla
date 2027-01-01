@@ -124,7 +124,7 @@ impl<V: Verbs> Service for Agent<V> {
             title: "Flotilla".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             instructions: self.instructions(),
-            tables: Help { description: TABLES.into(), conditions: CONDITIONS.into() },
+            tables: Some(Help { description: TABLES.into(), conditions: CONDITIONS.into() }),
         }
     }
 

@@ -14,7 +14,7 @@ use std::{
 use flotilla_environment::environment::{PrepareOpts, ProvisionOpts};
 use flotilla_protocol::{
     commands::{CommandValue, StallProposedDisposition},
-    verbs::{Invocation, Invoked, Outcome, Status},
+    verbs::{Invocation, Invoked, Outcome},
     EnvironmentId, Message, NodeId, Request, Response, CREW_CLAIMS_HEADER,
 };
 use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec};
@@ -123,23 +123,9 @@ impl FakeDaemon {
     /// route answers it: a command's error is the subject's refusal, anything else is done.
     fn verb(&self, verb: &str, subject: &str, params: &serde_json::Map<String, Value>) -> Outcome {
         let text = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let done = |result: Value| Outcome {
-            subject: subject.to_owned(),
-            status: Status::Done,
-            condition: None,
-            reason: None,
-            error: None,
-            result: Some(result),
-        };
+        let done = |result: Value| Outcome::done(subject.to_owned(), Some(result));
         let ok = || done(serde_json::to_value(CommandValue::Ok).expect("a command value"));
-        let refused = |reason: &str| Outcome {
-            subject: subject.to_owned(),
-            status: Status::Refused,
-            condition: None,
-            reason: Some(reason.to_owned()),
-            error: None,
-            result: None,
-        };
+        let refused = |reason: &str| Outcome::refused(subject.to_owned(), reason.to_owned());
         let (entry, outcome) = match verb {
             "convoy.submit" if text("kind") == "decision-ledger" => ("submit-ledger".to_string(), ok()),
             "convoy.submit" => {

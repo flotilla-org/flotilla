@@ -25,7 +25,10 @@ struct BundleArgs {
         help = "Skip builds and rebuild/sign the app bundle from existing binaries (including jackstay-bridge)"
     )]
     refresh: bool,
-    #[arg(long, help = "Apple Development signing identity to use")]
+    #[arg(
+        long,
+        help = "Signing identity to use, by its whole name, in place of Change Direction Ltd's Developer ID"
+    )]
     sign: Option<String>,
     #[arg(
         long,

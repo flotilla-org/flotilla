@@ -14,13 +14,13 @@ grep -q "not supported" /tmp/porthole-dev-bundle-test-adhoc.out || {
     exit 1
 }
 
-if ! security find-identity -v -p codesigning 2>/dev/null | grep -q '"Apple Development:'; then
+if ! security find-identity -v -p codesigning 2>/dev/null | grep -qF '"Developer ID Application: Change Direction Ltd (973L4GV58R)"'; then
     if ./scripts/dev-bundle.sh > /tmp/porthole-dev-bundle-test.out 2>&1; then
         cat /tmp/porthole-dev-bundle-test.out >&2
-        echo "expected dev-bundle.sh to fail without an Apple Development signing identity" >&2
+        echo "expected dev-bundle.sh to fail without its signing identity" >&2
         exit 1
     fi
-    grep -q "Apple Development signing identity required" /tmp/porthole-dev-bundle-test.out || {
+    grep -q "signing identity required" /tmp/porthole-dev-bundle-test.out || {
         cat /tmp/porthole-dev-bundle-test.out >&2
         echo "expected missing signing identity error" >&2
         exit 1
@@ -32,9 +32,9 @@ fi
 app="$REPO_ROOT/target/debug/Porthole.app"
 ./scripts/dev-bundle.sh
 codesign -v "$app"
-signature="$(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p')"
-if [[ "$signature" == "adhoc" ]]; then
-    echo "expected dev bundle to use Apple Development signing identity, got ad-hoc signature" >&2
+authority="$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+if [[ "$authority" != "Developer ID Application: Change Direction Ltd (973L4GV58R)" ]]; then
+    echo "expected dev bundle to be signed by Change Direction Ltd, got: ${authority:-ad hoc}" >&2
     exit 1
 fi
 exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
