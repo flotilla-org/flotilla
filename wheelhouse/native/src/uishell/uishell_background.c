@@ -790,10 +790,13 @@ uishell_sidebar_has_base(void)
 internal UI_Fill *
 uishell_title_fill(Vec4F32 color)
 {
+  if(!uishell_behind) { return 0; }
   UIShell_Look look = uishell_look();
   U32 style = uishell_sidebar_style();
   if(style == WHEELHOUSE_SIDEBAR_CARDS || style == WHEELHOUSE_SIDEBAR_FLOATING) { return uishell_tinted_fill(&look, color, 0.3f, 0); }
-  return uishell_part_fill(&look, WHEELHOUSE_PART_SIDEBAR, color, (Rng2F32){0});
+  Rng2F32 bar = wm_window_facts(uishell_behind->window->os)->client_rect;
+  bar.y1 = bar.y0 + floor_f32(rd_font_size()*3.f);
+  return uishell_part_fill(&look, WHEELHOUSE_PART_SIDEBAR, color, bar);
 }
 
 typedef struct UIShell_GroundEdge UIShell_GroundEdge;

@@ -1,5 +1,38 @@
 # Backgrounds, themes and drawing backends
 
+## What is built
+
+A theme names what is behind the window, what each part of the window is made
+of, and its sidebar's style
+([the lines](../../../rigging/crates/rigging-theme/README.md#what-is-behind-the-window)).
+`uishell_background.c` draws them; `uishell_ambient.c` only receives a picture a
+launcher sends, on a Mac.
+
+* The background is drawn once a frame into a surface, and once more for each
+  amount of blur in use and for each part's own. A surface whose drawing didn't
+  change isn't drawn again, so a still background asks for no frames.
+* A part's box has a **fill** (`UI_Box.fill`, `UI_FillScope`): the surface its
+  piece comes from and how much of its color lies over it. What is built in the
+  scope and has the part's own color draws that in place of the color, as one
+  layer. `uishell_part_fill` gives a part's; 0 is solid.
+* `rigging_theme::tint` raises a tint where text would fall below 4.5 to 1 over
+  the darkest or the brightest of the background. Text already below that on the
+  part's solid color loses nothing more. So a dark card with gray text shows a
+  dim background and hides a bright one.
+* Terminals, menus and the previews of other workspaces are solid. So is every part with See-through off, or where the system reduces
+  transparency or increases contrast. Nothing is blurred on a software renderer,
+  or where the person's glass is a tint or off.
+* A person's choice of background over a theme that has none shows in the gaps
+  between panels and in empty panels: the theme says nothing of its other parts.
+* A sidebar's style is where its boxes are, `uishell_sidebar_style`. The title
+  bar is made of what the sidebar is, except with `cards` and `floating`, where
+  it has the ground's tint.
+
+`buck2 test //wheelhouse:backgrounds` checks each style and each moving
+background in the app, and `//wheelhouse:home` that no label is cut in any style.
+
+## Direction
+
 Design direction. The [workspace theme boundary](../adr/0009-workspace-theme-presets-resolve-at-surface-boundaries.md)
 already gives each workspace a resolved palette. Use that same boundary to
 choose the look of a surface. Keep the surrounding shell on its own theme.

@@ -1261,6 +1261,7 @@ internal B32
 uishell_tile(UIShell_Look *l, Rng2F32 rect, String8 title, String8 line, String8 id, B32 selected)
 {
   UI_Box *tile = &ui_nil_box;
+  UI_FillScope(uishell_part_fill(l, WHEELHOUSE_PART_CARD, l->surface, (Rng2F32){0}))
   UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_BackgroundColor(selected ? l->hover : l->surface) UI_ChildLayoutAxis(Axis2_Y)
   {
     ui_set_next_border_color(selected ? l->accent : l->edge);

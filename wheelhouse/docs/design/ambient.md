@@ -1,7 +1,7 @@
 # Local Mac dashboard image lease
 
-On a Mac, a trusted launcher can send the picture drawn behind Getting Started
-and the empty root panel, in place of a [built-in one](miniatures.md).
+On a Mac, a trusted launcher can send the picture drawn behind the window, in
+place of a [built-in one](miniatures.md).
 `uishell_ambient.c` receives it and `uishell_background.c` draws it. The
 built-in ones are drawn on every platform; a launcher's grant goes before the
 person's setting for one run.
