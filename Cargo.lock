@@ -9779,6 +9779,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-question"
+version = "0.1.0"
+
+[[package]]
 name = "rigging-relay-protocol"
 version = "0.1.0"
 dependencies = [
@@ -12374,6 +12378,7 @@ dependencies = [
  "kdl",
  "rigging-address",
  "rigging-alloc",
+ "rigging-question",
  "rigging-theme",
  "serde",
  "serde_json",
@@ -12400,6 +12405,7 @@ dependencies = [
  "prism-overview",
  "rich-text",
  "rigging-alloc",
+ "rigging-question",
  "rigging-text",
  "rigging-text-field",
  "serde_json",

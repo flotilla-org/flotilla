@@ -47,6 +47,7 @@ WH_VIEW_UI_FUNCTION_DEF(getting_started);
 WH_VIEW_UI_FUNCTION_DEF(pending);
 WH_VIEW_UI_FUNCTION_DEF(picker);
 WH_VIEW_UI_FUNCTION_DEF(connect);
+WH_VIEW_UI_FUNCTION_DEF(user_settings);
 // What + opens: a workspace whose one View is the picker (uishell_picker.c).
 internal CFG_Node *uishell_picker_open(CFG_Node *window, String8 group, String8 project);
 WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal);
@@ -96,6 +97,55 @@ struct UIShell_ConnectViewState
   UIShell_PageFocus focus;
   UIShell_TextBox publication;
   B32 copied;
+};
+
+// What is open and typed in Settings (uishell_settings_page.c); which page it
+// shows, and what is on it, are the core's.
+typedef enum UIShell_SettingsMenu
+{
+  UIShell_SettingsMenu_None,
+  UIShell_SettingsMenu_Pages,
+  UIShell_SettingsMenu_Choices,
+  UIShell_SettingsMenu_More,
+}
+UIShell_SettingsMenu;
+
+// A text row's box: what is typed is saved by Enter, or on leaving it.
+typedef struct UIShell_SettingsField UIShell_SettingsField;
+struct UIShell_SettingsField
+{
+  UIShell_SettingsField *next;
+  // Its row's key, hashed.
+  U64 row;
+  B32 active;
+  UIShell_TextBox box;
+};
+
+typedef struct UIShell_SettingsPageState UIShell_SettingsPageState;
+struct UIShell_SettingsPageState
+{
+  WheelhouseSettingsPage *core;
+  Arena *arena;
+  UIShell_PageFocus focus;
+  UIShell_TextBox search;
+  UIShell_SettingsField *first_field;
+  // The menu open, and the key, hashed, of the row it is for.
+  UIShell_SettingsMenu open;
+  U64 open_row;
+  UIShell_MenuFrom menu;
+  // The color being changed: its row, and its hue, saturation and value,
+  // which it keeps where the color itself has lost them.
+  U64 color_row;
+  U32 color;
+  Vec3F32 hsv;
+  // Asking what to save the theme as.
+  B32 naming;
+  UIShell_TextBox name;
+  U8 said[256];
+  U64 said_size;
+  B32 said_wrong;
+  // It is new, and scrolls into sight.
+  B32 said_shows;
 };
 
 #endif // UISHELL_VIEWS_H

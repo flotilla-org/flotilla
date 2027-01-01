@@ -712,7 +712,7 @@ uishell_overview_diagnostics(CFG_Node *window)
   o = uishell_overview_diagnostic_step(ws, 0, b, region); uishell_overview_end(&o);
   //- A tile too narrow to read zooms the grid in on it, and then dragging or
   // scrolling sideways pans across the grid.
-  uishell_overview_diagnostic_set_user(str8_lit("overview_readable_tile_width"), str8_lit("2000"));
+  uishell_overview_readable_width = 2000;
   o = uishell_overview_diagnostic_step(ws, 1000, b, region);
   OverviewCheck(uishell_overview_pans(o.frame, Axis2_X), "a grid zoomed in on a tile too narrow to read pans across");
   F64 x_units = uishell_overview_units(&o, Axis2_X);
@@ -738,7 +738,7 @@ uishell_overview_diagnostics(CFG_Node *window)
   F64 scrolled_cx = (o.frame->view.x0 + o.frame->view.x1)/2;
   OverviewCheck(drag_x < 0 ? scrolled_cx > dragged_cx : scrolled_cx < dragged_cx, "scrolling sideways over a zoomed grid pans it across");
   uishell_overview_end(&o);
-  uishell_overview_diagnostic_set_user(str8_lit("overview_readable_tile_width"), str8_zero());
+  uishell_overview_readable_width = UISHELL_OVERVIEW_READABLE_WIDTH;
   o = uishell_overview_diagnostic_step(ws, 1000, b, region);
   OverviewCheck(!uishell_overview_pans(o.frame, Axis2_X), "a grid whose tiles read whole fits without panning across");
   uishell_overview_end(&o);

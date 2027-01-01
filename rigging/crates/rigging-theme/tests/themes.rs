@@ -1,5 +1,5 @@
 //! What a client gets from theme files, through the public interface alone.
-use rigging_theme::{Linear, Resolved, Shape, Tabs, Themes, linear, luminance};
+use rigging_theme::{Linear, Resolved, Shape, Tabs, Themes, linear, luminance, rgba};
 
 const MINE: &str = r##"
 theme "Mine" {
@@ -104,6 +104,59 @@ fn a_persons_own_color_comes_first() {
     assert_eq!(color(&theme, "tab recessed"), Some(linear(0x123456ff)));
     // The ground follows it.
     assert!(luminance(color(&theme, "ground background").unwrap()) > 0.0);
+}
+
+#[test]
+fn what_follows_from_a_color_a_person_changes_follows_theirs() {
+    let themes = with(MINE);
+    let red = 0xff0000ff;
+    for name in ["Default (Dark)", "Mine (Dark)"] {
+        let (was, now) = (themes.resolve(name, &[]).unwrap(), themes.resolve(name, &[("focus border", red)]).unwrap());
+        for tags in ["focus border", "tab border", "cursor"] {
+            assert_eq!(color(&now, tags), Some(linear(red)), "{name}: {tags}");
+        }
+        for tags in ["background", "text", "weak text", "code_string", "good text"] {
+            assert_eq!(color(&now, tags), color(&was, tags), "{name}: {tags}");
+        }
+    }
+    // One of theirs, and one a theme gives with a start of its own, stay.
+    let both = themes.resolve("Default (Dark)", &[("focus border", red), ("tab border", 0x0000ffff)]).unwrap();
+    assert_eq!(color(&both, "tab border"), Some(linear(0x0000ffff)));
+    let given = themes.resolve("Mine (Light)", &[("focus border", red)]).unwrap();
+    assert_eq!(color(&given, "tab border"), Some(linear(0x00ff00ff)));
+}
+
+#[test]
+fn a_color_is_written_as_it_was_read() {
+    for value in (0..=0xff).map(|byte| byte << 24 | (0xff - byte) << 16 | byte << 8 | byte) {
+        assert_eq!(rgba(linear(value)), value);
+    }
+}
+
+#[test]
+fn a_theme_saved_with_a_persons_changes_draws_as_it_did() {
+    let themes = with(MINE);
+    let own = [("focus border", 0xff0000ff), ("good text", 0x00aa00ff)];
+    for name in ["Default (Dark)", "Solarized (Light)", "Far Manager", "Mine (Dark)", "Mine (Light)"] {
+        let was = themes.resolve(name, &own).unwrap();
+        let shape = Shape { gap: 0.1, tabs: Tabs::Line, ..was.shape };
+        let text = themes.write("A \"new\" one", name, &own, &shape).unwrap();
+        let saved = with(&text);
+        assert_eq!(problems(&saved), [], "{text}");
+        let now = saved.resolve("A \"new\" one", &[]).unwrap();
+        assert_eq!(now.shape, shape);
+        for wanted in &was.colors {
+            let (was, now) = (color(&was, &wanted.tags).unwrap(), color(&now, &wanted.tags).expect(&wanted.tags));
+            let near = was.iter().zip(now).all(|(a, b)| (a - b).abs() < 0.005);
+            assert!(near, "{name}, {}: {was:?} {now:?}", wanted.tags);
+        }
+    }
+    assert!(themes.write("New", "Nothing", &[], &themes.resolve("Mine (Dark)", &[]).unwrap().shape).is_none());
+    assert!(themes.is_free("New") && !themes.is_free("mine") && !themes.is_free("default") && !themes.is_free(" "));
+    // A file is another theme's whatever it is called, or can't be read yet.
+    let mut themes = Themes::default();
+    themes.set_files(&[("Pink.kdl", "theme \"Rose\" based-on=\"Default\""), ("half_done.kdl", "theme \"")]);
+    assert!(themes.is_free("Blue") && !themes.is_free("rose") && !themes.is_free("Pink") && !themes.is_free("Half done"));
 }
 
 #[test]

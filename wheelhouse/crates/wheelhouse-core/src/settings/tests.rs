@@ -119,7 +119,10 @@ fn an_unreadable_value_gives_the_default_and_is_reported_once() {
     let bad = at(query("panel_gap", Want::Amount), Level::Device, "0.1+0.1");
     let first = settings.read(&bad).unwrap();
     assert_eq!(first.value, Value::Amount(0.75));
-    assert_eq!(first.message, Some("The user setting Panel Gap is \"0.1+0.1\", but it needs a number. Using its default, 0.75."));
+    assert_eq!(
+        first.message,
+        Some("The user setting Space between panels is \"0.1+0.1\", but it needs a number. Using its default, 0.75.")
+    );
     assert_eq!(settings.read(&bad).unwrap(), Reading { value: Value::Amount(0.75), level: None, message: None });
     let other = at(query("panel_gap", Want::Amount), Level::Device, "wide");
     assert!(settings.read(&other).unwrap().message.is_some());
@@ -216,6 +219,31 @@ fn the_table_is_consistent() {
     assert_eq!(user.settings.iter().filter(shaped).count(), 9, "a theme shapes settings of the types it gives");
 }
 
+/// Settings a person has, but not on a page: the tool strip's sizes, which
+/// are dragged, and the colors a project's file may hold.
+const NOT_ON_A_PAGE: [&str; 5] =
+    ["tool_strip_subject_size", "tool_strip_layouts_size", "tool_strip_views_size", "tool_strip_related_size", "project.theme_colors"];
+
+#[test]
+fn every_setting_is_on_a_page_or_was_removed() {
+    let mut without: Vec<String> = vec![];
+    for (scope, prefix) in [("user", ""), ("project", "project.")] {
+        for setting in SCOPES.iter().filter(|of| of.name == scope).flat_map(|scope| scope.settings) {
+            assert!(!table::REMOVED.contains(&setting.name), "{} was removed", setting.name);
+            match setting.place {
+                None => without.push(format!("{prefix}{}", setting.name)),
+                Some((page, _)) => assert_eq!(page == Page::Project, scope == "project", "{}", setting.name),
+            }
+            // One a person reads needs its default among its choices.
+            if let (Kind::Text { default: Some(default) }, false) = (setting.kind, setting.choices.is_empty()) {
+                assert!(setting.choices.iter().any(|(value, _)| *value == default), "{}", setting.name);
+            }
+        }
+    }
+    assert_eq!(without, NOT_ON_A_PAGE);
+    assert!(!SCOPES.iter().flat_map(|scope| scope.settings).any(|setting| table::REMOVED.contains(&setting.name)));
+}
+
 #[test]
 fn a_setting_is_a_path_in_the_scopes_that_have_it_as_one() {
     assert!(is_path("terminal", "cwd") && is_path("terminal_fixture", "cwd") && is_path("recent_project", "path"));
@@ -228,7 +256,7 @@ fn a_setting_is_a_path_in_the_scopes_that_have_it_as_one() {
 const FILE: &str = r##"// What you've changed in Wheelhouse. Anything not here has its default.
 theme "Solarized (Light)"
 font_size 13
-workspace_animations false
+drop_shadows false
 agent_opens_as "terminal"
 panel_gap 0.25
 tab_style "line"
@@ -271,7 +299,7 @@ fn the_agreed_file_reads_and_is_kept_as_it_is() {
     for (name, value) in [
         ("theme", "Solarized (Light)"),
         ("font_size", "13"),
-        ("workspace_animations", "0"),
+        ("drop_shadows", "0"),
         ("agent_opens_as", "terminal"),
         ("panel_gap", "0.25"),
         ("tab_style", "line"),
@@ -287,7 +315,7 @@ fn the_agreed_file_reads_and_is_kept_as_it_is() {
     for (name, value) in [
         ("theme", "Solarized (Light)"),
         ("font_size", "13"),
-        ("workspace_animations", "0"),
+        ("drop_shadows", "0"),
         ("agent_opens_as", "terminal"),
         ("panel_gap", ".25f"),
         ("tab_style", "line"),
@@ -314,7 +342,7 @@ fn a_change_writes_its_own_line_and_putting_it_back_removes_it() {
     settings.write("theme", "", false);
     let text = written(&mut settings);
     assert!(text.starts_with("// What you've changed in Wheelhouse. Anything not here has its default.\nfont_size 13\n"), "{text}");
-    for name in ["font_size", "workspace_animations", "agent_opens_as", "tab_style"] {
+    for name in ["font_size", "drop_shadows", "agent_opens_as", "tab_style"] {
         settings.write(name, "", false);
     }
     settings.you_mut().reset_shortcuts();
@@ -336,7 +364,7 @@ fn what_is_the_devices_is_never_read_from_you() {
     for name in ["automation", "accessibility", "deny_application_clipboard_writes", "automation_terminal_text", "main_font"] {
         assert_eq!(part_of(name), Part::Device);
         assert_eq!(yours(&settings, name), None);
-        assert_eq!(settings.write(name, "x", false), Written::Device);
+        assert_eq!(settings.write(name, "0", false), Written::Device);
     }
     assert_eq!(settings.read(&query("automation", Want::Text)).unwrap().value, Value::Text("full"));
     let lines: Vec<_> = settings.you().problems().iter().map(|problem| (problem.line, problem.stops_saving)).collect();
@@ -422,6 +450,26 @@ fn shortcuts_change_are_removed_and_are_put_back() {
 }
 
 #[test]
+fn settings_has_the_macs_own_shortcut_unless_a_person_gave_it_away() {
+    let all = |platform: Platform, text: Option<&str>| {
+        let mut you = You::new(platform);
+        you.load(text);
+        ["user_settings", "next_panel", "prev_panel"].map(|command| keys(&you, command).join(" "))
+    };
+    assert_eq!(
+        all(Platform::Mac, None),
+        ["super+comma", "super+shift+period", "super+shift+comma"].map(|keys| chord(keys).unwrap().to_string())
+    );
+    assert_eq!(all(Platform::Other, None), ["ctrl+alt+s", "ctrl+comma", "ctrl+shift+comma"].map(|keys| chord(keys).unwrap().to_string()));
+    let own = "shortcuts {\n    next_panel remove=\"main+comma\" add=\"main+j\"\n}\n";
+    assert_eq!(all(Platform::Mac, Some(own))[1], "super+j");
+    let mut you = You::new(Platform::Mac);
+    you.load(Some("shortcuts {\n    open add=\"main+comma\"\n}\n"));
+    let first = you.shortcuts().iter().find(|shortcut| Some(shortcut.chord) == chord("super+comma"));
+    assert_eq!(first.unwrap().command, "open");
+}
+
+#[test]
 fn unknown_settings_and_comments_are_kept() {
     let text = "// mine\nwarp_factor 9 level=\"high\" // fast\nanimations false // tired\n// next\nholodeck {\n    program \"beach\"\n}\nshortcuts {\n    // a note\n    engage add=\"main+shift+e\" hold=true\n}\n// end\n";
     let mut settings = loaded(text);
@@ -442,8 +490,8 @@ fn a_mistake_is_reported_with_its_line_and_the_rest_loads() {
         (6, "panel_gap 0.25 \"", "\"panel_gap 0.25 \"\" can't be read."),
         (6, "panel_gap = 0.25", "\"panel_gap = 0.25\" can't be read."),
         (6, "panel_gap wide", "\"panel_gap wide\" can't be read."),
-        (6, "panel_gap \"wide\"", "Panel Gap needs a number."),
-        (6, "font_size 12.5", "Text Size needs a whole number."),
+        (6, "panel_gap \"wide\"", "Space between panels needs a number."),
+        (6, "font_size 12.5", "Text size needs a whole number."),
         (6, "animations \"off\"", "Animations needs true or false."),
         (6, "tab_style \"\u{fffd}\"", "\"tab_style \"\u{fffd}\"\" can't be read."),
         (6, "}", "\"}\" can't be read."),
@@ -509,6 +557,7 @@ fn old_settings_come_over_as_what_differs_from_the_defaults() {
             ("panel_ground", "0"),
             ("animations", "1"),
             ("tab_width", "0x4"),
+            ("overview_grid_packing", "treemap"),
             ("row_padding", "wide"),
             ("automation", "off"),
             ("current_path", "/tmp"),
@@ -519,7 +568,7 @@ fn old_settings_come_over_as_what_differs_from_the_defaults() {
     });
     let expected = concat!(
         "// What you've changed in Wheelhouse. Anything not here has its default.\n",
-        "panel_ground false\ntab_width 4\ncrt_curvature 0.25\ntheme_color \"text\" \"#e5e5e5ff\"\n\n",
+        "panel_ground false\noverview_grid_packing \"treemap\"\ncrt_curvature 0.25\ntheme_color \"text\" \"#e5e5e5ff\"\n\n",
         "shortcuts {\n    goto_line add=\"main+l\"\n}\n"
     );
     assert_eq!(written(&mut settings), expected);

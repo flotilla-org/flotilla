@@ -16,7 +16,7 @@ A list View's `expression` names what it lists, in order, separated by commas:
 | `query:commands` | The commands marked for the palette |
 | `query:tab_commands` | Those that open a tab |
 | `query:config.$<id>` | The settings of one config node: a View, workspace or window |
-| `query:user_settings`, `query:project_settings` | The settings of the user or the project |
+| `query:user_settings`, `query:project_settings` | The settings of the user or the project, to find one by name; the pages are [Settings](settings.md#the-pages) |
 | `query:recent_projects` | Recent projects, latest first |
 | `query:themes` | The built-in themes, then the files in the theme folder |
 | `query:views` | The Views a person can open |
@@ -55,8 +55,9 @@ again keeps the selection on its row, which is known by what it stands for and
 not by its place. Moving by one row goes round from either end through
 "nothing selected". Moving by a page stops at the ends.
 
-A setting saves what is typed as it is typed. A theme saves only once the text
-names one, and finishing the edit takes the first theme the text finds. A
+A setting saves what is typed as it is typed, all of it one change to undo
+([settings.md](settings.md#changing-one)). A theme, or one of a few values,
+saves only once the text names one, and finishing the edit takes the first theme the text finds. A
 switch or slider saves the value it is moved to. A finished value the setting
 can't have is refused, and the setting stays as it was.
 

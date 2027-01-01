@@ -71,7 +71,7 @@ pub struct Row {
     /// What an editor of the value starts with.
     pub typed: Range<usize>,
     pub control: Control,
-    /// Where a setting's value comes from: "This device", "You", "Default".
+    /// Where a setting's value comes from, such as "You" or "Default".
     pub from: &'static str,
     pub here: Here,
     /// Its owner has a value saved, which can go back to the default.
@@ -85,6 +85,8 @@ pub struct Row {
     pub open: bool,
     range: Option<(f32, f32)>,
     whole: bool,
+    /// The few values it has, each with what a person reads for it.
+    choices: &'static [(&'static str, &'static str)],
 }
 
 /// What a command, project, theme, View or file is listed as.
@@ -167,6 +169,7 @@ impl List {
             open: false,
             range: None,
             whole: false,
+            choices: &[],
         };
         self.rows.push(row);
         self.rows.last_mut().expect("just pushed")
@@ -255,6 +258,7 @@ impl List {
     fn setting(&mut self, setting: &'static Setting, owner: u64, saved: &Query) {
         let item = Item { owner, id: setting.name, label: setting.label, about: setting.description };
         let row = self.push(RowKind::Setting, item);
+        row.choices = setting.choices;
         let mut want = Want::Text;
         let mut has_default = false;
         match setting.kind {
@@ -268,6 +272,12 @@ impl List {
                 row.range = Some((min, max));
             }
             Kind::Text { default } => has_default = default.is_some(),
+            // Changed at the sidebar's foot, by moving them.
+            Kind::Commands { .. } => {
+                self.show(saved, true);
+                self.rows.last_mut().expect("just pushed").control = Control::None;
+                return;
+            }
             Kind::FromHost(name) => {
                 row.control = Control::FromHost(name);
                 return;
@@ -276,7 +286,7 @@ impl List {
                 row.control = Control::HostAction(name);
                 return;
             }
-            Kind::Color | Kind::Code | Kind::Source | Kind::Path | Kind::Colors => row.code = true,
+            Kind::Color | Kind::Code | Kind::Source | Kind::Path | Kind::Colors | Kind::Runs { .. } => row.code = true,
         }
         self.show(&Query { want, ..*saved }, (has_default || setting.inherited) && setting.revertible);
     }
@@ -310,7 +320,7 @@ impl List {
         let Some(row) = self.rows.last_mut() else { return };
         (row.value, row.typed) = (value_text, typed);
         row.reverts = reverts && own.is_some();
-        row.from = settings::level_of(query).map_or("Default", Level::label);
+        row.from = settings::source_of(query);
         let on_device = query.levels[Level::Device as usize].map(|own| !own.is_empty());
         let is_users = query.levels.iter().position(Option::is_some) == Some(Level::Device as usize);
         row.here = match on_device {
@@ -355,9 +365,9 @@ impl List {
         Some(&self.written)
     }
 
-    /// What typing `text` in a row saves, if anything yet. A theme is saved
-    /// once `text` names one, and at the end as the first theme it matches,
-    /// so no partial name is ever saved.
+    /// What typing `text` in a row saves, if anything yet. One of a few values
+    /// or a theme is saved once `text` names it, and at the end as the first
+    /// it matches, so no part of a name is ever saved.
     pub fn typed<'a>(
         &self,
         row: usize,
@@ -366,6 +376,16 @@ impl List {
         mut themes: impl Iterator<Item = &'a str> + Clone,
     ) -> Option<&'a str> {
         let row = self.rows.get(row)?;
+        if !row.choices.is_empty() {
+            let mut choices = row.choices.iter();
+            if text.is_empty() {
+                // Back to what it has without.
+                return finished.then_some(text);
+            }
+            let named = choices.clone().find(|(value, label)| *value == text || *label == text);
+            let matched = || choices.find(|(value, label)| finished && (matches(text, value) || matches(text, label)));
+            return named.or_else(matched).map(|(value, _)| *value);
+        }
         if self.text(&row.id) != "theme" {
             return Some(text);
         }

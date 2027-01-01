@@ -80,11 +80,15 @@ uishell_dispatch_config_command(String8 name)
 {
   B32 result = 1;
   
-  if(str8_match(name, str8_lit("user_settings"), 0) ||
-     str8_match(name, str8_lit("project_settings"), 0))
+  if(str8_match(name, str8_lit("user_settings"), 0)) { uishell_page_tab_open(str8_lit("user_settings")); }
+  else if(str8_match(name, str8_lit("project_settings"), 0))
   {
-    String8 expr = str8_match(name, str8_lit("user_settings"), 0) ? str8_lit("query:user_settings") : str8_lit("query:project_settings");
-    UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
+    uishell_settings_page_wanted = str8_lit("project");
+    uishell_page_tab_open(str8_lit("user_settings"));
+  }
+  else if(str8_match(name, str8_lit("find_setting"), 0))
+  {
+    UIShell_RegsScope(.expr = str8_lit("query:user_settings"), .do_big_rows = 1, .do_lister = 1)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }
@@ -101,7 +105,7 @@ uishell_dispatch_config_command(String8 name)
   }
   else if(str8_match(name, str8_lit("connect"), 0))
   {
-    uishell_connect_open();
+    uishell_page_tab_open(str8_lit("connect"));
   }
   else if(str8_match(name, str8_lit("install_command_line_tools"), 0))
   {
@@ -660,8 +664,6 @@ global String8 uishell_launch_user_path;
   } \
 } while(0)
 
-#define UISHELL_APP_OPEN_USER_COMMAND_NAME() str8_lit("open_user")
-#define UISHELL_APP_OPEN_PROJECT_COMMAND_NAME() str8_lit("open_project")
 #define UISHELL_APP_REGISTER_CMD_PACKS() uishell_register_app_cmd_packs()
 
 // Invocations over the Automation Endpoint (uishell_automation.c).
