@@ -164,7 +164,7 @@ impl ActViews {
 }
 
 /// How one run stands and, for one that failed, why.
-fn stands(acting: Acting<'_>) -> (u32, Text) {
+pub(crate) fn stands(acting: Acting<'_>) -> (u32, Text) {
     (standing(acting), Text::borrowed(if let Acting::Failed(reason) = acting { reason } else { "" }))
 }
 

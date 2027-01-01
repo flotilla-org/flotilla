@@ -78,7 +78,7 @@ fn a_picker_asks_flotilla_and_starts_only_what_it_would_take() {
             show()
         };
         let act = |act, key, value| wheelhouse_picker_act(h, workspace, act, text(key), text(value), ptr::null_mut());
-        let start = |error| wheelhouse_picker_start(h, workspace, text("Go"), Some(wake), ptr::null_mut(), error);
+        let start = |error| wheelhouse_picker_start(h, workspace, text("Go"), 0, Some(wake), ptr::null_mut(), error);
 
         assert_eq!(show().tile_count, 0, "nothing is offered before flotilla says");
         let shown = settled();

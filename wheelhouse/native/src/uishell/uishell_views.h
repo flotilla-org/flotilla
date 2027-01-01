@@ -88,6 +88,8 @@ struct UIShell_PickerViewState
   U8 refusal[256];
   U64 refusal_size;
   B32 copied;
+  // It stands among other Views, and not for a workspace of its own.
+  B32 beside;
 };
 
 // What is typed in the connecting screen (uishell_connect.c).

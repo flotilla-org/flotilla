@@ -356,6 +356,13 @@ impl Provider {
         self.subjects.crew(address)
     }
 
+    /// What the subject that the one at `address` is under is called, and its
+    /// change requests by their numbers.
+    pub fn about(&self, kind: &str, address: &str) -> (Option<String>, Vec<String>) {
+        let subject = Subject { kind: kind.to_owned(), address: address.to_owned() };
+        (self.subjects.parent_label(&subject), self.subjects.change_requests(&subject))
+    }
+
     /// Takes what came since the host last looked, opens the watches the
     /// sources ask for, and returns the patches that bring the core up to
     /// date.

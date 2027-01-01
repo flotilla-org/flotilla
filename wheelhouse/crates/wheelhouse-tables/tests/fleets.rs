@@ -48,7 +48,7 @@ fn picker(sidebar: &mut Sidebar, tab: u64, provider: Option<&str>) -> WorkspaceI
 
 fn start(sidebar: &mut Sidebar, workspace: WorkspaceId) -> Result<Vec<HostEffect>, String> {
     let start = ConvoyStart { project: "wheelhouse".into(), workflow: "task".into(), brief: "Go".into(), ..ConvoyStart::default() };
-    sidebar.dispatch(Action::StartConvoy { workspace, start })
+    sidebar.dispatch(Action::StartConvoy { workspace, start, stays: false })
 }
 
 #[test]

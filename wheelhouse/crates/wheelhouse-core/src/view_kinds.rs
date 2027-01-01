@@ -34,7 +34,7 @@ fn parse(text: &str) -> Option<Vec<ViewKind>> {
 fn parse_kind(node: &KdlNode) -> Option<ViewKind> {
     let argument = |node: &KdlNode| node.get(0)?.value().as_string().map(str::to_owned);
     let mut kind = ViewKind { name: argument(node)?, sets: Vec::new(), narrowed_by: Vec::new() };
-    for child in node.children()?.nodes() {
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
             "sets" => {
                 let holds = VariableType::parse(child.get("type")?.value().as_string()?)?;

@@ -191,6 +191,7 @@ uishell_app_file_menu_specs(void)
 #define UIShell_MenuSep()        {1, {0}, 0}
   local_persist RD_AppMenuItemSpec file_items[] =
   {
+    UIShell_MenuCmd("open_home", 'h'),
     UIShell_MenuCmd("open", 'o'),
     UIShell_MenuSep(),
     UIShell_MenuCmd("user_settings", 't'),

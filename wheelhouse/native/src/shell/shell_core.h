@@ -424,6 +424,10 @@ struct RD_ViewState
   void *user_data;
   U64 user_data_size;
   void (*release_user_data)(void *);
+  // How tall what it shows is, where the View says (rd_view_fit_height), and
+  // whether its panel is that tall, among others.
+  F32 fit_height;
+  B32 stacked;
   // Builds the View's part of its query row, after the field (a table's
   // find count and toggles), from user_data. The View sets it as it builds.
   void (*query_extras)(void *);
@@ -1571,6 +1575,7 @@ internal WheelhouseText rd_setting_held_text(void *host, WheelhouseText key);
 // The nil state if nothing has asked for the View's yet: this makes none.
 internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
+internal void rd_view_fit_height(RD_ViewAddress view, F32 height);
 // `vs`'s Renderer state, `size` bytes, allocated on first use and checked
 // against the size it was allocated with.
 internal void *rd_view_user_data(RD_ViewState *vs, U64 size);
