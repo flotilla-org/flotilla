@@ -55,8 +55,6 @@ pub(crate) struct Kept {
     asked: Option<HistoryRequest>,
     /// The history has changed, and the frame that says so is on its way.
     behind: bool,
-    /// The daemon gave no rows where it says that there are some.
-    unreadable: bool,
 }
 
 impl Kept {
@@ -113,9 +111,6 @@ impl Kept {
         extent.first = extent.first.max(answer.extent.first);
         extent.end = extent.end.max(answer.extent.end);
         self.rows = self.rows.split_off(&extent.first);
-        self.unreadable = answer.rows.is_empty()
-            && asked.first < answer.extent.end
-            && asked.first.saturating_add(asked.count.into()) > answer.extent.first;
         for (place, row) in answer.rows.into_iter().enumerate() {
             let pictured = answer.pictured.contains(&(place as u16));
             self.rows.insert(answer.first + place as u64, (!pictured).then_some(row));
@@ -150,7 +145,7 @@ impl Kept {
         let pictured = self.rows.range(top..bottom).any(|(_, row)| row.is_none());
         let screen = live.filter(|_| bottom > extent.end).map(|live| &live.packet.update);
         let screen = screen.is_some_and(|live| live.terminal_modes.active_alternate_screen || !live.image_placements.is_empty());
-        if pictured || screen || self.unreadable {
+        if pictured || screen {
             return Need::Frame;
         }
         if self.behind || self.asked.is_some() {

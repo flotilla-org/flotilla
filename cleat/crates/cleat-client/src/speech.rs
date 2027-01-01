@@ -2,23 +2,26 @@
 //! answered with. This is the one place on a client's side that knows there are
 //! two: everything else has messages.
 
+#[cfg(feature = "packets")]
+use cleat_protocol::{codec, packet::PacketFrame};
 use cleat_protocol::{
-    codec::{self, InvalidImage},
     compact::{self, ClientHearer, ClientSpeaker},
-    message::{ClientMessage, DaemonMessage},
-    packet::PacketFrame,
+    message::{ClientMessage, DaemonMessage, InvalidImage},
 };
 
+#[cfg(feature = "packets")]
 pub use self::packets::{PacketHearer, PacketSpeaker};
 
 #[derive(Debug)]
 pub enum Speaker {
+    #[cfg(feature = "packets")]
     Packets(PacketSpeaker),
     Compact(ClientSpeaker),
 }
 
 #[derive(Debug)]
 pub enum Hearer {
+    #[cfg(feature = "packets")]
     Packets(PacketHearer),
     Compact(ClientHearer),
 }
@@ -32,6 +35,7 @@ pub enum Heard {
 }
 
 /// Packets, to a daemon that has views or not.
+#[cfg(feature = "packets")]
 pub fn packets(views: bool) -> (Speaker, Hearer) {
     let (speaker, hearer) = packets::packets(views);
     (Speaker::Packets(speaker), Hearer::Packets(hearer))
@@ -46,6 +50,7 @@ impl Speaker {
     /// The bytes that say `message`; none for what the daemon cannot be told.
     pub fn encode(&mut self, message: &ClientMessage) -> Result<Vec<u8>, String> {
         match self {
+            #[cfg(feature = "packets")]
             Self::Packets(speaker) => speaker.encode(message),
             Self::Compact(speaker) => speaker.encode(message).map_err(|err| format!("encode a message: {err}")),
         }
@@ -57,6 +62,7 @@ impl Hearer {
     /// nothing more can be read.
     pub fn take(&mut self, buffer: &mut Vec<u8>) -> Result<Option<Heard>, String> {
         match self {
+            #[cfg(feature = "packets")]
             Self::Packets(hearer) => {
                 let Some(frame) = PacketFrame::read_from_buffer(buffer).map_err(|err| err.to_string())? else { return Ok(None) };
                 Ok(Some(match codec::decode(frame) {
@@ -75,6 +81,7 @@ impl Hearer {
 /// A daemon of packets knows of no controller without a vote on the size. One
 /// whose size it was never told has none, though, so here such a view never
 /// says its size.
+#[cfg(feature = "packets")]
 mod packets {
     use std::{
         collections::{HashMap, HashSet},
@@ -216,7 +223,7 @@ mod packets {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod tests {
     use cleat_protocol::{
         packet::{ChannelRole, OpenView, Resize, RoleRequest},

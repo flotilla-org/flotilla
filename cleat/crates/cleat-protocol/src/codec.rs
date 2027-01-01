@@ -4,7 +4,7 @@
 use std::io::{Error, ErrorKind, Result};
 
 use crate::{
-    message::{ClientMessage, DaemonMessage},
+    message::{ClientMessage, DaemonMessage, InvalidImage},
     packet::{
         Ack, CloseView, Input, PacketFrame, RenderPacket, RoleRequest, ViewFrame, Viewport, CHANNEL_CONTROL, DEFAULT_VIEW,
         MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA,
@@ -15,14 +15,6 @@ use crate::{
         MSG_SESSION_SIZE_POLICY, MSG_SESSION_VIEW, MSG_SESSION_VIEWPORT, MSG_SESSION_VIEW_STATE,
     },
 };
-
-/// An image message that cannot be read. The daemon counts the image as
-/// delivered, so its channel cannot go on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidImage {
-    pub channel: u32,
-    pub reason: String,
-}
 
 /// The message in a daemon's frame. `None` for one this client does not know,
 /// as a newer daemon may send, or that it cannot read.

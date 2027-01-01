@@ -2,16 +2,17 @@
 use std::{any::Any, ffi::c_void, ptr, sync::Arc, time::Duration};
 
 use cleat_protocol::{
-    packet::{ChannelRole, Resize, DEFAULT_VIEW},
+    limit::Rights,
+    packet::{Resize, DEFAULT_VIEW},
     protocol::{AttachmentIdentity, AttachmentKind, ChildExit},
     provider::{DirtyState, TerminalGeometry, TerminalResizeEvent, ViewportCommandOutcome},
 };
 
 use super::{
-    provider::{CleatProvider, Wake},
+    provider::{refusal_code, CleatProvider, Wake},
     text::{copy_whole, read_optional_utf8, str_to_ffi},
     types::*,
-    view::{channel_role, raw_bytes, view_size, AttachedView, InputSequence, Lent, Place},
+    view::{raw_bytes, rights, view_size, AttachedView, InputSequence, Lent, Place},
 };
 use crate::{
     client::{Client, Program, Stream},
@@ -36,16 +37,16 @@ pub struct AttachedSession {
 }
 
 impl AttachedSession {
-    /// `view` is the default view's size and role; without it the attachment
+    /// `view` is the default view's size and what it is to do; without it the attachment
     /// has no views, and never falls back to one on a daemon that predates
     /// them.
     pub fn open(
         connection: Arc<Connection>,
         id: String,
         identity: AttachmentIdentity,
-        view: Option<(TerminalResizeEvent, ChannelRole)>,
+        view: Option<(TerminalResizeEvent, Rights)>,
     ) -> Result<Self, String> {
-        let channel = connection.update(|client| client.attach(id.clone(), identity, view))?;
+        let channel = connection.update(|client| client.attach_with(id.clone(), identity, view))?;
         Ok(Self { view: AttachedView::new(Place::new(connection, channel), DEFAULT_VIEW), id, owns_connection: false })
     }
 
@@ -111,7 +112,7 @@ impl CleatSession {
             .ok_or("attach requires a session id")?;
         let identity = unsafe { attachment_identity(desc) }?;
         let (geometry, size) = view_size(desc.cols, desc.rows, desc.cell_width_px, desc.cell_height_px);
-        let view = if desc.role == CLEAT_ROLE_NO_VIEW { None } else { Some((size, channel_role(desc.role)?)) };
+        let view = if desc.role == CLEAT_ROLE_NO_VIEW { None } else { Some((size, rights(desc.role)?)) };
         let attached = AttachedSession::open(Arc::clone(provider.connection()), id, identity, view)?;
         Ok(Self { attached, geometry, inputs: InputSequence::new(), wake: provider.wake().clone(), lent: Lent::default(), host: None })
     }
@@ -220,6 +221,32 @@ pub unsafe extern "C" fn cleat_session_role(session: *const CleatSession) -> u32
 #[no_mangle]
 pub unsafe extern "C" fn cleat_session_take_control(session: *mut CleatSession) -> bool {
     unsafe { cleat_session_set_role(session, CLEAT_ROLE_CONTROLLER, true) }
+}
+
+/// Whether the default view has a say in the terminal's size
+/// (`CLEAT_SIZE_VOTE_*`).
+/// # Safety
+/// `session` must be a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_size_vote(session: *const CleatSession) -> u32 {
+    unsafe { session.as_ref() }.map_or(CLEAT_SIZE_VOTE_NONE, |session| session.attached.view.size_vote())
+}
+
+/// Whether the connection's limit is why the default view may do no more.
+/// # Safety
+/// `session` must be a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_limited(session: *const CleatSession) -> bool {
+    unsafe { session.as_ref() }.is_some_and(|session| session.attached.view.limited())
+}
+
+/// Why the daemon closed the attachment (`CLEAT_REFUSAL_*`).
+/// # Safety
+/// `session` must be a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_refusal(session: *const CleatSession) -> u32 {
+    let refusal = unsafe { session.as_ref() }.map(|session| session.attached.view.read(|client, channel, _| client.refusal(channel)));
+    refusal_code(refusal.flatten())
 }
 
 /// Request shared driving, watching, or exclusive control (`take=true`).

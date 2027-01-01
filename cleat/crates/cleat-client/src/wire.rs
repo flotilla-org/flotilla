@@ -4,8 +4,7 @@
 use std::io;
 
 use cleat_protocol::{
-    codec::InvalidImage,
-    message::{ClientMessage, DaemonMessage},
+    message::{ClientMessage, DaemonMessage, InvalidImage},
     packet::PacketSubscribeRequest,
 };
 
@@ -96,7 +95,7 @@ impl Wire {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod tests {
     use cleat_protocol::packet::{ControlError, PacketFrame, Resize, CHANNEL_CONTROL, MSG_CONTROL_ERROR, MSG_SESSION_IMAGE};
 

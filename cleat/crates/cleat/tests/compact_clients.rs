@@ -689,3 +689,58 @@ fn rows_under_an_image_are_drawn_by_the_daemon() {
     reader.type_text("mine").unwrap();
     reader.until("its own typing", |reader| reader.screen.text().ends_with("mine"));
 }
+
+#[test]
+fn a_limit_is_kept_and_told_through_the_c_interface() {
+    use cleat_client::ffi::*;
+    let daemon = Daemon::start();
+    daemon.create("alpha", "cat");
+    daemon.create("beta", "cat");
+    let text = |text: &str| CleatStr { ptr: text.as_ptr(), len: text.len() };
+    let socket = daemon.layout().socket_path().to_str().unwrap().to_owned();
+    let desc = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION, ..Default::default() };
+    let transport = CleatProviderTransport {
+        kind: CLEAT_TRANSPORT_UNIX_SOCKET,
+        socket_path: socket.as_ptr(),
+        socket_path_len: socket.len(),
+        ..Default::default()
+    };
+    let alpha = [text("alpha")];
+    let limit = CleatLimit {
+        size: std::mem::size_of::<CleatLimit>(),
+        sessions: CLEAT_LIMIT_NAMED_SESSIONS,
+        role: CLEAT_ROLE_WATCHER,
+        names: alpha.as_ptr(),
+        name_count: 1,
+    };
+    for wrong in [
+        CleatLimit { size: limit.size + 8, ..limit },
+        CleatLimit { sessions: 0, ..limit },
+        CleatLimit { sessions: CLEAT_LIMIT_ALL_SESSIONS, ..limit },
+        CleatLimit { sessions: CLEAT_LIMIT_TAGGED_SESSIONS, name_count: 0, ..limit },
+        CleatLimit { names: std::ptr::null(), ..limit },
+        CleatLimit { role: CLEAT_ROLE_UNKNOWN, ..limit },
+        CleatLimit { role: CLEAT_ROLE_NO_VIEW, ..limit },
+    ] {
+        assert!(unsafe { cleat_provider_open_transport_limited(&desc, &transport, &wrong) }.is_null(), "{wrong:?}");
+    }
+    assert!(unsafe { cleat_provider_open_transport_limited(&desc, &transport, std::ptr::null()) }.is_null());
+
+    unsafe {
+        let provider = cleat_provider_open_transport_limited(&desc, &transport, &limit);
+        let attach = |id: &'static str| {
+            let desc = CleatAttachDesc { id: id.as_ptr(), id_len: id.len(), cols: 80, rows: 24, ..Default::default() };
+            cleat_session_attach(provider, &desc)
+        };
+        let (alpha, beta) = (attach("alpha"), attach("beta"));
+        wait_for("a role", || (cleat_session_role(alpha) == CLEAT_ROLE_WATCHER).then_some(()));
+        assert!(cleat_session_limited(alpha));
+        assert_eq!(cleat_session_size_vote(alpha), CLEAT_SIZE_VOTE_NONE);
+        wait_for("a refusal", || (cleat_session_refusal(beta) == CLEAT_REFUSAL_NOT_ALLOWED).then_some(()));
+        assert_eq!(cleat_session_connection_state(beta), CLEAT_SESSION_CLOSED);
+        assert_eq!((cleat_session_refusal(alpha), cleat_provider_refusal(provider)), (CLEAT_REFUSAL_NONE, CLEAT_REFUSAL_NONE));
+        cleat_session_destroy(alpha);
+        cleat_session_destroy(beta);
+        cleat_provider_close(provider);
+    }
+}

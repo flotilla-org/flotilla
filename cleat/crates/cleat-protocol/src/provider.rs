@@ -1003,6 +1003,7 @@ mod tests {
         assert!(matches!(raw, TerminalInputEvent::RawBytes(_)));
     }
 
+    #[cfg(feature = "packets")]
     #[test]
     fn postcard_round_trip_preserves_render_update_packet_fields() {
         let update = TerminalRenderUpdate {
@@ -1119,6 +1120,7 @@ mod tests {
         assert_eq!(decoded, update);
     }
 
+    #[cfg(feature = "packets")]
     #[test]
     fn postcard_round_trip_preserves_snapshot_and_input_packets() {
         let snapshot = TerminalSnapshot {

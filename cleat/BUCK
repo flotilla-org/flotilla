@@ -4002,6 +4002,7 @@ rust_library(
     edition = "2021",
     features = [
         "local-images",
+        "packets",
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat_client",
@@ -4021,7 +4022,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol",
@@ -4052,6 +4053,7 @@ rust_test(
     edition = "2021",
     features = [
         "local-images",
+        "packets",
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat_client",
@@ -4071,7 +4073,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol",
@@ -4222,6 +4224,7 @@ rust_library(
     edition = "2021",
     features = [
         "local-images",
+        "packets",
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat_protocol",
@@ -4241,7 +4244,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\",\"test-image-link-refusal\"))",
     ],
     deps = [
         "//rigging:flotilla-cbor",
@@ -4267,6 +4270,7 @@ rust_test(
     edition = "2021",
     features = [
         "local-images",
+        "packets",
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat_protocol",
@@ -4286,7 +4290,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\",\"test-image-link-refusal\"))",
     ],
     deps = [
         "//rigging:flotilla-cbor",
@@ -8297,7 +8301,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol--no-local-images",
@@ -8343,7 +8347,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\"))",
     ],
     deps = [
         "//cleat:cleat-protocol--no-local-images",
@@ -8434,12 +8438,11 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\",\"test-image-link-refusal\"))",
     ],
     deps = [
         "//rigging:flotilla-cbor",
         "//third-party:bitflags",
-        "//third-party:postcard",
         "//third-party:serde",
         "//third-party:serde_json",
     ],
@@ -8475,12 +8478,11 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"local-images\",\"test-image-link-refusal\"))",
+        "--check-cfg=cfg(feature,values(\"local-images\",\"packets\",\"test-image-link-refusal\"))",
     ],
     deps = [
         "//rigging:flotilla-cbor",
         "//third-party:bitflags",
-        "//third-party:postcard",
         "//third-party:serde",
         "//third-party:serde_json",
     ],

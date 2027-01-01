@@ -410,7 +410,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 mod virtual_declaration_tests {
     use super::*;
     use crate::provider::{TerminalImagePlacement, TerminalVirtualPlacement};

@@ -15,8 +15,8 @@ test-image-link-refusal = ["cleat-protocol/test-image-link-refusal"]
 
 [dependencies]
 clap = {workspace = true, features = ["derive", "env"]}
-cleat-client = {workspace = true, features = ["local-images"]}
-cleat-protocol = {workspace = true, features = ["local-images"]}
+cleat-client = {workspace = true, features = ["local-images", "packets"]}
+cleat-protocol = {workspace = true, features = ["local-images", "packets"]}
 comfy-table = {workspace = true, default-features = true}
 http = {workspace = true}
 httparse = {workspace = true}

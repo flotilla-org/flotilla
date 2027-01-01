@@ -17,11 +17,10 @@ use std::{
 
 use cleat_protocol::{
     clipboard::ClipboardEvent,
-    codec::InvalidImage,
     image_backing::ImageBacking,
     image_delivery::{Image, RenderBundle},
     limit::{Refusal, Rights},
-    message::{ClientMessage, DaemonMessage},
+    message::{ClientMessage, DaemonMessage, InvalidImage},
     packet::{
         ActivityEvent, ChannelRole, CloseChannel, DirectoryDaemon, DirectoryDelta, DirectoryEntry, DirectorySnapshot, ImageFile,
         ImageFileResult, ObservationEvent, OpenAttachment, OpenChannel, OpenView, RecognizerObservation, RenderPacket, Resize, RoleRequest,

@@ -4,6 +4,7 @@
 
 pub mod build_info;
 pub mod clipboard;
+#[cfg(feature = "packets")]
 pub mod codec;
 pub mod compact;
 pub mod history;

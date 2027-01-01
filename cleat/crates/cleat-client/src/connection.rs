@@ -544,6 +544,6 @@ impl Connection {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "packets"))]
 #[path = "connection_tests.rs"]
 mod tests;

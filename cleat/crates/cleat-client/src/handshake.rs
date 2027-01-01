@@ -7,14 +7,13 @@
 
 use std::{io, time::Duration};
 
+#[cfg(feature = "packets")]
+use cleat_protocol::packet::{ControlHello, PacketFrame, CHANNEL_CONTROL, MSG_CONTROL_HELLO, PROTOCOL_VERSION, VIEWS_PROTOCOL_VERSION};
 use cleat_protocol::{
     compact,
     limit::Refusal,
     message::DaemonMessage,
-    packet::{
-        ControlHello, DirectorySnapshot, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MAX_PACKET_PAYLOAD_LEN, MSG_CONTROL_HELLO,
-        PROTOCOL_VERSION, VIEWS_PROTOCOL_VERSION,
-    },
+    packet::{DirectorySnapshot, PacketSubscribeRequest, MAX_PACKET_PAYLOAD_LEN},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -98,10 +97,10 @@ pub fn offer(subscribe: PacketSubscribeRequest) -> PacketSubscribeRequest {
     PacketSubscribeRequest { protocols: vec![compact::VERSION], ..subscribe }
 }
 
-/// Whether only the compact format will do. A daemon of packets would pass over
+/// Whether only the compact format will do. A build without packets has no other. A daemon of packets would pass over
 /// the limit, so it must not take the connection.
 fn compact_only(subscribe: &PacketSubscribeRequest) -> bool {
-    subscribe.limit.is_some()
+    cfg!(not(feature = "packets")) || subscribe.limit.is_some()
 }
 
 /// The bytes that open a connection.
@@ -186,6 +185,7 @@ struct Agreed {
 pub struct Handshake {
     step: Step,
     buffer: Vec<u8>,
+    #[cfg(feature = "packets")]
     wants_views: bool,
     compact_only: bool,
     warning: Option<String>,
@@ -199,6 +199,7 @@ impl Handshake {
         Self {
             step: Step::Head,
             buffer: Vec::new(),
+            #[cfg(feature = "packets")]
             wants_views: subscribe.views,
             compact_only: compact_only(subscribe),
             warning: None,
@@ -304,10 +305,19 @@ impl Handshake {
         Err(HandshakeError::Refused { reason, message })
     }
 
+    /// An answer in a format that was not asked for.
+    #[cfg(not(feature = "packets"))]
+    fn agree_packets(&mut self) -> Result<Option<Agreed>, HandshakeError> {
+        let message = "the daemon answered in packets, which this client does not speak".into();
+        Err(HandshakeError::Refused { reason: Refusal::DaemonTooOld, message })
+    }
+
+    #[cfg(feature = "packets")]
     fn frame(&mut self) -> Result<Option<PacketFrame>, HandshakeError> {
         PacketFrame::read_from_buffer(&mut self.buffer).or_else(|err| failed(format!("{}: {err}", self.step())))
     }
 
+    #[cfg(feature = "packets")]
     /// Settle the protocol version, and whether both sides have views.
     fn agree_packets(&mut self) -> Result<Option<Agreed>, HandshakeError> {
         let Some(frame) = self.frame()? else { return Ok(None) };
@@ -358,7 +368,31 @@ impl Handshake {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "packets")))]
+mod without_packets {
+    use super::*;
+
+    #[test]
+    fn it_asks_for_the_compact_format_alone_and_takes_no_other() {
+        let subscribe = offer(PacketSubscribeRequest::default());
+        assert!(String::from_utf8(request(&subscribe, "x")).unwrap().contains("Upgrade: cleat-packet/2\r\n"));
+        for (answer, ends) in [
+            (&b"HTTP/1.1 400 Bad Request\r\n\r\n{\"error\":\"missing Upgrade: cleat-packet/1\"}"[..], true),
+            (b"HTTP/1.1 101 Switching Protocols\r\nx-cleat-output-admission: 1\r\n\r\n", false),
+        ] {
+            let mut handshake = Handshake::new(&subscribe);
+            let refused = if ends {
+                handshake.receive(answer).unwrap();
+                handshake.closed()
+            } else {
+                handshake.receive(answer).unwrap_err()
+            };
+            assert_eq!(refused.refusal(), Some(Refusal::DaemonTooOld));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "packets"))]
 pub(crate) mod tests {
     use cleat_protocol::packet::MSG_CONTROL_DIRECTORY_SNAPSHOT;
 

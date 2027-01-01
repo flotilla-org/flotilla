@@ -216,3 +216,11 @@ impl ClientMessage {
         }
     }
 }
+
+/// An image message that cannot be read. The daemon counts the image as
+/// delivered, so its channel cannot go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidImage {
+    pub channel: u32,
+    pub reason: String,
+}

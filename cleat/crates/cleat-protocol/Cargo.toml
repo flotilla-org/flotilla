@@ -6,6 +6,8 @@ description = "Cleat's messages, framing and screen state, shared by the daemon 
 license = "Apache-2.0 OR MIT"
 
 [features]
+# The format from before `compact`, for a daemon or a client that has only that.
+packets = ["dep:postcard"]
 # Share images between a daemon and a client on one machine through local files.
 local-images = ["dep:libc", "dep:uuid"]
 # Internal fault injection for daemon C ABI integration tests; never enable in consumers.
@@ -15,7 +17,7 @@ test-image-link-refusal = []
 bitflags = {workspace = true, default-features = true, features = ["serde"]}
 flotilla-cbor = {workspace = true}
 libc = {workspace = true, optional = true}
-postcard = {workspace = true, features = ["alloc"]}
+postcard = {workspace = true, features = ["alloc"], optional = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
 uuid = {workspace = true, features = ["v4"], optional = true}
