@@ -213,7 +213,7 @@ async fn a_home_starts_over_a_record_of_its_own_it_cannot_read() {
 
 /// The warnings naming `convoy` in ten minutes in which only time passes, once `daemon`, just
 /// started, has judged everything.
-async fn tried_on_time(logs: &flotilla_log_testkit::Logs, convoy: &str) -> Vec<String> {
+pub(crate) async fn tried_on_time(logs: &flotilla_log_testkit::Logs, convoy: &str) -> Vec<String> {
     tokio::time::sleep(std::time::Duration::from_secs(300)).await;
     let before = logs.lines().len();
     tokio::time::sleep(std::time::Duration::from_secs(600)).await;

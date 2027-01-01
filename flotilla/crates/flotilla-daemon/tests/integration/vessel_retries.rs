@@ -6,6 +6,7 @@ use crate::{
     host_room::coder,
     later_build::{later_build, Cell},
     text,
+    unreadable_records::tried_on_time,
     vessel_providers::{over_both_providers, MINUTE},
 };
 use std::{collections::BTreeSet, time::Duration};
@@ -275,12 +276,15 @@ async fn a_vessel_its_provider_refuses_fails_its_crew_at_once(kind: &str) {
     assert_eq!(daemon.counts().live_environments, 0);
 }
 
-// Behaviour: a crew at the limit whose last environment does not read keeps no other from being told of.
+// Behaviour: a crew at the limit whose last environment does not read stops no judging:
+// another crew is told of, and nothing is tried again on time.
 #[tokio::test(start_paused = true)]
 async fn a_crew_at_the_limit_that_does_not_read_keeps_no_other_from_its_supervisor() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = daemon_making_in(Duration::ZERO).await;
     daemon.vendor().cut_off(true);
-    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let elder = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     tokio::time::sleep(EVERY_TRY).await;
     let environments = requested(&daemon).await;
     assert_eq!(environments.len(), 5);
@@ -297,4 +301,5 @@ async fn a_crew_at_the_limit_that_does_not_read_keeps_no_other_from_its_supervis
     let younger = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     tokio::time::sleep(EVERY_TRY).await;
     assert_eq!(told(&daemon, &younger).await.len(), 1);
+    assert_eq!(tried_on_time(&logs, &elder).await, [""; 0]);
 }
