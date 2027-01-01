@@ -13,7 +13,7 @@
 //!
 //! [`Controller`]: super::controller::Controller
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
@@ -162,7 +162,8 @@ where
             Err(LaunchFailure { message, next: AfterFailure::Wait }) => {
                 Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
             }
-            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message, Duration::ZERO)),
+            Err(LaunchFailure { message, next: AfterFailure::RetryIn(after) }) => Err(tried_again(message, after)),
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }

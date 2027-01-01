@@ -64,8 +64,9 @@ let ending = false;
 if (entry.log && home) {
   const [bin, ...rest] = entry.log.command;
   log = await (await import(new URL(`logs/${entry.log.as}.mjs`, import.meta.url))).open({ home, env, cwd, say, thread: resumed,
+    quiet: entry.log.quiet,
     command: [bin === entry.command[0] ? program : bin, ...rest], secret: entry.key && env[entry.key] })
-    .catch((err) => fail(`the conversation's log can't be kept: ${err.message}`, 1));
+    .catch((err) => fail(`the conversation can't be carried on: ${err.message}`, 1));
   env = log.env;
 }
 const harness = spawn(program, entry.command.slice(1), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });

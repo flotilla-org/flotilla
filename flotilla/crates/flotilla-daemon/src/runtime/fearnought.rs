@@ -24,6 +24,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -42,7 +43,7 @@ use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{
     agent_choice::{launcher, FEARNOUGHT},
-    EnvironmentId,
+    EnvironmentId, LifecycleReading,
 };
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
@@ -95,6 +96,9 @@ const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The kind of the artifact a stopped server's log is kept as, and for how long.
 const SERVER_LOG: &str = "server-log";
 const SERVER_LOG_KEPT_DAYS: i64 = 30;
+
+/// How long the last try waits at a saved conversation that could not be resumed twice.
+const RESUME_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// What a feeder's server says of it, from `GET /feeders`.
 #[derive(Clone, Debug, Deserialize)]
@@ -660,9 +664,9 @@ impl FearnoughtServers {
         found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
     }
 
-    /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
-    /// new thread when there is none or the harness cannot continue it: a resume that fails (its
-    /// transcript lost, its thread still held) leaves the crew working as before #4742.
+    /// Starts the feeder on the thread of its crew's earlier launch where there is one. A resume that
+    /// fails is tried again while the home holds the conversation, which an interrupted load has not
+    /// lost (#6147); a new thread is started only when there is none to continue.
     /// One an earlier try started, whose answer its vessel's link lost, goes on instead.
     async fn start_continued(&self, record: &FeederRecord, link: &Link) -> Result<FeederLaunched, LaunchFailure> {
         match self.started_unheard(record, link).await {
@@ -681,6 +685,17 @@ impl FearnoughtServers {
         }
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
+        if home.saved {
+            let message =
+                format!("{}:{} could not be resumed, and its conversation is saved: {}", record.harness, resumed.thread, error.message);
+            // At once after the first failure, as of a load that was cut off. What fails again may
+            // need longer than the few seconds its launch's tries take, and the last of them is its crew's end.
+            let next = match record.reading {
+                LifecycleReading::Retrying { .. } => AfterFailure::RetryIn(RESUME_PATIENCE),
+                _ => AfterFailure::Retry,
+            };
+            return Err(LaunchFailure { message, next });
+        }
         let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         match self.start_feeder(record, &mut rebuilt, link).await {
@@ -732,7 +747,7 @@ impl FearnoughtServers {
         let path = format!("/feeders/{}?until=declared", entry.id);
         let entry = place.control(record, Method::GET, &path, None).await.map_err(String::from)?;
         let entry: FeederEntry = read_json(&path, &entry)?;
-        // A resume that failed is followed by a new thread, as where its answer came.
+        // A resume that failed is made again, as where its answer came.
         if ask.resumed && !entry.live() {
             self.state.feeder_asks.forget(&record.name);
             return Ok(None);

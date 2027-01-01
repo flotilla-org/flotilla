@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{binaries, control_socket, older_fearnought, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{binaries, control_socket, older_fearnought, opencode_loads_fail, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -1037,6 +1037,48 @@ async fn an_opencode_crew_runs_on_its_declared_key_and_resumes_its_session() {
     assert_eq!(first, second, "the same key and home");
     assert_eq!(first.0, "sk-test-key");
     assert!(first.1.contains("/agent-homes/requesters/") && first.1.ends_with("/coder/opencode"), "a home of its own: {}", first.1);
+}
+
+// Behaviour (#6147): an OpenCode crew whose start is cut off as it loads its saved session is started on
+// that session again, never on a new one. Where the next try fails too, the last is made once what
+// stopped them has had time to pass; if that fails, its convoy says why.
+#[tokio::test(start_paused = true)]
+async fn an_opencode_crew_whose_load_is_cut_off_is_started_on_its_session_again() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).opencode(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    declare_service_key(&daemon, "go-key", "opencode-go").await;
+    let fed = Fed::start_as(&daemon, "cut-off", &kind, "coding=opencode:opencode-go/kimi-k3").await;
+    let host = daemon.config_dir().parent().expect("the host's directory").to_owned();
+    let failing = opencode_loads_fail(&host);
+    std::fs::create_dir(&failing).expect("the loads to fail");
+    let fail = |loads: usize| (0..loads).for_each(|load| std::fs::write(failing.join(load.to_string()), "").expect("a load to fail"));
+    let starts = || std::fs::read_to_string(opencode_starts(&host)).expect("its starts").lines().count();
+    let running = |not: String| {
+        daemon.wait_row("the coder's feeder relaunched", "process", "", move |row| {
+            text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != not
+        })
+    };
+    let continued = async |launch: &str| {
+        let identified = |row: &Row| text(row, "resource.name") == launch && !text(row, "thread_id").is_empty();
+        text(&daemon.wait_row("its session identified", "agent_session", "", identified).await, "thread_id").to_owned()
+    };
+
+    fail(2);
+    let stopped = tokio::time::Instant::now();
+    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), stop_feeder(&fed.socket, &fed.feeder));
+    assert!(stopped.elapsed() > Duration::from_secs(4 * 60), "the last try waits: {:?}", stopped.elapsed());
+    let launch = text(&relaunched, "resource.name").to_owned();
+    assert_eq!(continued(&launch).await, fed.thread);
+    assert_eq!(starts(), 4, "its first, two cut off, and the one that runs");
+
+    fail(20);
+    stop_feeder(&fed.socket, text(&relaunched, "identity")).await;
+    daemon
+        .wait_convoy_named(&fed.convoy, "the convoy says why", |found| {
+            found.message().unwrap_or_default().contains("could not be resumed, and its conversation is saved")
+        })
+        .await;
+    assert_eq!(starts(), 7, "three more, each on the session");
 }
 
 // Behaviour (#5523): a feeder crew's forge credential stays delivered while it runs, across a

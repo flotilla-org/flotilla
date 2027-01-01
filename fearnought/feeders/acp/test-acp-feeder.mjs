@@ -12,7 +12,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const path = (name) => fileURLToPath(new URL(name, import.meta.url));
-const [FEEDER, REPLAY, SCRIPTED] = ['./acp-feeder.mjs', './replay.mjs', './scripted-harness.mjs'].map(path);
+const [FEEDER, REPLAY, SCRIPTED, KEPT] = ['./acp-feeder.mjs', './replay.mjs', './scripted-harness.mjs', './kept-sessions.mjs'].map(path);
 const OPENCODE = JSON.parse(readFileSync(path('./harnesses/opencode.json'), 'utf8'));
 const GO = 'opencode-go/deepseek-v4.1-flash';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'acp-feeder-')));
@@ -341,8 +341,8 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
   const messagesOf = (home, id) => logged(home).filter((l) => l.of === id && l.message).map((l) => l.message);
   // A completed compaction's own text of what it kept, which only the plugin API fills in.
   const plain = (found) => found.map((m) => (m.type === 'compaction' ? { ...m, metadata: { ...m.metadata, recent: null } } : m));
-  const launch = (home, { of = LOG, process = 0, args = [], serve = ['node', REPLAY, of.file, '--serve'], env = KEY } = {}) =>
-    start(replaying(`opencode-2.7.0-scripted/${of.name}`, ['--process', String(process)], { log: { as: 'opencode', command: serve } }),
+  const launch = (home, { of = LOG, process = 0, args = [], serve = ['node', REPLAY, of.file, '--serve'], env = KEY, quiet } = {}) =>
+    start(replaying(`opencode-2.7.0-scripted/${of.name}`, ['--process', String(process)], { log: { as: 'opencode', command: serve, quiet } }),
       ['--home', home, '--model', 'scripted/m', ...args, ...(process ? ['--thread', of.main] : ['--new'])], env).open();
   const cutOff = async (home, env) => {
     const f = await launch(home, { env });
@@ -408,9 +408,63 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     assert.ok(held[0].length > saved(main).length);
     const f = await launch(home, { process: 1 });
     const asked = f.sent().filter((m) => m.path);
-    assert.deepEqual(asked.map((m) => m.method ?? m.body.info.id), ['DELETE', main, child]);
-    assert.deepEqual(asked.slice(1).map((m) => m.body.messages), held);
+    assert.deepEqual(asked.map((m) => m.method ?? m.body.info.id), ['DELETE', 'DELETE', main, child]);
+    assert.deepEqual(asked.slice(2).map((m) => m.body.messages), held);
     assert.deepEqual(messagesOf(home, main), held[0]);
+  });
+
+  // A home whose file goes on past the sessions it has, which a start is to load from the file: its
+  // log as it is, a start with what the server is told, and whether all of the log is in the sessions.
+  const behind = async (name) => {
+    const home = join(root, name);
+    await kill(await cutOff(home));
+    await kill(await launch(home, { process: 1 }));
+    const kept = join(home, 'kept.json');
+    const whole = [main, child].map((id) => ({ info: logged(home).findLast((l) => l.session?.id === id).session, messages: messagesOf(home, id) }));
+    writeFileSync(kept, JSON.stringify(whole.map((s) => ({ ...s, messages: s.messages.slice(0, -1) }))));
+    return {
+      before: logged(home),
+      now: () => logged(home),
+      again: (args = [], more = {}) => launch(home, { process: 1, serve: ['node', KEPT, kept, ...args], ...more }),
+      loaded: () => assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')), whole),
+    };
+  };
+
+  test('a load cut off at any step is finished from the file by the next start', async () => {
+    const steps = ['the session deleted', 'its subagent\'s deleted', 'the session loaded', 'its subagent\'s loaded'];
+    await Promise.all(steps.map(async (step, at) => {
+      const { before, now, again, loaded } = await behind(`log-cut-off-${at}`);
+      again(['--stop-at', String(at)]).catch(() => {});
+      const feeder = started.at(-1);
+      await until(() => feeder.sent().some((m) => m.stopped === at), `the load stopped before ${step}`);
+      await kill(feeder);
+      const f = await again();
+      assert.equal(f.status(), 'idle', `${step}: ${f.stderr}`);
+      loaded();
+      assert.deepEqual(now(), before, step);
+      await kill(f);
+      const next = await again();
+      assert.deepEqual(next.sent().filter((m) => m.path), [], `${step}: nothing is left to load`);
+    }));
+  });
+
+  test('a load that is refused, or stands still, ends the feeder, and the next start loads it', async () => {
+    for (const [args, why] of [[['--refuse'], /did not take the session back from .*: 500/], [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/]]) {
+      const { before, now, again, loaded } = await behind(`log-not-loaded${args[0]}`);
+      const f = await again(args, { quiet: 1000 });
+      assert.deepEqual([f.code, f.main], [1, undefined], f.stderr);
+      assert.match(f.stderr, why);
+      assert.equal((await again()).status(), 'idle');
+      loaded();
+      assert.deepEqual(now(), before);
+    }
+  });
+
+  test('a load is waited for while OpenCode works on it', async () => {
+    const { again, loaded } = await behind('log-slow');
+    const f = await again(['--busy', '3000'], { quiet: 1000 });
+    assert.equal(f.status(), 'idle', f.stderr);
+    loaded();
   });
 
   test('another OpenCode that the crew starts in its shell is not listened to', async () => {
@@ -450,6 +504,9 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     assert.equal(f.status(), 'idle');
     assert.match(logged(home).at(-1).missing, /could not be read/);
     assert.match(f.stderr, /OpenCode did not start/);
+    const once = logged(home);
+    await launch(home, { process: 1, serve: ['node', '-e', ''] });
+    assert.deepEqual(logged(home), once, 'said once');
   });
 
   test('the account\'s key is masked wherever it appears', async () => {

@@ -9,9 +9,10 @@
 // INFO and MESSAGE are as OpenCode's import takes them. A subagent's are among its parent's, and
 // name it as `parent`. `turn` marks a message that opens a turn, and `cutOff` says why one was never
 // finished; one found late names the message it came `after`, null for none.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,12 +26,15 @@ const LAST_WORDS = 800;
 const BETWEEN_TURNS = ['agent-switched', 'model-switched', 'location-switched', 'system'];
 const CUT_OFF = 'OpenCode ended before this was finished. What it was still writing may be missing.';
 const NO_END = 'OpenCode ended before this turn was finished.';
-// Longer than reading a long conversation takes, for an OpenCode that answers nothing.
-const CATCH_UP = 20_000;
+// How long OpenCode may answer nothing and do nothing while its sessions are read and loaded.
+const QUIET = 20_000;
+// The part of a core that one at work uses at least: 2.7.0 uses a thirtieth of one idle, and a tenth
+// where a large load waits for the disk.
+const AT_WORK = 1 / 20;
 
-export async function open({ home, env, command, cwd, thread, secret, say }) {
+export async function open({ home, env, command, cwd, thread, secret, say, quiet = QUIET }) {
   const log = new Log(home, secret, say);
-  const catchUp = () => recover(log, { env, command, cwd, thread: log.thread });
+  const catchUp = () => recover(log, { env, command, cwd, thread: log.thread, quiet });
   if (thread) {
     log.follow(thread);
     await catchUp();
@@ -73,6 +77,7 @@ class Log {
 
   note({ session, of, message, missing, cutOff, after }) {
     if (session) this.sessions.set(session.id, session);
+    this.lacking = missing && { of, missing };
     if (missing) this.turning.delete(of);
     if (!message) return;
     this.written.add(message.id);
@@ -88,7 +93,9 @@ class Log {
   /// Writes a line, unless it is another conversation's or has been written.
   take(line) {
     if (!this.thread) return void this.early.push(line);
-    const { session, of, message } = line;
+    const { session, of, message, missing } = line;
+    // Said already, by a start that got no further.
+    if (missing && this.lacking?.of === of && this.lacking.missing === missing) return;
     if (session ? session.id !== this.thread && !this.sessions.has(session.parentID) : !this.sessions.has(of)) return;
     if (message && this.written.has(message.id)) return;
     if (session && JSON.stringify(session) === JSON.stringify(this.sessions.get(session.id))) return;
@@ -104,42 +111,84 @@ class Log {
 }
 
 // ---- on a resume: what the file lacks of the saved sessions, or the sessions from the file where
-// the home has none. Read once, from a server of OpenCode's own that ends with the reading.
-async function recover(log, { env, command, cwd, thread }) {
+// the home has none, or lacks some of them, as where the crew has run elsewhere since or an earlier
+// load was cut off. Read once, from a server of OpenCode's own that ends with the reading. Throws
+// where the sessions are to come from the file and do not: the next start loads them again.
+async function recover(log, { env, command, cwd, thread, quiet }) {
   const password = randomBytes(24).toString('hex');
   const server = spawn(command[0], command.slice(1), { cwd, env: { ...env, OPENCODE_PASSWORD: password }, stdio: ['pipe', 'pipe', 'inherit'] });
   const ended = new Promise((resolve) => { server.once('close', resolve); server.once('error', resolve); });
   const end = () => server.kill();
   process.on('exit', end);
-  const late = setTimeout(end, CATCH_UP);
+  // However long a large conversation takes, it is waited for while OpenCode answers or works.
+  let [lively, used, stuck] = [Date.now(), 0, false];
+  const watch = setInterval(() => {
+    const now = processorTime(server.pid);
+    if (now - used >= quiet * AT_WORK) [lively, used] = [Date.now(), now];
+    if (Date.now() - lively < quiet) return;
+    stuck = true;
+    server.kill('SIGKILL');
+  }, quiet / 20);
+  const why = (err) => (stuck ? `it did nothing for ${quiet / 1000} s` : err.message);
   server.stdin.on('error', () => {});
+  let loading = false;
   try {
     const url = await Promise.race([
       new Promise((resolve, reject) => createInterface({ input: server.stdout }).once('line', (line) => { try { resolve(JSON.parse(line).url); } catch (err) { reject(err); } })),
       ended.then(() => { throw new Error('OpenCode did not start'); })]);
     const headers = { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'content-type': 'application/json' };
     const ask = async (path, body, method = body ? 'POST' : 'GET') => {
-      const reply = await fetch(url + path, { headers, method, body: body && JSON.stringify(body) });
-      if (reply.status === 404 || reply.status === 204) return null;
-      if (!reply.ok) throw new Error(`${path.split('?')[0]}: ${reply.status} ${await reply.text()}`);
-      return reply.json();
+      const { status, text } = await answer(url + path, { headers, method }, body && JSON.stringify(body));
+      [lively, used] = [Date.now(), processorTime(server.pid)];
+      if (status === 404 || status === 204) return null;
+      if (status >= 300) throw new Error(`${path.split('?')[0]}: ${status} ${text}`);
+      return JSON.parse(text);
     };
     const saved = (await ask(`/api/session/${thread}`))?.data;
     const found = new Set();
     if (saved) await append(log, ask, saved, found);
-    // The file goes on past what this home saved, as where the crew has run elsewhere since.
-    const behind = log.messages && [...log.ids.values()].flat().some((id) => !found.has(id));
-    if (saved && behind) await ask(`/api/session/${thread}`, undefined, 'DELETE');
-    if (log.messages && log.sessions.has(thread) && (!saved || behind)) await restore(log, ask, cwd).catch((err) => log.say(`[conversation log] OpenCode would not take the session back from ${log.file}: ${err.message}\n`));
+    const lacks = log.messages && [...log.sessions.keys(), ...[...log.ids.values()].flat()].some((id) => !found.has(id));
+    if (lacks && log.sessions.has(thread)) {
+      loading = true;
+      await load(log, ask, cwd);
+    }
   } catch (err) {
-    log.say(`[conversation log] the saved session could not be read: ${err.message}\n`);
+    if (loading) throw new Error(`OpenCode did not take the session back from ${log.file}: ${why(err)}`);
+    log.say(`[conversation log] the saved session could not be read: ${why(err)}\n`);
     if (log.sessions.has(thread)) log.take({ of: thread, missing: 'OpenCode was started again, and what it had saved could not be read. Messages from before this may be missing.' });
   } finally {
     server.stdin.end();
     await ended;
-    clearTimeout(late);
+    clearInterval(watch);
     process.off('exit', end);
   }
+}
+
+// An answer, however long it takes: fetch gives up on one after five minutes.
+function answer(url, options, body) {
+  return new Promise((resolve, reject) => {
+    request(url, options, (reply) => {
+      let text = '';
+      reply.setEncoding('utf8').on('data', (chunk) => { text += chunk; }).on('error', reject).on('end', () => resolve({ status: reply.statusCode, text }));
+    }).on('error', reject).end(body);
+  });
+}
+
+// The processor time process `pid` and those it started have used, in ms: `opencode` may be a script
+// that starts it. 0 where that can't be told, as on Windows, where only an answer shows it at work.
+function processorTime(pid) {
+  try {
+    if (process.platform === 'linux') {
+      const [user, system] = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ').slice(11, 13);
+      const children = readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').split(' ').filter(Boolean);
+      // In hundredths of a second, on every Linux.
+      return (Number(user) + Number(system)) * 10 + children.reduce((sum, child) => sum + processorTime(child), 0);
+    }
+    const all = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/));
+    const seconds = (time) => time.split(/[-:]/).reduce((sum, part) => sum * 60 + Number(part), 0);
+    const of = (id) => all.reduce((sum, [child, parent, time]) => sum + (child === id ? seconds(time) * 1000 : 0) + (parent === id ? of(child) : 0), 0);
+    return of(String(pid));
+  } catch { return 0; }
 }
 
 async function pages(ask, path) {
@@ -154,6 +203,7 @@ async function pages(ask, path) {
 
 async function append(log, ask, session, found) {
   log.take({ session });
+  found.add(session.id);
   const messages = await pages(ask, `/api/session/${session.id}/message?`);
   messages.forEach((message, i) => {
     found.add(message.id);
@@ -167,9 +217,13 @@ async function append(log, ask, session, found) {
   for (const child of await pages(ask, `/api/session?parentID=${session.id}&`)) await append(log, ask, child, found);
 }
 
-async function restore(log, ask, cwd) {
+async function load(log, ask, cwd) {
+  const sessions = [...log.sessions.values()];
+  // OpenCode takes no session it has. It deletes a session before its subagents', so a delete cut off
+  // leaves those without it: each is asked for by its own id.
+  for (const { id } of sessions) await ask(`/api/session/${id}`, undefined, 'DELETE');
   // A parent's line comes before its subagents'.
-  for (const info of log.sessions.values()) {
+  for (const info of sessions) {
     const messages = (log.ids.get(info.id) ?? []).map((id) => log.messages.get(id));
     await ask('/api/experimental/session/import', { info, messages, location: { directory: cwd } });
   }

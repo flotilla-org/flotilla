@@ -597,3 +597,39 @@ async fn a_stream_is_shipped_in_the_span_that_spawned_it() {
         shipping.acted();
     }
 }
+
+/// A vessel's transcript that answers no look until it is let, and then that it is gone: each look is
+/// counted.
+struct Silent(Arc<AtomicUsize>, watch::Receiver<bool>);
+
+#[async_trait]
+impl ByteSource for Silent {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let _ = self.1.clone().wait_for(|answers| *answers).await;
+        Err(io::ErrorKind::NotConnected.into())
+    }
+
+    async fn read(&self, _file: &SourceFile, _offset: u64, _len: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::NotConnected.into())
+    }
+}
+
+// Behaviour (#6147): the turn ends that come while a vessel does not answer are settled together, by
+// one look at it and not one each, and a close asked for meanwhile settles them too.
+#[tokio::test(start_paused = true)]
+async fn turn_ends_that_wait_on_a_silent_vessel_are_settled_together() {
+    let (looks, (answer, answers)) = (Arc::new(AtomicUsize::new(0)), watch::channel(false));
+    let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
+    let shipping = spawn(stream, Arc::new(Silent(Arc::clone(&looks), answers)), Settings::default());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "the first look waits");
+    let ends: Vec<_> = (0..7).map(|_| shipping.flush()).collect();
+    let closed = tokio::spawn(shipping.close());
+    answer.send_replace(true);
+    for end in futures::future::join_all(ends).await {
+        assert!(end.is_err(), "the vessel is gone");
+    }
+    assert!(closed.await.unwrap().is_err());
+    assert_eq!(looks.load(Ordering::SeqCst), 2, "one more for all of them");
+}

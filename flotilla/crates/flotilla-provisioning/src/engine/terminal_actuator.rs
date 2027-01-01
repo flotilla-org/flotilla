@@ -31,6 +31,7 @@
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -107,6 +108,8 @@ pub enum AfterFailure {
     GiveUp,
     /// It is tried again on its kind's backoff, and each try counts.
     Retry,
+    /// As [`Self::Retry`], and no sooner than this from now.
+    RetryIn(Duration),
     /// It waits, its try not counted, on something that may yet arrive on this host and asks for
     /// the next try when it does, such as its environment's adoption or its agent.
     Wait,
@@ -157,9 +160,9 @@ pub enum TerminalSight {
 }
 
 /// A launch that failed as `message` says, tried again on its kind's backoff.
-pub(super) fn tried_again(message: String) -> ProviderFailure {
-    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
-    ProviderFailure { retry_at: Some(now), ..ProviderFailure::new(transient(message), true) }
+pub(super) fn tried_again(message: String, after: Duration) -> ProviderFailure {
+    let at = Timestamp::from_datetime(&(flotilla_resources::clock::now() + after));
+    ProviderFailure { retry_at: Some(at), ..ProviderFailure::new(transient(message), true) }
 }
 
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
@@ -353,7 +356,8 @@ where
                 Ok(launched.session_id)
             }
             Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
-            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message, Duration::ZERO)),
+            Err(LaunchFailure { message, next: AfterFailure::RetryIn(after) }) => Err(tried_again(message, after)),
             // The launch gives up: its holder renews it once what failed is fixed.
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 self.briefs.arrived(name);
