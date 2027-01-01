@@ -132,6 +132,7 @@ impl World {
             source: Source::FreshClone { url: "https://example/repo".into() },
             clone: None,
             holder: Some(Holder::convoy("convoy")),
+            convoy_home: None,
         };
         self.checkouts.request(name, request, at(3)).map(|launch| launch.name().to_owned())
     }

@@ -254,7 +254,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
             host_ref: "feta".into(),
             is_main: false,
         }),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.clone())),
+        Some(&flotilla_resources::checkout_records::CheckoutHolder::named(convoy.clone())),
     );
     engine
         .checkouts

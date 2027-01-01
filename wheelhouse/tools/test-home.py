@@ -190,6 +190,22 @@ class Home(ServedApp):
     def test_narrow_light(self):
         self.look(900, 'light')
 
+    def test_a_window_with_no_bounds_yet_is_waited_for(self):
+        self.start(None, size=(1100, 800))
+        self.reading()
+        # The next answer is as it is before the window's camera has been still.
+        ask, bare = self.ask, []
+
+        def unplaced_once(method, target, body=None):
+            status, kind, answer = ask(method, target, body)
+            if target == '/v1/observed/placement' and not bare:
+                answer = json.dumps(json.loads(answer, object_hook=lambda node: {k: v for k, v in node.items() if k != 'bounds'})).encode()
+                bare.append(answer)
+            return status, kind, answer
+        self.ask = unplaced_once
+        self.reading()
+        self.assertIn(b'/view/t:start', bare[0])
+
     def test_each_arrow_in_one_frame_moves_the_menu(self):
         self.start(None, size=(1100, 800))
         self.reading()

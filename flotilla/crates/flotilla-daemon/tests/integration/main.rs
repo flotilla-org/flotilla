@@ -70,6 +70,7 @@ mod session_logs;
 mod session_wait;
 mod stalls_over_restarts;
 mod stalls_to_people;
+mod stalls_to_starting_supervisors;
 mod standing_ended_runs;
 mod standing_roles;
 mod standing_rolls;

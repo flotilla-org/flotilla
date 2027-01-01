@@ -257,7 +257,7 @@ def native_checks(build):
     # The production amalgamation with a test's entry point, headless (WM,
     # renderer and fonts stubbed), against the real core and Cleat:
     # tools/shell_harness.py writes its source.
-    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour"), ("frame-loop", "frame_loop")]:
+    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour"), ("frame-loop", "frame_loop"), ("terminal-size", "terminal_size")]:
         native.genrule(
             name = name + "-source",
             srcs = ["tools/shell_harness.py", "native/src/uishell/uishell_main.c"],
@@ -311,6 +311,14 @@ def native_checks(build):
          "--fake-tables", "$(location //binnacle:binnacle-testkit-bin-fake-tables)"],
         LINUX,
         srcs = native.glob(["native/src/uishell/tests/**"]) + ["tools/test-state-behaviour.py"],
+    )
+    # Which Views size their terminals, against a private Cleat daemon.
+    _run(
+        "terminal-size",
+        ["{python}", "tools/test-terminal-size.py", "--binary", "$(location :terminal-size-harness)",
+         "--cleat", "$(location //cleat:cleat-bin-cleat)"],
+        LINUX,
+        srcs = ["native/src/uishell/tests/terminal_size.c", "tools/test-terminal-size.py"],
     )
 
     # fontique's font picks beside fontconfig's or CoreText's (#560): the

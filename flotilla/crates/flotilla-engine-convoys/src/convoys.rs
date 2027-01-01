@@ -33,7 +33,7 @@ use flotilla_state_machines::{
 use super::{
     admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
-    holds::{holds, HoldsError, STANDING_ROLE},
+    holds::{holds, namesakes, HoldsError, STANDING_ROLE},
     reads::in_place,
 };
 
@@ -376,8 +376,9 @@ impl Convoys {
             ConvoyLabel::Retired => return done(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
+        let namesakes = namesakes(&self.service, name, &self.home_name)?;
         let held = in_place(&self.service, |read| match read.get(name, &self.home_name)? {
-            Some(convoy) => holds(read, &convoy).map(Some),
+            Some(convoy) => holds(read, &convoy, &namesakes).map(Some),
             None => Ok::<_, HoldsError>(None),
         })?;
         let Some(mut held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return done(Retirement::Gone) };
