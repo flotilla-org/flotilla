@@ -691,8 +691,8 @@ pub(super) struct Shippers {
     versions: BTreeMap<String, Version>,
     answers: (mpsc::UnboundedSender<Answer>, mpsc::UnboundedReceiver<Answer>),
     /// The running launches on SSH hosts whose vessels are being reached, by name: reaching one waits
-    /// for its agent.
-    reaching: BTreeSet<String>,
+    /// for its agent. True where it was asked for again meanwhile, and so is to be tried again if it fails.
+    reaching: BTreeMap<String, bool>,
     sources: (mpsc::UnboundedSender<Sourced>, mpsc::UnboundedReceiver<Sourced>),
     /// Each open stream's flushes as they begin and stop failing.
     flushes: (mpsc::UnboundedSender<Flushed>, mpsc::UnboundedReceiver<Flushed>),
@@ -784,7 +784,7 @@ impl Shippers {
             waiting: BTreeMap::new(),
             versions: BTreeMap::new(),
             answers: mpsc::unbounded_channel(),
-            reaching: BTreeSet::new(),
+            reaching: BTreeMap::new(),
             sources: mpsc::unbounded_channel(),
             flushes: mpsc::unbounded_channel(),
             unread: BTreeMap::new(),
@@ -1230,9 +1230,11 @@ impl Shippers {
         self.undecided.insert(launch.name.clone());
         self.shipments.note(&launch.environment, &launch.name, false);
         self.unopened.insert(launch.name.clone(), (session, launch.clone()));
-        if !self.reaching.insert(launch.name.clone()) {
+        if let Some(again) = self.reaching.get_mut(&launch.name) {
+            *again = true;
             return;
         }
+        self.reaching.insert(launch.name.clone(), false);
         let (state, sources) = (Arc::clone(&self.state), self.sources.0.clone());
         // Not on the shipping task: a vessel slow to answer holds up no other crew's log.
         tokio::spawn(flotilla_schema::reads::inherit(async move {
@@ -1245,10 +1247,13 @@ impl Shippers {
     /// `launch`'s vessel on an SSH host was reached, or was not: its streams open, and ship what a turn
     /// that ended meanwhile wrote.
     async fn sourced(&mut self, launch: CrewLaunch, source: Result<Option<Source>, String>) {
-        self.reaching.remove(&launch.name);
+        let again = self.reaching.remove(&launch.name) == Some(true);
         // It stopped meanwhile.
         if !self.unopened.contains_key(&launch.name) {
             return;
+        }
+        if again && source.is_err() {
+            return self.open(launch).await;
         }
         let (name, session) = (launch.name.clone(), launch.agent_session.clone());
         self.open_from(launch, Some(source)).await;

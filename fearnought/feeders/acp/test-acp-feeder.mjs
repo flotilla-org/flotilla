@@ -423,6 +423,7 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
     const whole = [main, child].map((id) => ({ info: logged(home).findLast((l) => l.session?.id === id).session, messages: messagesOf(home, id) }));
     writeFileSync(kept, JSON.stringify(whole.map((s) => ({ ...s, messages: s.messages.slice(0, -1) }))));
     return {
+      kept,
       before: logged(home),
       now: () => logged(home),
       again: (args = [], more = {}) => launch(home, { process: 1, serve: ['node', KEPT, kept, ...args], ...more }),
@@ -449,9 +450,18 @@ describe('the conversation\'s log, from a recording of what OpenCode tells its p
   });
 
   test('a load that is refused, or stands still, ends the feeder, and the next start loads it', async () => {
-    for (const [args, why] of [[['--refuse'], /did not take the session back from .*: 500/], [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/]]) {
-      const { before, now, again, loaded } = await behind(`log-not-loaded${args[0]}`);
-      const f = await again(args, { quiet: 1000 });
+    const script = join(root, 'opencode.sh');
+    // One that starts OpenCode, and does not end it as it is killed.
+    writeFileSync(script, '#!/bin/sh\n"$@"\nexit\n', { mode: 0o755 });
+    const ways = [
+      [['--refuse', '500'], /did not take the session back from .*: 500/],
+      [['--refuse', '404'], /did not take the session back from .*: it found nothing to import/],
+      [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/],
+      [['--stop-at', '2'], /did not take the session back from .*: it did nothing for 1 s/, [script]],
+    ];
+    for (const [at, [args, why, by = []]] of ways.entries()) {
+      const { before, now, again, loaded, kept } = await behind(`log-not-loaded-${at}`);
+      const f = await again([], { quiet: 1000, serve: [...by, 'node', KEPT, kept, ...args] });
       assert.deepEqual([f.code, f.main], [1, undefined], f.stderr);
       assert.match(f.stderr, why);
       assert.equal((await again()).status(), 'idle');

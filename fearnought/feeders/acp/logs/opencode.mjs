@@ -127,7 +127,7 @@ async function recover(log, { env, command, cwd, thread, quiet }) {
     if (now - used >= quiet * AT_WORK) [lively, used] = [Date.now(), now];
     if (Date.now() - lively < quiet) return;
     stuck = true;
-    server.kill('SIGKILL');
+    for (const pid of processes(server.pid).keys()) { try { process.kill(pid, 'SIGKILL'); } catch { /* Ended. */ } }
   }, quiet / 20);
   const why = (err) => (stuck ? `it did nothing for ${quiet / 1000} s` : err.message);
   server.stdin.on('error', () => {});
@@ -174,22 +174,29 @@ function answer(url, options, body) {
   });
 }
 
-// The processor time process `pid` and those it started have used, in ms: `opencode` may be a script
-// that starts it. 0 where that can't be told, as on Windows, where only an answer shows it at work.
-function processorTime(pid) {
+// Process `pid` and those it started, as `opencode` may be a script that starts it: the processor time
+// each has used, in ms. 0 where that can't be told, as on Windows, where only an answer shows it at work.
+function processes(pid, found = new Map([[pid, 0]])) {
   try {
     if (process.platform === 'linux') {
       const [user, system] = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ').slice(11, 13);
-      const children = readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').split(' ').filter(Boolean);
-      // In hundredths of a second, on every Linux.
-      return (Number(user) + Number(system)) * 10 + children.reduce((sum, child) => sum + processorTime(child), 0);
+      // In hundredths of a second, on every Linux. Not every kernel lists the children.
+      found.set(pid, (Number(user) + Number(system)) * 10);
+      for (const child of readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').split(' ').filter(Boolean)) processes(Number(child), found);
+    } else if (process.platform !== 'win32') {
+      const all = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/));
+      const ms = (time) => time.split(/[-:]/).reduce((sum, part) => sum * 60 + Number(part), 0) * 1000;
+      // Each once those before it are known: a child may be listed before its parent.
+      for (let known = 0; known !== found.size;) {
+        known = found.size;
+        for (const [child, parent, time] of all) if (found.has(Number(child)) || found.has(Number(parent))) found.set(Number(child), ms(time));
+      }
     }
-    const all = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/));
-    const seconds = (time) => time.split(/[-:]/).reduce((sum, part) => sum * 60 + Number(part), 0);
-    const of = (id) => all.reduce((sum, [child, parent, time]) => sum + (child === id ? seconds(time) * 1000 : 0) + (parent === id ? of(child) : 0), 0);
-    return of(String(pid));
-  } catch { return 0; }
+  } catch { /* Ended, or not to be told. */ }
+  return found;
 }
+
+const processorTime = (pid) => [...processes(pid).values()].reduce((sum, time) => sum + time, 0);
 
 async function pages(ask, path) {
   const all = [];
@@ -225,7 +232,8 @@ async function load(log, ask, cwd) {
   // A parent's line comes before its subagents'.
   for (const info of sessions) {
     const messages = (log.ids.get(info.id) ?? []).map((id) => log.messages.get(id));
-    await ask('/api/experimental/session/import', { info, messages, location: { directory: cwd } });
+    const taken = await ask('/api/experimental/session/import', { info, messages, location: { directory: cwd } });
+    if (!taken) throw new Error(`it found nothing to import ${info.id} with, or under`);
   }
 }
 

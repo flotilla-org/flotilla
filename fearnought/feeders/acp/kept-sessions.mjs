@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Stands in for `opencode serve --stdio` over sessions that outlive it, for the feeder's tests:
-//   kept-sessions.mjs FILE [--stop-at STEP] [--refuse] [--busy MS]
+//   kept-sessions.mjs FILE [--stop-at STEP] [--refuse STATUS] [--busy MS]
 //
 // FILE has the sessions, as `[{ info, messages }]`. They change as OpenCode 2.7.0 changes them, each
 // step there at once or not at all: an import, which is refused for a session it has, and a delete,
 // of the session and then of its subagents'. What was asked is written to $REPLAY_LOG, a line each.
-// --stop-at does nothing more from that step on, counted from 0; --refuse takes no import; --busy
+// --stop-at does nothing more from that step on, counted from 0; --refuse answers each import with that; --busy
 // works that long on each before it takes it.
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -39,7 +39,7 @@ async function answer(method, { pathname, searchParams }, body) {
   const [, id, messages] = pathname.match(/^\/api\/session(?:\/([^/]+))?(\/message)?$/) ?? [];
   if (method === 'POST') {
     for (const until = Date.now() + (opt('--busy') ?? 0); Date.now() < until;);
-    if (args.includes('--refuse')) return [500, { message: 'no' }];
+    if (opt('--refuse')) return [opt('--refuse'), { message: 'no' }];
     if (has(body.info.id)) return [409, { message: `Session already exists: ${body.info.id}` }];
     if (body.info.parentID && !has(body.info.parentID)) return [404];
     await change([...sessions, { info: body.info, messages: body.messages }]);

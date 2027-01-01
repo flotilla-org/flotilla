@@ -109,6 +109,9 @@ pub(super) struct RuntimeFields {
     /// What launches here asked their vessels to start and have no answer to.
     pub(super) session_asks: super::launch_asks::LaunchAsks<super::launch_asks::SessionAsk>,
     pub(super) feeder_asks: super::launch_asks::LaunchAsks<super::launch_asks::FeederAsk>,
+    /// When each feeder's launch makes its last try at a resume that failed: what wakes it before then
+    /// starts nothing.
+    pub(super) feeder_last_tries: super::launch_asks::LaunchAsks<chrono::DateTime<chrono::Utc>>,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Each environment whose agent answers again after it did not.
@@ -433,6 +436,7 @@ impl ControllerRuntimeState {
         self.agent_links.forget(env_id.as_str(), None);
         self.session_asks.forget_environment(env_id.as_str());
         self.feeder_asks.forget_environment(env_id.as_str());
+        self.feeder_last_tries.forget_environment(env_id.as_str());
     }
 
     /// Why a launch in environment `env_ref` waits, while that environment's agent, which readies
@@ -584,6 +588,7 @@ impl ControllerRuntimeState {
             agent_links: Default::default(),
             session_asks: Default::default(),
             feeder_asks: Default::default(),
+            feeder_last_tries: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             agents_returned: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),

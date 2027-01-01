@@ -1065,7 +1065,13 @@ async fn an_opencode_crew_whose_load_is_cut_off_is_started_on_its_session_again(
 
     fail(2);
     let stopped = tokio::time::Instant::now();
-    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), stop_feeder(&fed.socket, &fed.feeder));
+    let ends = async {
+        stop_feeder(&fed.socket, &fed.feeder).await;
+        // Its vessel's records change meanwhile, which has its launch looked at again.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(fed.resume(&daemon, "Carry on.").await);
+    };
+    let (relaunched, ()) = tokio::join!(running(fed.session.clone()), ends);
     assert!(stopped.elapsed() > Duration::from_secs(4 * 60), "the last try waits: {:?}", stopped.elapsed());
     let launch = text(&relaunched, "resource.name").to_owned();
     assert_eq!(continued(&launch).await, fed.thread);
