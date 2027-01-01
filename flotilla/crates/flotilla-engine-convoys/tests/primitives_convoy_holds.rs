@@ -13,6 +13,7 @@ use flotilla_engine_convoys::{
     holds::holds,
     retire, session_retire,
 };
+use flotilla_engine_convoys_testkit::EngineConvoysHome;
 use flotilla_engine_messages::{
     awaiting::{AwaitingReplies, OpenAwaiting, STALL},
     outside::Conversation,
@@ -45,7 +46,7 @@ use flotilla_provisioning_testkit::{
     checkouts::CheckoutFixture,
     environments::EnvironmentFixture,
     other_home::{replicate_home, replicate_home_tail},
-    EngineReads, OtherHome, VesselsFixture,
+    EngineFixture, EngineReads, OtherHome, TerminalsFixture, VesselsFixture,
 };
 use flotilla_resources::{
     access_delivery::access_key,
@@ -54,6 +55,7 @@ use flotilla_resources::{
         EpochEntry, PendingBinding, Selection,
     },
     address::{stored_change_request_address, subject_for},
+    checkout_records::CheckoutHolder,
     convoy::{
         admission::AdmissionDocument,
         engine::{launch_address, seat_address},
@@ -61,12 +63,15 @@ use flotilla_resources::{
     convoy_records::ConvoyRecords,
     convoy_records::{ConvoyEnd, Ending, LaunchHolds},
     engine_records::KindRecords,
+    environment_records::LaunchFacts,
+    relaunches::left_unseen,
     terminal_session::TerminalBrief,
+    vessel_records::{VesselLaunchRequest, VesselStep},
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
-    EnvironmentSpec, HostDirectEnvironmentSpec, MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission,
-    WorkflowSnapshot,
+    CheckoutSpec, EnvironmentSpec, FreshCloneCheckoutSpec, HostDirectEnvironmentSpec, MessageRelation, Observation,
+    ObservedChangeRequestState, RepositoryKey, StandingAdmission, WorkflowSnapshot,
 };
 use flotilla_schema::{read::EngineRead, Address, By, ChangeItem, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
@@ -530,6 +535,66 @@ async fn an_ended_convoy_waits_for_its_own_checkout_of_an_earlier_build_and_not_
     assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)), Ok(Retirement::Held(held)));
     checkouts.lifecycles.step(&ours, &Step::Released, Timestamp(6_000_000)).expect("released");
     assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
+}
+
+// Behaviour: what a crew left in a vessel lost here is kept for its own convoy. Where this home holds a
+// namesake, neither that one's end nor the namesake's next vessel, which bears the name of this one's
+// next, says that the crew is done with it.
+#[tokio::test]
+async fn a_lost_vessel_is_kept_for_its_own_convoy_and_not_a_namesake() {
+    let [ours, there] = [HOME, "home-b"].map(OtherHome::open);
+    let [here, theirs] = [&ours, &there].map(|home| EngineFixture::over_service(home.service()));
+    let convoy = here.checkouts.open_convoy("fix-it");
+    assert_eq!(theirs.checkouts.open_convoy("fix-it"), convoy, "both homes name it alike");
+    there.replicate_to(ours.service());
+
+    let surface = EngineReads::open_in("surface", NAMESPACE);
+    let home = EngineConvoysHome::over(ours.service(), NAMESPACE, &surface.reads, clock(), here.reads());
+    let spec = EnvironmentSpec {
+        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host-a".into(), repo_default_dir: "/work".into() }),
+        ..EnvironmentSpec::default()
+    };
+    // Home-b's convoy, its vessel on a host of this home.
+    let asked = VesselLaunchRequest {
+        convoy: convoy.clone(),
+        convoy_home: "home-b".into(),
+        work: "work".into(),
+        host: "host-a".into(),
+        realisation: None,
+        cap: None,
+        units: Default::default(),
+    };
+    let vessel = here.vessels.request_for(&asked);
+    here.environments.put_ready("env-lost", &spec, Some(&vessel), "box", LaunchFacts::default());
+    here.vessels.ready(&vessel, "env-lost");
+    here.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env-lost"));
+    let checkout = CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
+        source_clone_ref: None,
+        repo_ref: RepositoryKey("fleet".into()),
+        env_ref: "env-lost".into(),
+        r#ref: "work".into(),
+        base_ref: None,
+        target_path: "/work/fleet".into(),
+        url: "https://forge.example/fleet.git".into(),
+    });
+    here.checkouts.put_ready("clone", &checkout, Some(&CheckoutHolder::convoy(convoy, "home-b")));
+    here.environments.lose("env-lost", "stopped");
+    here.vessels.step(&vessel, VesselStep::Lost { reason: "stopped".into() });
+    let left = || left_unseen(home.reads().as_ref(), "env-lost").expect("read").map(|left| left.checkouts[0].over);
+    assert_eq!(left(), Some(false), "its crew may go on yet");
+
+    here.checkouts.abandon_convoy("fix-it", "not needed");
+    assert_eq!(left(), Some(false), "the namesake ended, not its own convoy");
+
+    let next = here.vessels.request_for(&asked);
+    assert_ne!(next, vessel);
+    theirs.environments.put_ready("env-theirs", &spec, Some(&next), "their-box", LaunchFacts::default());
+    there.replicate_to(ours.service());
+    assert_eq!(left(), Some(false), "the namesake's vessel runs, not its own crew's next");
+
+    theirs.checkouts.abandon_convoy("fix-it", "not needed");
+    there.replicate_to(ours.service());
+    assert_eq!(left(), Some(true), "its own convoy ended");
 }
 
 // Behaviour: an open convoy does not retire; an ended one waits for its holds, then retires, and

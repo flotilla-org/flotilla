@@ -244,7 +244,8 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
     let Some(vessel) = lost.vessel else { return Ok(None) };
     let Some(launch) = reads.vessels()?.get(&vessel, None)? else { return Ok(None) };
     for later in work_launches(reads, &launch)?.iter().filter(|other| requested(other) > requested(&launch)) {
-        if later.reading.is_ready() || reads.environments()?.held(&later.name)?.iter().any(|environment| environment.launch.is_some()) {
+        let held = reads.environments()?.held(&later.name)?;
+        if later.reading.is_ready() || held.iter().any(|environment| environment.home == later.home && environment.launch.is_some()) {
             return Ok(None);
         }
     }
@@ -261,8 +262,10 @@ pub fn left_unseen(reads: &dyn LifecycleReads, environment: &str) -> Result<Opti
         if matches!(record.spec, CheckoutSpec::Observed(_)) {
             continue;
         }
-        let Some(CheckoutHolder::Convoy(convoy)) = record.holder.clone() else { continue };
-        let over = convoy_reads::is_over(reads, &convoy)?.unwrap_or(true);
+        let Some(CheckoutHolder::Convoy { name: convoy, home }) = record.holder.clone() else { continue };
+        // Its vessel's convoy is its own: one an earlier build stored does not say at which home.
+        let home = home.as_deref().unwrap_or(&launch.convoy_home);
+        let over = convoy_reads::held_at(reads, &convoy, Some(home))?.is_none_or(|convoy| convoy.is_over());
         checkouts.push(LostCheckout { convoy, over, record });
     }
     let loss = VesselLoss { at: launch.since, reason };
