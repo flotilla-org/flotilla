@@ -1,0 +1,17 @@
+{
+  "name": "cleat-terminal-consumer",
+  "private": true,
+  "description": "A fixture app that uses @flotilla-org/cleat-terminal as a consumer would: through the workspace, by its exports",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@flotilla-org/cleat-terminal": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

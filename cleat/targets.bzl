@@ -3,6 +3,7 @@
 load("@toolchains//node:defs.bzl", "pnpm_project", "pnpm_test")
 load("@toolchains//wasm-bindgen:defs.bzl", "wasm_bindgen_package")
 load("//buck2/script_test:defs.bzl", "script_test")
+load("//cleat:web.bzl", terminal_web = "web")
 load("//cleat/crates/cleat-client-web/web:pnpm-lock.bzl", CLIENT_WEB_PACKAGES = "PACKAGES")
 
 CONPTY_PACKAGE = "Microsoft.Windows.Console.ConPTY"
@@ -12,6 +13,8 @@ CONPTY_DLL = "runtimes/win-x64/native/conpty.dll"
 OPENCONSOLE_EXE = "build/native/runtimes/x64/OpenConsole.exe"
 
 def targets():
+    terminal_web()
+
     # The client as a browser and an iPhone build it. The iOS one is a library
     # only, so any host can build it.
     native.configured_alias(

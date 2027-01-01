@@ -10,6 +10,9 @@ members = [
     "cleat/crates/cleat-client",
     "cleat/crates/cleat-client-web",
     "cleat/crates/cleat-protocol",
+    "cleat/crates/cleat-view",
+    "cleat/crates/cleat-view-wasm",
+    "cleat/crates/cleat-view-wasm-host",
     "cleat/crates/terminal-screen",
     "drydock/crates/drydock",
     "drydock/crates/drydock-agent",
@@ -208,6 +211,8 @@ ciborium = "0.2"
 clap = "4"
 cleat-client = {path = "cleat/crates/cleat-client"}
 cleat-protocol = {path = "cleat/crates/cleat-protocol"}
+cleat-view = {path = "cleat/crates/cleat-view"}
+cleat-view-wasm = {path = "cleat/crates/cleat-view-wasm"}
 color-eyre = "0.6"
 comfy-table = {version = "7.2.2", default-features = false}
 console_error_panic_hook = "0.1.7"
