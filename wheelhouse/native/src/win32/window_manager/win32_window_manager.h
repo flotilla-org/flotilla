@@ -106,6 +106,8 @@ struct W32_WM_State
   B32 app_inactive;
   // Each keeps every window from being seen.
   B32 session_locked;
+  B32 power_watched;
+  B32 on_battery;
   B32 session_disconnected;
   WM_Key key_from_vkey_table[256];
 };

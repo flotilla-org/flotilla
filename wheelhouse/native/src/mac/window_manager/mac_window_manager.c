@@ -2436,7 +2436,7 @@ wm_increase_contrast(void)
 }
 
 internal B32
-wm_on_battery(void)
+mac_wm_battery_read(void)
 {
   CFTypeRef info = IOPSCopyPowerSourcesInfo();
   if(info == 0) { return 0; }
@@ -2444,4 +2444,30 @@ wm_on_battery(void)
   B32 result = source != 0 && CFStringCompare(source, CFSTR(kIOPMBatteryPowerKey), 0) == kCFCompareEqualTo;
   CFRelease(info);
   return result;
+}
+
+internal void
+mac_wm_power_changed(void *user_data)
+{
+  B32 now = mac_wm_battery_read();
+  if(now == mac_wm_state->on_battery) { return; }
+  mac_wm_state->on_battery = now;
+  wm_send_wakeup_event();
+}
+
+internal B32
+wm_on_battery(void)
+{
+  if(!mac_wm_state->power_watched)
+  {
+    mac_wm_state->power_watched = 1;
+    mac_wm_state->on_battery = mac_wm_battery_read();
+    CFRunLoopSourceRef source = IOPSNotificationCreateRunLoopSource(mac_wm_power_changed, 0);
+    if(source != 0)
+    {
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+      CFRelease(source);
+    }
+  }
+  return mac_wm_state->on_battery;
 }

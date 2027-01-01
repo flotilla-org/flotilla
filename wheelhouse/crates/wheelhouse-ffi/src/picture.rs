@@ -4,6 +4,7 @@ use super::*;
 use ::image::{DynamicImage, ImageReader, Limits};
 use std::fs::File;
 use std::io::BufReader;
+use std::panic::catch_unwind;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::thread;
 use wheelhouse_core::settings::theme::{linear, luminance};
@@ -41,14 +42,21 @@ pub struct WheelhousePictureView {
     pub brightest: f32,
 }
 
-/// Starts decoding the PNG, JPEG or WebP at `path`. Free it with
-/// wheelhouse_picture_free, which doesn't wait for it.
+/// Starts decoding the PNG, JPEG or WebP at `path`, and calls `wake` from its
+/// own thread once there is something other than WAITING to poll for. Free it
+/// with wheelhouse_picture_free, which doesn't wait for it.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picture_open(path: Text) -> *mut WheelhousePicture {
+pub unsafe extern "C" fn wheelhouse_picture_open(path: Text, wake: Option<extern "C" fn()>) -> *mut WheelhousePicture {
     let path = path.borrow().unwrap_or("").to_owned();
     let (send, coming) = sync_channel(1);
     // Where no thread starts, the channel closes: it failed.
-    let _ = thread::Builder::new().name("wheelhouse-picture".into()).spawn(move || send.send(read(&path)));
+    let _ = thread::Builder::new().name("wheelhouse-picture".into()).spawn(move || {
+        // A decoder that panics is a picture that can't be read, and says so.
+        let pixels = catch_unwind(|| read(&path)).unwrap_or(None);
+        if let (Ok(()), Some(wake)) = (send.send(pixels), wake) {
+            wake();
+        }
+    });
     Box::into_raw(Box::new(WheelhousePicture { coming, pixels: None }))
 }
 #[no_mangle]
@@ -100,15 +108,28 @@ fn pixels(image: DynamicImage) -> Pixels {
 mod tests {
     use super::*;
     use ::image::{ImageFormat, Rgba, RgbaImage};
-    use std::time::{Duration, Instant};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
 
+    static POLLS: Mutex<()> = Mutex::new(());
+    static WOKEN: Condvar = Condvar::new();
+
+    extern "C" fn wake() {
+        let _polls = POLLS.lock().unwrap();
+        WOKEN.notify_all();
+    }
+
+    /// What it comes to, asked again only when woken.
     fn poll(h: *mut WheelhousePicture, view: &mut WheelhousePictureView) -> u32 {
-        let until = Instant::now() + Duration::from_secs(20);
+        let mut polls = POLLS.lock().unwrap();
         loop {
-            match unsafe { wheelhouse_picture_poll(h, view) } {
-                WHEELHOUSE_PICTURE_WAITING if Instant::now() < until => thread::sleep(Duration::from_millis(2)),
-                found => return found,
+            let found = unsafe { wheelhouse_picture_poll(h, view) };
+            if found != WHEELHOUSE_PICTURE_WAITING {
+                return found;
             }
+            let (woken, waited) = WOKEN.wait_timeout(polls, Duration::from_secs(20)).unwrap();
+            assert!(!waited.timed_out(), "it never woke");
+            polls = woken;
         }
     }
 
@@ -123,7 +144,7 @@ mod tests {
                 .unwrap();
             let mut view = WheelhousePictureView { width: 0, height: 0, rgba: std::ptr::null(), darkest: 0.0, brightest: 0.0 };
             unsafe {
-                let h = wheelhouse_picture_open(Text::borrowed(path.to_str().unwrap()));
+                let h = wheelhouse_picture_open(Text::borrowed(path.to_str().unwrap()), Some(wake));
                 assert_eq!(poll(h, &mut view), WHEELHOUSE_PICTURE_READY, "{name}");
                 assert_eq!((view.width, view.height), (2, 1));
                 let rgba = slice(view.rgba, 8).unwrap();
@@ -144,7 +165,7 @@ mod tests {
         for path in [path.to_str().unwrap(), "/nowhere/at/all.png"] {
             let mut view = WheelhousePictureView { width: 0, height: 0, rgba: std::ptr::null(), darkest: 0.0, brightest: 0.0 };
             unsafe {
-                let h = wheelhouse_picture_open(Text::borrowed(path));
+                let h = wheelhouse_picture_open(Text::borrowed(path), Some(wake));
                 assert_eq!(poll(h, &mut view), WHEELHOUSE_PICTURE_FAILED);
                 wheelhouse_picture_free(h);
             }

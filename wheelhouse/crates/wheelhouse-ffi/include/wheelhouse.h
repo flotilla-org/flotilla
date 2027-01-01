@@ -6364,9 +6364,10 @@ uint32_t wheelhouse_picker_start_refusal(WheelhouseCore *h,
                                          WheelhouseWorkspaceId workspace,
                                          WheelhouseText *out);
 
-// Starts decoding the PNG, JPEG or WebP at `path`. Free it with
-// wheelhouse_picture_free, which doesn't wait for it.
-WheelhousePicture *wheelhouse_picture_open(WheelhouseText path);
+// Starts decoding the PNG, JPEG or WebP at `path`, and calls `wake` from its
+// own thread once there is something other than WAITING to poll for. Free it
+// with wheelhouse_picture_free, which doesn't wait for it.
+WheelhousePicture *wheelhouse_picture_open(WheelhouseText path, void (*wake)(void));
 
 void wheelhouse_picture_free(WheelhousePicture *h);
 

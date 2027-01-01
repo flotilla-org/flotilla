@@ -45,8 +45,6 @@ struct UIShell_Background
   U32 kind;
   B32 visible;
   U64 built, start_us, version, poll_frame;
-  B32 on_battery;
-  U64 battery_read_us;
   UIShell_Baked baked[Background_COUNT];
   R_Handle light;
   UIShell_Picture *first_picture;
@@ -387,7 +385,7 @@ uishell_background_picture(String8 name)
     picture = push_array(arena, UIShell_Picture, 1);
     picture->arena = arena;
     picture->path = push_str8_copy(arena, path);
-    picture->coming = wheelhouse_picture_open(rd_setting_text(picture->path));
+    picture->coming = wheelhouse_picture_open(rd_setting_text(picture->path), wm_send_wakeup_event);
     SLLStackPush(b->first_picture, picture);
   }
   picture->used_frame = rd_state->frame_index;
@@ -395,8 +393,7 @@ uishell_background_picture(String8 name)
   {
     WheelhousePictureView view = {0};
     U32 state = wheelhouse_picture_poll(picture->coming, &view);
-    if(state == WHEELHOUSE_PICTURE_WAITING) { rd_request_frame_at(now_time_us() + 20000); }
-    else
+    if(state != WHEELHOUSE_PICTURE_WAITING)
     {
       if(state == WHEELHOUSE_PICTURE_READY)
       {
@@ -585,14 +582,8 @@ internal B32
 uishell_background_holds_still(void)
 {
   UIShell_Background *b = &uishell_background;
-  U64 now = now_time_us();
-  if(!b->battery_read_us || now - b->battery_read_us >= Million(10))
-  {
-    b->battery_read_us = now;
-    b->on_battery = wm_on_battery();
-  }
   B32 moves = b->launch_override ? !b->launch_still : rd_setting_b32_from_name(str8_lit("background_moves"));
-  return !moves || b->on_battery || wm_reduce_motion();
+  return !moves || wm_on_battery() || wm_reduce_motion();
 }
 
 // Before anything of a window is built: what is behind it, this frame.

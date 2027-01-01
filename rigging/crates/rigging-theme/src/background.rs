@@ -128,9 +128,6 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// For a picture nobody has measured.
-    pub const ANYTHING: Seen = Seen { darkest: 0.0, brightest: 1.0 };
-
     pub fn of(colors: impl Iterator<Item = Linear>) -> Seen {
         let nothing = Seen { darkest: 1.0, brightest: 0.0 };
         colors.map(luminance).fold(nothing, |seen, light| Seen { darkest: seen.darkest.min(light), brightest: seen.brightest.max(light) })

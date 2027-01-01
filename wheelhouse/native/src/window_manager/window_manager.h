@@ -618,6 +618,7 @@ internal B32            wm_reduce_motion(void);
 internal B32            wm_reduce_transparency(void);
 internal B32            wm_increase_contrast(void);
 // The machine runs on its battery: what moves only to be looked at holds still.
+// From the first call on, a change wakes the event loop.
 internal B32            wm_on_battery(void);
 
 #endif // WINDOW_MANAGER_H
