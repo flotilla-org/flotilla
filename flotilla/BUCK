@@ -29771,6 +29771,7 @@ genrule(
         "//rigging:rigging-verbs-serve-srcs",
         "//rigging:rigging-verbs-srcs",
         "//rigging:tender-client-srcs",
+        "//rigging:tender-protocol-srcs",
         "//rigging:tender-types-srcs",
         "//:Cargo.lock",
         "//:Cargo.toml",

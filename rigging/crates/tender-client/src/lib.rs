@@ -5,26 +5,34 @@
 //! connections as it wants, each saying how it is protected, or gets a typed
 //! reason ([`CannotOpen`]) why there is none. `examples/open.rs` is a caller.
 //! How the bytes travel is no caller's concern. With the `local` feature, the
-//! default, they go through the Tender beside the program
-//! (`Tender::at`); without it this builds for a browser or a phone,
-//! where a program brings its own [`Reach`].
+//! default, they go through the Tender beside the program (`Tender::at`).
+//!
+//! A program with no Tender beside it, in a browser or on a phone, reaches one
+//! machine with [`Machine`]: it has a key of its own, and lends a [`Dialer`] for
+//! the streams and a [`Platform`] for the clock and random numbers.
 //!
 //! A service that publishes uses `TenderControl`, the control API: who this
 //! instance is, what it publishes, and who is behind a connection Tender made
 //! to a published endpoint. `TenderWatch` says when to look again.
 
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_test;
+mod machine;
 mod publications;
-mod standing;
-pub use publications::{Connection, Events, Opener, Published, Reach, Starts, Tender, Unanswered, Watch, cannot_open};
+pub use machine::{Dialed, Dialer, Machine, Platform};
+pub use publications::{Changes, Connection, Opener, Published, Reach, Tender, Unanswered, Watch, cannot_open};
+pub use tender_protocol::Key;
 pub use tender_types::{
     protection::Protection,
-    reason::{CannotOpen, Reason},
+    reason::{CannotOpen, NoAnswer, NoStream, Reason, Refusal},
 };
 
 #[cfg(feature = "local")]
 mod control;
 #[cfg(feature = "local")]
 mod local;
+#[cfg(feature = "local")]
+mod standing;
 #[cfg(feature = "local")]
 mod watch;
 #[cfg(feature = "local")]

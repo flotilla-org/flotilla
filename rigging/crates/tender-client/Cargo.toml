@@ -6,8 +6,9 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
-# A program's client of its account's Tender: `tender-types` has the types and
-# paths, this the opener, and with `local` the sockets of the Tender beside it.
+# A program's client of Tender: `tender-types` has the types and paths, this the
+# opener, one machine reached with no Tender beside the program, and with
+# `local` the sockets of the Tender beside it.
 [features]
 default = ["local"]
 local = [
@@ -18,8 +19,8 @@ local = [
     "dep:rigging-process",
     "dep:serde",
     "dep:serde_json",
-    "dep:tokio",
     "dep:tracing",
+    "tokio/sync",
 ]
 
 [dependencies]
@@ -32,13 +33,19 @@ rigging-process = {workspace = true, optional = true}
 rigging-stream = {workspace = true}
 serde = {workspace = true, features = ["derive"], optional = true}
 serde_json = {workspace = true, optional = true}
+tender-protocol = {workspace = true}
 tender-types = {workspace = true}
-tokio = {workspace = true, features = ["sync"], optional = true}
+# The stream traits: no runtime of its is needed.
+tokio = {workspace = true, features = ["io-util"]}
 tracing = {workspace = true, optional = true}
 
 [dev-dependencies]
+js-sys = {workspace = true}
 serde_json = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
+wasm-bindgen = {workspace = true}
+wasm-bindgen-futures = {workspace = true}
+wasm-bindgen-test = {workspace = true}
 
 [[example]]
 name = "open"
