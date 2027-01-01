@@ -79,10 +79,10 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
                 let invoked = tokio::select! {
                     biased;
                     () = events.closed() => return,
-                    invoked = verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation) => invoked,
+                    invoked = verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation.into()) => invoked,
                 };
                 let result = match invoked {
-                    Ok(invoked) => CommandValue::VerbInvoked { invoked },
+                    Ok(invoked) => CommandValue::VerbInvoked { invoked: invoked.into() },
                     Err(refusal) => CommandValue::Error { message: refusal.to_string() },
                 };
                 let _ = events.try_send(CallEvent::finished(result));

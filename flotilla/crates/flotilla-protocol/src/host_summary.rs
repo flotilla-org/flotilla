@@ -10,7 +10,7 @@ pub const AGENT_ADAPTER_PROVIDER_CATEGORY: &str = "agent_adapter";
 pub const TERMINAL_POOL_PROVIDER_CATEGORY: &str = "terminal_pool";
 
 /// Mesh identity plus the human-readable label that should be shown in the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct NodeInfo {
     pub node_id: NodeId,
     pub display_name: String,
@@ -22,7 +22,7 @@ impl NodeInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Shaped)]
 pub struct HostSummary {
     pub environment_id: EnvironmentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +40,7 @@ pub struct HostSummary {
     pub environments: Vec<EnvironmentInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, flotilla_schema::Shaped)]
 pub struct SystemInfo {
     #[serde(default)]
     pub home_dir: Option<PathBuf>,
@@ -56,7 +56,7 @@ pub struct SystemInfo {
     pub environment: HostEnvironment,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, flotilla_schema::Shaped)]
 #[serde(rename_all = "snake_case")]
 pub enum HostEnvironment {
     // Reserved for future host classification once we can distinguish these locally.
@@ -67,7 +67,7 @@ pub enum HostEnvironment {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, flotilla_schema::Shaped)]
 pub struct ToolInventory {
     #[serde(default)]
     pub binaries: Vec<DiscoveryFact>,
@@ -79,14 +79,14 @@ pub struct ToolInventory {
     pub env_vars: Vec<DiscoveryFact>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct DiscoveryFact {
     pub name: String,
     #[serde(default)]
     pub detail: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Shaped)]
 pub struct HostProviderStatus {
     pub category: String,
     /// Display name for the provider (e.g. "Docker").
