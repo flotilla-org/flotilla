@@ -2980,6 +2980,82 @@ pub(crate) mod submission_tests {
         }
     }
 
+    // flotilla-org/flotilla#6093: output read after the snapshot reaches the new host with the
+    // commit, and nothing need follow it. The recorded draft arrives so, and so does the rest of a
+    // recorded frame that the snapshot was taken in the middle of.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn output_read_in_a_hand_over_is_recognized_by_the_new_host() {
+        let recording = include_str!("../../../../recognizers/fixtures/codex/codex-80x24.cast");
+        let events: Vec<serde_json::Value> = recording.lines().skip(1).map(|line| serde_json::from_str(line).unwrap()).collect();
+        let marker = |name: &str| events.iter().position(|event| event[1] == "m" && event[2] == name).unwrap();
+        let written = |from: usize, to: usize| -> String {
+            events[from..to].iter().filter(|event| event[1] == "o").map(|event| event[2].as_str().unwrap()).collect()
+        };
+        let (empty, draft, multiline) = (marker("empty"), marker("draft"), marker("draft-multiline"));
+        // The first of this frame's two writes erases the composer.
+        assert_eq!(events[multiline - 2][2], "\x1b[?2026h\x1b[17;1H\x1b[J");
+        for (snapshot, tail, recognized, value) in [
+            (written(0, empty), written(empty, draft), Some(""), "Describe the throwaway file."),
+            (written(0, multiline - 1), written(multiline - 1, multiline), None, "First throwaway line\nSecond throwaway line"),
+        ] {
+            let files = tempfile::tempdir().unwrap();
+            let path = |name: &str| files.path().join(name);
+            std::fs::write(path("snapshot"), snapshot).unwrap();
+            std::fs::write(path("tail"), tail).unwrap();
+            let directory = files.path().display();
+            let (temp, source, tap) = spawn_with(
+                &format!(
+                    "stty raw -echo; cat '{directory}/snapshot'; printf '\\033]2;snapshot\\007'; \
+                     until [ -e '{directory}/go' ]; do sleep 0.01; done; cat '{directory}/tail'; printf '\\033]2;tail\\007'; sleep 30"
+                ),
+                cleat_protocol::vt::VtEngineKind::Ghostty,
+                vec!["recognizer:codex".into()],
+            );
+            let mut output = Vec::new();
+            collect_until(&tap, &mut output, b"\x1b]2;snapshot\x07");
+            let transfer = source.prepare_transfer().unwrap();
+            std::fs::write(path("go"), "").unwrap();
+            collect_until(&tap, &mut output, b"\x1b]2;tail\x07");
+            let tail = source.release_transfer().unwrap();
+            source.commit_transfer(transfer.hosting_epoch + 1, "elsewhere".into()).unwrap();
+
+            let session_dir = temp.path().to_path_buf();
+            let target = SessionActor::spawn_adopted(24, Arc::new(|| {}), move || {
+                let observer = crate::child_observation::ChildObserver::new(transfer.child_pid).ok();
+                let adopted = crate::session_runtime::AdoptedSession {
+                    session_dir,
+                    session: transfer.session,
+                    cell_pixel_size: transfer.cell_pixel_size,
+                    hosting_epoch: transfer.hosting_epoch + 1,
+                    replay_snapshot: transfer.replay_snapshot,
+                    markers: transfer.markers,
+                    submitted_keys: transfer.submitted_keys,
+                    set_aside_drafts: transfer.set_aside_drafts,
+                    recording_paused: transfer.recording_paused,
+                    controller_input_history: transfer.controller_input_history,
+                    program_status: transfer.program_status,
+                    program_reported: transfer.program_reported,
+                    pty_child: crate::platform::pty::PtyChild::adopt(transfer.pty_master, transfer.child_pid, observer)?,
+                    recording: transfer.recording,
+                };
+                SessionRuntime::adopt(adopted, vt::make_default_vt_engine(80, 24))
+            })
+            .unwrap();
+            let composer = || {
+                let roles = target.inspect(false, 0).unwrap().recognizer.unwrap().observation.roles;
+                roles.into_iter().find(|role| role.role == "composer").map(|role| role.value)
+            };
+            assert_eq!(composer().as_deref(), recognized, "the snapshot");
+            target.resume_adopted(tail).unwrap();
+            let guard =
+                SendPreconditions { selector: Some(terminal_screen::Selector::parse("composer[value='']").unwrap()), ..Default::default() };
+            let refused = target.begin_send(b"lost".to_vec(), SendMode::Submit, guard, None).unwrap().recv().unwrap().unwrap_err();
+            assert_eq!(refused.reason, "not-matched");
+            assert_eq!(composer().as_deref(), Some(value));
+        }
+    }
+
     // #393: a controller key with no predictable echo leaves the fence unverifiable,
     // yet a guarded send whose recognizer selector matches the empty composer after
     // the quiet interval writes atomically and inspect records the selector clearance.

@@ -18,7 +18,7 @@ loads the id exactly as `--recognizer` does at launch (an add-on file, else the
 bundled rules) and makes it the session's only recognizer, replacing any running
 one. The `recognizer:<id>` tag replaces the previous selection tag, so
 recreation and host transfer keep the choice like a launch-time one. The new
-engine evaluates the current frame at once. An id or file that fails to load
+engine evaluates the current frame at once, or when it is complete. An id or file that fails to load
 changes nothing (exit 1, HTTP 422). Re-run the command after editing an add-on
 file to reload it. The HTTP equivalent is `POST /sessions/SESSION/recognizer`
 with `{"id":"codex"}`, answered with `{"tags":[...]}`. One recognizer serves
@@ -147,6 +147,12 @@ precede the next recognition pass, so role attributes describe the latest
 completed observation rather than guaranteeing synchronous recognition of every
 cell in the query snapshot.
 
+A frame drawn inside synchronized output (DEC mode 2026) is recognized when the program
+ends the batch, however many reads it arrives in. Until then the last observation stands,
+nothing counts as output, and a `send --if` that names a role is refused as `not-matched`:
+the roles are of an older screen. A batch still open after one second is ended by Cleat
+and recognized as it is.
+
 Selectors run only on a changed screen generation or changed title. Timer
 confirmations use cached results. A working-to-idle title transition requires
 three confirmations spaced at least 100 ms apart, with a 700 ms deadline.
@@ -217,7 +223,7 @@ attribute; marker `contains` requires recorded screen text such as the completed
 on the frame with its roles attached, and every role it names must be present. State assertions compare the last
 confirmed, debounced engine state rather than the current candidate. Duplicate
 expectations, unexpected or missing markers, evaluation errors and mismatches
-fail the harness. See the synthetic
+fail the harness, as does a marker inside a synchronized-output batch. See the synthetic
 fixture and `synthetic_cast_fixture` test. The harness never forwards recorded
 terminal replies or clipboard effects.
 

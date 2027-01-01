@@ -434,6 +434,9 @@ impl Recognizer for Unavailable {
 /// damaged rows or shows the cursor elsewhere, and after a resize. Live
 /// sessions and [`check_fixture`] share the decision; a session may join reads that a
 /// recording keeps apart. While the cursor is only hidden, the last reading stands.
+///
+/// A synchronized-output batch is one frame, however many reads it arrives in. Until the
+/// program ends it, or the host ends one that was abandoned, a screen it changed is not read.
 #[derive(Default)]
 pub(crate) struct RecognizedScreen {
     generation: u64,
@@ -468,12 +471,17 @@ impl RecognizedScreen {
         self.cursor = None;
         self.tree = None;
     }
-    /// The current screen, read from `vt` once per generation.
-    pub(crate) fn tree(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<&ScreenTree, String> {
-        if self.tree.is_none() {
+    /// The current screen, read from `vt` once per generation; `None` while it is a frame
+    /// that is not complete, when what was recognized last stands but is of an older screen.
+    pub(crate) fn tree(&mut self, vt: &mut dyn crate::vt::VtEngine) -> Result<Option<&ScreenTree>, String> {
+        if self.tree.is_none() && !vt.synchronized_output_active()? {
             self.tree = Some(vt.recognition_tree(self.generation)?);
         }
-        Ok(self.tree.as_ref().expect("read above"))
+        Ok(self.tree.as_ref())
+    }
+    /// Whether the current screen has been read.
+    pub(crate) fn is_read(&self) -> bool {
+        self.tree.is_some()
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -794,6 +802,8 @@ pub fn check_fixture(
     let mut recognizer = Engine::new(recognizer);
     let mut time = std::time::Duration::ZERO;
     let mut screen = RecognizedScreen::default();
+    // The last complete frame, with its roles.
+    let mut annotated = None;
     for line in lines.filter(|line| !line.trim().is_empty()) {
         let event = decode_event(line, &mut time)?;
         match event.code {
@@ -808,13 +818,19 @@ pub fn check_fixture(
             }
             _ => {}
         }
-        let mut annotated = screen.tree(engine)?.clone();
-        recognizer.evaluate(&mut annotated, engine.title().as_deref(), event.time.as_millis() as u64);
+        if let Some(tree) = screen.tree(engine)? {
+            let annotated = annotated.insert(tree.clone());
+            recognizer.evaluate(annotated, engine.title().as_deref(), event.time.as_millis() as u64);
+        }
         if let Some(error) = &recognizer.inspect.error {
             return Err(format!("{}: {error}", cast.display()));
         }
         if event.code == EventCode::Marker {
             let expected = pending.remove(&event.data).ok_or_else(|| format!("{}: unexpected marker {}", cast.display(), event.data))?;
+            let annotated = annotated
+                .as_ref()
+                .filter(|_| screen.is_read())
+                .ok_or_else(|| format!("{} marker {}: its frame is not complete", cast.display(), event.data))?;
             let actual = recognizer
                 .inspect
                 .observation
@@ -858,7 +874,7 @@ pub fn check_fixture(
             for guard in &expected.guards {
                 let selector =
                     terminal_screen::Selector::parse(guard).map_err(|e| format!("{}: guard {guard}: {e}", expectations.display()))?;
-                crate::host::submission::evaluate_selector(&selector, &annotated, true)
+                crate::host::submission::evaluate_selector(&selector, annotated, true)
                     .map_err(|e| format!("{} marker {}: guard {guard} refused: {} ({})", cast.display(), event.data, e.reason, e.error))?;
             }
         }
@@ -908,7 +924,7 @@ mod tests {
             assert_eq!(screen.generation() != before, read_again, "{output:?}");
             let shown = vt.screen_grid().unwrap().cursor;
             if shown.visible {
-                let cursor = screen.tree(&mut vt).unwrap().select("cursor").unwrap()[0].bounds;
+                let cursor = screen.tree(&mut vt).unwrap().unwrap().select("cursor").unwrap()[0].bounds;
                 assert_eq!((cursor.col, cursor.row), (shown.col, shown.row), "{output:?}");
             }
         }
@@ -925,10 +941,10 @@ mod tests {
             vt.feed(output.as_bytes()).unwrap();
             screen.output_fed(&mut vt).unwrap();
         }
-        assert!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().is_empty());
+        assert!(screen.tree(&mut vt).unwrap().unwrap().select("cursor").unwrap().is_empty());
         vt.feed(b"\x1b[?25h").unwrap();
         screen.output_fed(&mut vt).unwrap();
-        assert_eq!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().len(), 1);
+        assert_eq!(screen.tree(&mut vt).unwrap().unwrap().select("cursor").unwrap().len(), 1);
     }
     // The composer's rows are not output while the cursor is in them. Neither hiding the
     // cursor in a read of its own nor showing it in one makes its draft output.
@@ -948,10 +964,34 @@ mod tests {
         ] {
             vt.feed(output.as_bytes()).unwrap();
             screen.output_fed(&mut vt).unwrap();
-            engine.evaluate(&mut screen.tree(&mut vt).unwrap().clone(), None, 0);
+            engine.evaluate(&mut screen.tree(&mut vt).unwrap().unwrap().clone(), None, 0);
             assert_eq!(engine.inspect.observation.roles.len(), composers, "{output:?}");
             assert_eq!(engine.take_output_changed(), changed, "{output:?}");
         }
+    }
+    // A synchronized-output batch is one frame. Read in parts it is not recognized until it ends,
+    // by the program or, where that abandoned it, by the host.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_frame_is_read_once_it_is_complete() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        let mut feed = |output: &str, vt: &mut crate::vt::ghostty::GhosttyVtEngine| {
+            vt.feed(output.as_bytes()).unwrap();
+            screen.output_fed(vt).unwrap();
+            let text = screen.tree(vt).unwrap().map(|tree| tree.node(tree.root()).unwrap().text.trim_end().to_owned());
+            assert_eq!(screen.is_read(), text.is_some());
+            text
+        };
+        assert_eq!(feed("one", &mut vt).as_deref(), Some("one"));
+        assert_eq!(feed("\x1b[?2026h\x1b[?25l", &mut vt).as_deref(), Some("one"), "nothing is drawn yet");
+        assert_eq!(feed("\rtwo", &mut vt), None);
+        assert_eq!(feed("\x1b[?25h", &mut vt), None);
+        assert_eq!(feed("\x1b[?2026l", &mut vt).as_deref(), Some("two"));
+        assert_eq!(feed("\x1b[?2026h\rsix", &mut vt), None);
+        vt.end_synchronized_output().unwrap();
+        assert_eq!(feed("", &mut vt).as_deref(), Some("six"));
     }
     // A cached observation can attach again after a caller supplies valid geometry.
     #[test]
