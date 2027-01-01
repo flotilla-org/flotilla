@@ -50,8 +50,8 @@ int main(int argc, char **argv) {
   check(ft_local_listener_create(&endpoint, &listener));
   puts("ready"); fflush(stdout);
   check(ft_local_listener_accept(listener, &local));
-  ft_track_offer tracks[2] = {{1, FT_TRACK_KIND_VIDEO, "default", NULL, 0, FT_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}},
-                              {2, FT_TRACK_KIND_PLAYBACK, "tone", NULL, 0, FT_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}}};
+  ft_track_offer tracks[2] = {{.id = 1, .kind = FT_TRACK_KIND_VIDEO, .label = "default", .direction = FT_TRACK_FROM_SOURCE},
+                              {.id = 2, .kind = FT_TRACK_KIND_PLAYBACK, .label = "tone", .direction = FT_TRACK_FROM_SOURCE}};
   check(ft_playback_writer_descriptor(writer, &tracks[1].audio));
   ft_track_admission admissions[2]; size_t count = 0;
   check(ft_handshake_accept_local(&local, "audio fixture", FT_CLOCK_DOMAIN_HOST_TIME, tracks, late ? 1 : 2,
