@@ -316,6 +316,15 @@ impl Fleet {
             commands.into_iter().flatten().filter_map(|argument| Some(argument.split_once("cat '")?.1.split_once('\'')?.0.into()));
         helpers.collect()
     }
+
+    /// Checks that each token file made so far goes with its fetch, which may be under way still: how
+    /// many there were.
+    async fn token_files_are_removed(&self) -> usize {
+        let files = self.token_files();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(files.iter().all(|file| !file.exists()), "token files outlived their fetches: {files:?}");
+        files.len()
+    }
 }
 
 const REPOSITORY: &str = "kind = \"repository\"\nrepo = \"https://github.com/acme/charter\"\nbranch = \"main\"\npath = \"fleet\"";
@@ -373,10 +382,7 @@ async fn a_private_charter_is_fetched_with_a_minted_token() {
 
     assert_eq!(fleet.holds(&daemon, TOKEN), Vec::<String>::new());
     assert!(!logs.text().contains(TOKEN), "a token was logged");
-    // The branch is fetched all along, so a fetch may be under way.
-    let files = fleet.token_files();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!files.is_empty() && files.iter().all(|file| !file.exists()), "token files outlived their fetches: {files:?}");
+    assert!(fleet.token_files_are_removed().await > 0, "no token file was made");
 }
 
 // Behaviour (#5540): while the charter cannot be fetched, the status and fleet health say whether
@@ -390,8 +396,9 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
         (Some(Relay::Refuses), "refused: flotilla.work at", "could not be checked"),
         (Some(Relay::Unreachable), "could not be checked: flotilla.work at", "credential refused"),
         (Some(Relay::Silent), "could not be checked: no token within", "credential refused"),
-        // flotilla.work mints, and GitHub does not take it.
-        (None, "bad credentials <token>", "could not be checked"),
+        // flotilla.work mints, and GitHub does not take it: its answer is told to the first to fetch,
+        // and that the token is refused to any other until the next is minted.
+        (None, "GitHub", "could not be checked"),
     ];
     for (relay, says, never) in cases {
         let (dispatch, logs) = capture(tracing::Level::TRACE);
@@ -410,7 +417,11 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
         fleet.commit("site-reads");
         let daemon = stopped.start().await;
 
-        let failed = wait_status(&daemon, says, |status| status.source_error.as_ref().is_some_and(|error| error.contains(says))).await;
+        let told = |error: &String| match relay {
+            Some(_) => error.contains(says),
+            None => error.contains("bad credentials <token>") || error.contains("refused: GitHub no longer accepts its token"),
+        };
+        let failed = wait_status(&daemon, says, |status| status.source_error.as_ref().is_some_and(told)).await;
         let error = failed.source_error.expect("a cause");
         assert!(error.contains(CREDENTIAL) && !error.contains(never) && !error.contains(TOKEN), "{error}");
         assert_eq!(failed.applied_revision, revision, "the last applied revision stays");
@@ -430,7 +441,8 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
         assert_eq!(fleet.logins(), expected, "who signed in to GitHub");
         assert_eq!(fleet.holds(&daemon, TOKEN), Vec::<String>::new(), "{says}");
         assert!(!logs.text().contains(TOKEN), "{says}: a token was logged");
-        assert!(fleet.token_files().iter().all(|file| !file.exists()), "{says}: a token file is left");
+        assert_eq!(logs.text().contains("bad credentials <token>"), relay.is_none(), "{says}: what GitHub answered is logged");
+        fleet.token_files_are_removed().await;
 
         // It recovers by itself.
         fleet.relay(Relay::Mints);
