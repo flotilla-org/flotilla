@@ -293,6 +293,9 @@ pub trait TerminalRecords: Send + Sync {
 pub struct TerminalObservation {
     /// What the harness appears to be doing, from its hooks or its screen.
     pub attention: Option<TerminalAttention>,
+    /// What the terminal shows its harness doing now, while this home follows it: however long
+    /// ago it changed, it is so still.
+    pub screen: Option<TerminalAttentionState>,
     /// Why the last screen read an otherwise idle agent as unable to take a turn (#3460).
     pub screen_obstruction: Option<ScreenObstruction>,
     /// Whether a person occupies the terminal's controller seat.
@@ -308,6 +311,18 @@ impl TerminalObservation {
     /// screen, and identical readings are rate-limited.
     pub fn should_record_attention(&self, incoming: &TerminalAttention) -> bool {
         self.attention.as_ref().is_none_or(|previous| previous.should_replace_with(incoming))
+    }
+
+    /// Whether the attention held may no longer be so at `now`.
+    pub fn is_stale_at(&self, now: DateTime<Utc>) -> bool {
+        self.attention.as_ref().is_some_and(|attention| attention.is_stale_at(now) && self.screen != Some(attention.state))
+    }
+
+    /// When the hook's reading that stands over what the terminal shows gives way to it, if one
+    /// does: until then the harness's own word is believed.
+    pub fn screen_waits_until(&self) -> Option<DateTime<Utc>> {
+        let held = self.attention.as_ref().filter(|held| held.source == TerminalAttentionSource::Hook)?;
+        self.screen.filter(|screen| *screen != held.state).map(|_| held.as_of + TerminalAttention::FRESH_FOR)
     }
 
     /// The current screen obstruction that needs an operator, including input dialogs.

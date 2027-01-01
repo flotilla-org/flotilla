@@ -8346,6 +8346,18 @@ filegroup(
     visibility = ["PUBLIC"],
 )
 
+filegroup(
+    name = "cleat-client-srcs",
+    srcs = glob(["crates/cleat-client/Cargo.toml", "crates/cleat-client/build.rs", "crates/cleat-client/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "cleat-protocol-srcs",
+    srcs = glob(["crates/cleat-protocol/Cargo.toml", "crates/cleat-protocol/build.rs", "crates/cleat-protocol/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
 
 # The project's hand-written targets (targets.bzl).
 targets()

@@ -4,6 +4,8 @@
 //! responses keyed by `(cmd, args)` and tracks which `cwd` paths and
 //! `exists` calls were made.
 
+#[cfg(unix)]
+pub mod cleat_connect;
 pub mod environment;
 pub mod native_process;
 
@@ -325,19 +327,8 @@ impl CommandRunner for DiscoveryMockRunner {
             self.files.lock().expect("lock poisoned").insert(cwd.join(".git/info/exclude"), ".flotilla/\n".into());
             return Ok(String::new());
         }
-        if cmd == "sh" && args.get(2) == Some(&"flotilla-agent-exits") {
-            let files = self.files.lock().expect("lock poisoned");
-            return Ok(args[3..]
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    let value = files.get(Path::new(path)).map_or_else(
-                        || "-".to_string(),
-                        |value| value.trim().parse::<i32>().map_or_else(|_| "E".to_string(), |value| value.to_string()),
-                    );
-                    format!("{index}\t{value}\n")
-                })
-                .collect());
+        if let ("sh", ["-c", _, "flotilla-agent-exit", receipt]) = (cmd, args) {
+            return Ok(self.files.lock().expect("lock poisoned").get(Path::new(receipt)).cloned().unwrap_or_default());
         }
         if cmd == "rm" && args.starts_with(&["-f", "--"]) {
             let mut files = self.files.lock().expect("lock poisoned");
@@ -876,6 +867,8 @@ pub struct FakeTerminalPool {
     pub captured_screens: Arc<TokioMutex<HashMap<String, String>>>,
     /// How many times a screen was captured.
     pub captures: Arc<AtomicUsize>,
+    /// What it tells whoever follows it. A session shows its activity until a test says otherwise.
+    pub shown: Arc<flotilla_terminal::feed::HostedSessions>,
 }
 
 pub struct EnsuredTerminalSession {
@@ -913,15 +906,25 @@ impl FakeTerminalPool {
             ensured: Arc::new(TokioMutex::new(Vec::new())),
             captured_screens: Arc::new(TokioMutex::new(HashMap::new())),
             captures: Arc::default(),
+            shown: Arc::default(),
         }
     }
 
     pub async fn add_sessions(&self, sessions: Vec<flotilla_terminal::TerminalSession>) {
+        for session in &sessions {
+            self.show(session);
+        }
         self.sessions.lock().await.extend(sessions);
     }
 
     pub async fn remove_session(&self, session_name: &str) {
         self.sessions.lock().await.retain(|session| session.session_name != session_name);
+        self.shown.end(session_name);
+    }
+
+    fn show(&self, session: &flotilla_terminal::TerminalSession) {
+        use flotilla_terminal::feed::{AgentSight, SessionSight};
+        self.shown.show(&session.session_name, SessionSight { of_agent: false, ..SessionSight::of(AgentSight::Unknown) });
     }
 
     pub async fn set_captured_screen(&self, session_name: &str, screen: &str) {
@@ -949,19 +952,24 @@ impl FakeTerminalPool {
             initial_size,
             declared,
         });
-        sessions.push(flotilla_terminal::TerminalSession {
+        let session = flotilla_terminal::TerminalSession {
             session_name: session_name.to_string(),
             status: TerminalStatus::Running,
             working_directory: Some(cwd.clone()),
-            screen_activity: None,
             draft_set_aside: false,
-        });
+        };
+        self.show(&session);
+        sessions.push(session);
         Ok(())
     }
 }
 
 #[async_trait::async_trait]
 impl TerminalPool for FakeTerminalPool {
+    async fn follow(&self, _find: flotilla_terminal::feed::FindSocket) -> flotilla_terminal::feed::SessionFeed {
+        self.shown.follow()
+    }
+
     async fn listing(&self) -> Result<flotilla_terminal::SessionListing, String> {
         let unlisted = self.liveness_override.lock().await.clone().unwrap_or(Ok(TerminalSessionLiveness::Stopped))?;
         Ok(flotilla_terminal::SessionListing { sessions: self.list_sessions().await?, ended: Default::default(), unlisted })
@@ -1014,6 +1022,7 @@ impl TerminalPool for FakeTerminalPool {
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
         self.killed.lock().await.push(session_name.to_string());
         self.sessions.lock().await.retain(|session| session.session_name != session_name);
+        self.shown.end(session_name);
         Ok(())
     }
 
