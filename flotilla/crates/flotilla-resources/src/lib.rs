@@ -171,7 +171,7 @@ pub use clock::{Clock, SystemClock};
 pub use clone::CloneSpec;
 pub use controller_retry::{
     ControllerRetry, ControllerRetryDisposition, RetryBackoff, RetryCeiling, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
-    PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
+    PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER, UNWRITTEN_RETRY_BACKOFF,
 };
 pub use convoy::{
     active_change_request_subjects, bound_change_request_address, change_request_record_names, convoy_change_request_names,
