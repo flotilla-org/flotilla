@@ -547,7 +547,7 @@ pub(super) fn credential_permissions_from_environment(
 }
 
 /// Discards an environment that failed set-up with `error`, by what its provider says of it now.
-/// One that ended meanwhile went, whatever the step made of that. One whose step got no answer, or
+/// One that ended meanwhile went, whatever the step made of that, unless it ended by itself. One whose step got no answer, or
 /// that its provider cannot tell of, is kept as it is: asked again, its name finds it. So is one
 /// that was there before this set-up.
 pub(super) async fn discard_failed_environment(
@@ -566,6 +566,7 @@ pub(super) async fn discard_failed_environment(
         ObservationState::Running | ObservationState::Stopped { cause: Some(StoppedCause::SuspendedByRequest) } => {
             EnvironmentProvisionError::Failed(error)
         }
+        ObservationState::Stopped { .. } if observed.stopped_of_itself() => EnvironmentProvisionError::Failed(error),
         ObservationState::Stopped { .. } | ObservationState::Gone { .. } => {
             let ended = ending(handle.id(), &observed.state, observed.runtime.unwrap_or_default());
             EnvironmentProvisionError::Went(format!("{ended}, as it was set up: {error}"))

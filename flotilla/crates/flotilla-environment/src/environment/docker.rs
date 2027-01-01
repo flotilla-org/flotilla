@@ -515,9 +515,10 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 .await
                 .map_err(asked_again)?;
             if let Err(error) = handle.reach_agent().await {
-                let observed = handle.observe().await.state;
+                let observed = handle.observe().await;
                 let _ = self.inner.destroy(handle.backing_id()).await;
-                return Err(match observed {
+                return Err(match observed.state {
+                    _ if observed.stopped_of_itself() => super::EnvironmentProvisionError::Failed(error.to_string()),
                     super::ObservationState::Running => super::EnvironmentProvisionError::Failed(error.to_string()),
                     super::ObservationState::Unknown { .. } => super::EnvironmentProvisionError::Unanswered(error.to_string()),
                     _ => super::EnvironmentProvisionError::Went(format!("container ended as it was made: {error}")),

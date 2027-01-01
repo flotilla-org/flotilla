@@ -1011,7 +1011,7 @@ impl ReconcilerWake {
                 tracing::debug!(namespace, convoy = %convoy.name(), "skipping an obsolete or non-local convoy read");
                 continue;
             }
-            off_frame(|| self.stall_lost_works(tick, convoy)).await?;
+            let lost = off_frame(|| self.stall_lost_works(tick, convoy)).await;
             // A crew of its own is declaring a stall, which may wait on a slow send; the end of that
             // wakes the judge.
             let Some(_records) = self.subscriptions.inner.stall_records.try_hold(convoy.name()) else {
@@ -1027,7 +1027,11 @@ impl ReconcilerWake {
             let waits = std::sync::Mutex::new(Waits::default());
             let first = pass.first.contains(convoy.name());
             let tick = StallTick { waits: &waits, first, ..tick };
-            match self.judge_readable(tick, convoy).await {
+            let judged = match lost {
+                Ok(()) => self.judge_readable(tick, convoy).await,
+                Err(error) => self.unread(convoy, error),
+            };
+            match judged {
                 Ok(true) => {
                     if schedule.unjudged.remove(convoy.name()).is_some() {
                         self.replace_unjudged(tick, convoy).await;
@@ -1117,33 +1121,49 @@ impl ReconcilerWake {
             return Err(error.clone());
         }
         if let Err(error) = self.judge_convoy_stall(tick, convoy).await {
-            // Refused for a checkout or an environment of its own that does not read: that
-            // record's next entry judges it again, and the others are judged now.
-            let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
-            let sets = [RecordSet::Checkouts, RecordSet::Clones, RecordSet::Environments];
-            if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
-                return Err(error);
-            }
-            tracing::debug!(convoy = %convoy.name(), %error, "its stalls are not judged while a record of its own does not read");
-            return Ok(false);
+            return self.unread(convoy, error);
         }
         Ok(true)
     }
 
+    /// That `convoy` was not judged, where `error` refuses a checkout or an environment of its own that
+    /// does not read: that record's next entry judges it again. Any other error is passed on.
+    fn unread(&self, convoy: &ConvoyRead, error: String) -> Result<bool, String> {
+        let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
+        let sets = [RecordSet::Checkouts, RecordSet::Clones, RecordSet::Environments];
+        if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
+            return Err(error);
+        }
+        tracing::debug!(convoy = %convoy.name(), %error, "its stalls are not judged while a record of its own does not read");
+        Ok(false)
+    }
+
     /// Stalls, once, a seat of each work of `convoy` no more vessels are asked for, for whoever
-    /// supervises it to have it tried again. The stall began as the last vessel was lost, so one noted
-    /// again after a start is known by it.
+    /// supervises it to have it tried again, and ends such a stall once more are asked for. It began as
+    /// the last vessel was lost, so one noted again after a start is known by that.
     async fn stall_lost_works(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<(), String> {
+        let held = self.subscriptions.held_stalls(convoy);
         let lost = |read: &VesselRead| read.phase == flotilla_resources::VesselPhase::Lost;
-        if convoy.is_over() || !vessel_reads::crewed(convoy, &tick.inputs.vessels).values().any(lost) {
+        let any_lost = vessel_reads::crewed(convoy, &tick.inputs.vessels).values().any(lost);
+        if convoy.is_over() || !any_lost && held.iter().next().is_none() {
             return Ok(());
         }
         let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
         let launches = reads.vessels()?.of_convoy(convoy.name())?;
-        for (work, loss) in flotilla_resources::relaunches::given_up(reads, convoy, &launches)? {
+        let given_up = flotilla_resources::relaunches::given_up(reads, convoy, &launches)?;
+        for stall in held.iter().filter(|stall| stall.source == StallEvidenceSource::Crew) {
+            let Some((work, role)) = stall.seat().filter(|(work, _)| !given_up.contains_key(*work)) else { continue };
+            let of_a_loss = |launch: &flotilla_resources::vessel_records::VesselRecord| {
+                launch.work() == work
+                    && launch.since == stall.began_at
+                    && matches!(launch.reading, flotilla_protocol::LifecycleReading::Lost { .. })
+            };
+            if launches.iter().any(of_a_loss) {
+                self.note(convoy.name(), &NotePatch::EndStall { seat: owned_seat(Some((work, role))) })?;
+            }
+        }
+        for (work, loss) in given_up {
             let Some(role) = unsettled_seat(convoy, &work) else { continue };
-            self.subscriptions.restore_stalls(tick.namespace).await?;
-            let held = self.subscriptions.held_stalls(convoy);
             if held.about(Some((&work, role))).is_some_and(|stall| stall.began_at >= loss.at) {
                 continue;
             }

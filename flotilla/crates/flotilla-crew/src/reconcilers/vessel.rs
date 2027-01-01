@@ -1358,9 +1358,9 @@ impl VesselPlanner for VesselPlanning {
     }
 }
 
-/// Why a vessel is replaced when `what` could not be made in it, for a `cause` that may pass.
+/// Why a vessel was lost when `what` could not be made in it, for a `cause` that may pass.
 fn not_made(what: &str, cause: &str) -> String {
-    format!("{what} could not be made: {cause}; its next launch replaces it")
+    format!("{what} could not be made: {cause}")
 }
 
 /// What `environment` means for a vessel whose checkouts still present are at `retained`.

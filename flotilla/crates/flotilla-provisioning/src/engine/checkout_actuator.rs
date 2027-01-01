@@ -254,6 +254,7 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const CLONE: KindCode = <Resource<Lifecycle<CloneKind>> as Kind>::CODE;
 /// A branch lookup's request: a launch waiting on one is looked at again at its record's change.
 const MESSAGE: KindCode = <Resource<flotilla_state_machines::machines::message::Message> as Kind>::CODE;
+const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
@@ -549,6 +550,20 @@ fn crew_closed(read: &Reading, environment: Option<&View<EnvironmentKind>>) -> R
     let Some(environment) = environment else { return Ok(false) };
     let Some(vessel) = environment.request.holder.as_ref().and_then(|holder| Holder::vessel_in(&holder.0)) else { return Ok(false) };
     Ok(keyed::<VesselKind>(read, vessel, &environment.home)?.is_some_and(|vessel| closed(&vessel.judgement.reading())))
+}
+
+/// The vessel launch the vessel's environment `request`'s checkout is in is held for, and whether it
+/// was lost: one lost while its environment is up could not be made ready, and is replaced.
+fn vessel_of(read: &Reading, request: &CheckoutRequest) -> Result<Option<(Identity, bool)>, ReadError> {
+    let environment = &request.environment;
+    if environment.name.starts_with(HOST_DIRECT_NAME_PREFIX) {
+        return Ok(None);
+    }
+    let Some(held) = keyed::<EnvironmentKind>(read, &environment.name, &environment.home)? else { return Ok(None) };
+    let Some(name) = held.request.holder.as_ref().and_then(|holder| Holder::vessel_in(&holder.0)) else { return Ok(None) };
+    let lost = keyed::<VesselKind>(read, name, &environment.home)?
+        .is_some_and(|vessel| matches!(vessel.judgement.reading(), LifecycleReading::Lost { .. }));
+    Ok(Some((Identity { kind: VESSEL, name: name.to_owned(), home: environment.home.to_string() }, lost)))
 }
 
 fn environment_of(request: &CheckoutRequest) -> Identity {
@@ -1208,7 +1223,8 @@ where
     }
 
     /// Its convoy, ended or not; a checkout a newer one of its convoy supersedes is no longer held
-    /// by it, and is released for that one, and one whose vessel's environment has ended goes with it.
+    /// by it, and is released for that one, one whose vessel's environment has ended goes with it, and
+    /// one whose vessel was lost before it was ready is removed for that environment to go.
     fn holder(&self, read: &Reading, name: &str, request: &CheckoutRequest) -> Result<Holding, ReadError> {
         let mut holding = convoy_holding(read, name, &self.home)?;
         if !holding.ended {
@@ -1218,6 +1234,9 @@ where
             } else if gone_with_environment(read, request)? {
                 holding.ended = true;
                 holding.records.push(environment_of(request));
+            } else if let Some((vessel, lost)) = vessel_of(read, request)? {
+                holding.ended = lost;
+                holding.records.push(vessel);
             }
         }
         Ok(holding)
@@ -1239,10 +1258,10 @@ where
         Ok(superseded)
     }
 
-    /// The live terminal sessions of its convoy's crew; none for one gone with its environment, which
-    /// the crew, at work in its next vessel, writes to no more.
+    /// The live terminal sessions of its convoy's crew; none for one gone with its environment or whose
+    /// vessel was lost, which the crew, at work in its next vessel, writes to no more.
     fn release_blockers(&self, read: &Reading, name: &str, request: &CheckoutRequest) -> Result<Vec<Identity>, ReadError> {
-        if gone_with_environment(read, request)? {
+        if gone_with_environment(read, request)? || vessel_of(read, request)?.is_some_and(|(_, lost)| lost) {
             return Ok(Vec::new());
         }
         match convoy_holding(read, name, &self.home)?.records.first() {

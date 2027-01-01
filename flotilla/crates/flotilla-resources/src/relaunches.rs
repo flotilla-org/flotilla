@@ -256,8 +256,8 @@ pub fn trying_again(
     Ok(waits)
 }
 
-/// Each work of `convoy` that lost as many vessels in a row as it may ([`WorkLaunches::spent`]), from
-/// the convoy's `launches`: when the last was lost, and why no more are asked for.
+/// Each work of `convoy` still open that lost as many vessels in a row as it may
+/// ([`WorkLaunches::spent`]), from the convoy's `launches`: when the last was lost, and why no more are asked for.
 pub fn given_up(
     reads: &dyn LifecycleReads,
     convoy: &ConvoyRead,
@@ -266,6 +266,9 @@ pub fn given_up(
     let mut spent = BTreeMap::new();
     for requirement in &convoy.workflow().vessels {
         let work = WorkLaunches::of_convoy(convoy, &requirement.name, launches);
+        if convoy.work.get(&requirement.name).is_some_and(|work| work.phase.is_terminal()) {
+            continue;
+        }
         let Some(newest) = work.newest.as_ref().filter(|_| work.spent()) else { continue };
         let Some(loss) = loss_of(reads, newest)? else { continue };
         let why = loss.reason.unwrap_or_else(|| "nothing says why".to_owned());

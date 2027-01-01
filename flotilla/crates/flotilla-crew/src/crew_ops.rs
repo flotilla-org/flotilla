@@ -2212,7 +2212,8 @@ impl CrewService {
     }
 
     /// Has the selected crew, no more of whose vessels are asked for, given another with the count
-    /// afresh: `prompt` waits in the crew member's inbox for the session that comes.
+    /// afresh: `prompt` waits in the crew member's inbox for the session that comes. The stall judge
+    /// ends the stall the limit made.
     async fn resume_lost_work(
         &self,
         namespace: &str,
@@ -2222,7 +2223,7 @@ impl CrewService {
         prompt: &str,
         attribution: MessageAttribution,
     ) -> Result<ConvoyResumeOutcome, String> {
-        let ResumeSelection { convoy, vessel, role } = selected;
+        let ResumeSelection { convoy, vessel, .. } = selected;
         let engine = self.deciding(convoy)?;
         // Sent first: the same invocation again sends the same message, and finishes what follows.
         let key = attribution.resume_key();
@@ -2232,7 +2233,6 @@ impl CrewService {
         for _ in 0..launches.until_replaced() {
             engine.relaunch(&convoy.launch, std::slice::from_ref(vessel), RelaunchCause::Resume, prompt, None, &[]).await?;
         }
-        self.note(name, &NotePatch::EndStall { seat: Some((vessel.clone(), role.clone())) })?;
         Ok(ConvoyResumeOutcome::Queued { displaced: None, waiting: Some("its crew is given another vessel".to_owned()) })
     }
 

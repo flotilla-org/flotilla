@@ -18,10 +18,9 @@ use std::{
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate,
-    ObservationState, PrepareOpts, ProviderObservation, ProvisionOpts, StoppedCause, VesselAgent, VesselError,
-    CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    ObservationState, PrepareOpts, ProvisionOpts, VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
-use flotilla_protocol::{EnvironmentExitCause, EnvironmentId};
+use flotilla_protocol::EnvironmentId;
 use flotilla_provider_runtime::execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES};
 use flotilla_provisioning::reconcilers::{CloudProvisioning, EnvironmentProvisioning, LocalProvisioning};
 use flotilla_resources::{environment_records::EnvironmentRecord, EnvironmentSpec};
@@ -80,8 +79,8 @@ pub(super) async fn provision(
         return Err(error);
     }
     Err(match error {
-        NotUp(why) if stopped_of_itself(&observed) => Failed(why),
-        error if stopped_of_itself(&observed) => error,
+        NotUp(why) if observed.stopped_of_itself() => Failed(why),
+        error if observed.stopped_of_itself() => error,
         error => {
             warn!(environment = %name, %error, "the environment ended as it was set up");
             Went(ending(handle.id(), &observed.state, observed.runtime.unwrap_or_default()))
@@ -103,20 +102,6 @@ fn awaited_drydockd(away: &Away, registered: bool, spec: &EnvironmentSpec, error
 async fn suspended(state: &Arc<ControllerRuntimeState>, name: &str, handle: &EnvironmentHandle, observed: &ObservationState) -> bool {
     let Ok(before) = recorded_power(state, name).await else { return true };
     is_suspended(state, handle.as_ref(), before.as_ref(), observed).await.unwrap_or(true)
-}
-
-/// Whether what a stopped backing ran ended by itself: its provider says so, or it exited with an
-/// error of its own, which no signal from outside gives.
-fn stopped_of_itself(observed: &ProviderObservation) -> bool {
-    use EnvironmentExitCause::{CgroupOom, HostOomd, KernelOom};
-    let runtime = observed.runtime.as_ref();
-    let for_memory = runtime.is_some_and(|runtime| {
-        let ended = runtime.termination.as_ref();
-        runtime.out_of_memory == Some(true)
-            || ended.is_some_and(|ended| ended.oom_killed || matches!(ended.cause, CgroupOom | HostOomd | KernelOom))
-    });
-    let failed = runtime.and_then(|runtime| runtime.exit_code).is_some_and(|code| (1..128).contains(&code));
-    !for_memory && (failed || observed.state == ObservationState::Stopped { cause: Some(StoppedCause::GuestHalted) })
 }
 
 /// Makes `name` and sets it up: see [`provision`].

@@ -30,6 +30,7 @@ use flotilla_provisioning_testkit::{replicate_home, replicate_home_tail, OtherHo
 use flotilla_resources::{
     checkout_records::{CheckoutHolder, CheckoutRecords, Inspection},
     environment_records::LaunchFacts,
+    vessel_records::VesselStep,
     CheckoutBranchProvenance, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, EnvironmentSpec, FreshCloneCheckoutSpec,
     HostDirectEnvironmentSpec, ObservedCheckoutSpec, RepositorySpec,
 };
@@ -458,9 +459,9 @@ async fn an_ended_convoys_worktree_is_removed_from_its_clone() {
     assert!(world.ready(&other), "another convoy's checkout is still held");
 }
 
-/// A clone made for convoy `c1` in a vessel's environment `vessel`, and realised.
-async fn ready_clone_in_a_vessel(world: &World, environments: &EnvironmentFixture) -> String {
-    environments.put_ready("vessel", &host_direct(), None, "backing", LaunchFacts::default());
+/// A clone made for convoy `c1` in the environment `vessel`, held for vessel launch `vessel`, and realised.
+async fn ready_clone_in_a_vessel(world: &World, environments: &EnvironmentFixture, vessel: Option<&str>) -> String {
+    environments.put_ready("vessel", &host_direct(), vessel, "backing", LaunchFacts::default());
     world.checkouts.open_convoy("c1");
     let spec = CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
         source_clone_ref: None,
@@ -482,7 +483,7 @@ async fn ready_clone_in_a_vessel(world: &World, environments: &EnvironmentFixtur
 async fn a_checkout_is_released_without_its_removal_only_once_its_environment_has_ended() {
     let world = World::start(RecordingProvider::default());
     let environments = EnvironmentFixture::over(HOME, world.service.store());
-    let launch = ready_clone_in_a_vessel(&world, &environments).await;
+    let launch = ready_clone_in_a_vessel(&world, &environments, None).await;
     world.provider.asked().refusals = usize::MAX;
     world.checkouts.deliver_convoy("c1");
     world.until("its removal tried again", |world| world.provider.asked().removal_tries >= 3).await;
@@ -498,12 +499,31 @@ async fn a_checkout_is_released_without_its_removal_only_once_its_environment_ha
 async fn a_checkout_goes_with_its_vessel_and_a_worktree_on_the_host_does_not() {
     let world = World::start(RecordingProvider::default());
     let environments = EnvironmentFixture::over(HOME, world.service.store());
-    let launch = ready_clone_in_a_vessel(&world, &environments).await;
+    let launch = ready_clone_in_a_vessel(&world, &environments, None).await;
     let worktree = world.ready_worktree("c1", "other").await;
     environments.lose("vessel", "cgroup_oom");
     world.until("released", |world| world.released(&launch)).await;
     assert!(world.provider.asked().removals.is_empty(), "nothing was left to remove");
     assert!(world.ready(&worktree), "the host still has its worktree");
+}
+
+// Behaviour: a checkout in a vessel lost before it was ready, its environment still up, is removed there
+// though the convoy goes on with its crew at work in the next vessel: it would keep that environment.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_in_a_vessel_that_could_not_be_made_ready_is_removed_from_it() {
+    let world = World::start(RecordingProvider::default());
+    let convoy = world.checkouts.open_convoy("c1");
+    let vessels = VesselsFixture::over_service(&world.service);
+    let first = vessels.request(&convoy, "work", HOME);
+    let environments = EnvironmentFixture::over(HOME, world.service.store());
+    let launch = ready_clone_in_a_vessel(&world, &environments, Some(&first)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(world.ready(&launch), "its vessel is still being made");
+    vessels.step(&first, VesselStep::Lost { reason: "another checkout could not be made".into() });
+    let next = vessels.request(&convoy, "work", HOME);
+    TerminalsFixture::over_service(&world.service).request(&TerminalsFixture::agent(&next, "coder", "next"));
+    world.until("released", |world| world.released(&launch)).await;
+    assert_eq!(world.provider.asked().removals.len(), 1, "what it held is looked at first");
 }
 
 // Behaviour: a host's own environment that ends leaves its worktrees on the host's disk, so an ended

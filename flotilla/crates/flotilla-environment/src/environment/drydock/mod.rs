@@ -611,8 +611,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             if !created || matches!(cause, EnvironmentProvisionError::Unanswered(_)) {
                 return Err(retained(cause));
             }
-            // One that ended under it refused nothing: another may be up.
-            let ended = matches!(handle.observe().await.state, ObservationState::Stopped { .. } | ObservationState::Gone { .. });
+            // One that ended under it refused nothing: another may be up, unless it ended by itself.
+            let observed = handle.observe().await;
+            let ended =
+                matches!(observed.state, ObservationState::Stopped { .. } | ObservationState::Gone { .. }) && !observed.stopped_of_itself();
             let cause = match ended {
                 true => EnvironmentProvisionError::Went(format!("environment {} ended as it was set up: {cause}", handle.backing)),
                 false => cause,

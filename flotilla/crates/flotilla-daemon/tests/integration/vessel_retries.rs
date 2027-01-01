@@ -4,13 +4,14 @@
 
 use crate::{
     host_room::coder,
+    later_build::{later_build, Cell},
     text,
     vessel_providers::{over_both_providers, MINUTE},
 };
 use std::{collections::BTreeSet, time::Duration};
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_dummy_fleet::catalog::CrewMix;
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue, CrewSupervisionAction};
 use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase};
 
@@ -21,6 +22,7 @@ over_both_providers!(
     a_provider_out_of_reach_for_a_while_only_delays_a_crew,
     a_provider_that_never_comes_back_is_told_once_and_tried_again_on_request,
     a_crew_that_loses_every_vessel_is_told_of_once_and_tried_again_on_request,
+    resuming_any_member_of_a_crew_at_the_limit_settles_it_for_all,
     a_vessel_its_provider_refuses_fails_its_crew_at_once
 );
 
@@ -240,6 +242,24 @@ async fn a_crew_that_loses_every_vessel_is_told_of_once_and_tried_again_on_reque
     assert_eq!(told(&daemon, &convoy).await, [""; 0], "nothing waits for a person");
 }
 
+// A coder and its reviewer share a vessel: the limit is told of the coder, and the reviewer resumed.
+async fn resuming_any_member_of_a_crew_at_the_limit_settles_it_for_all(kind: &str) {
+    let daemon = daemon_making_in(Duration::ZERO).await;
+    daemon.vendor().cut_off(true);
+    let convoy = daemon.dispatch(CrewMix::CoderReviewer, kind).await;
+    tokio::time::sleep(EVERY_TRY).await;
+    assert_eq!(told(&daemon, &convoy).await.len(), 1);
+    daemon.vendor().cut_off(false);
+    let mut action = resumed(&convoy);
+    let CommandAction::ConvoyResume { role, .. } = &mut action else { unreachable!() };
+    *role = Some("reviewer".into());
+    let asked = daemon.execute(action).await;
+    assert!(!matches!(asked, CommandValue::Error { .. }), "{asked:?}");
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(daemon.counts().live_environments, 1);
+    assert_eq!(told(&daemon, &convoy).await, [""; 0], "nothing waits for a person");
+}
+
 async fn a_vessel_its_provider_refuses_fails_its_crew_at_once(kind: &str) {
     let daemon = daemon_making_in(Duration::ZERO).await;
     daemon.vendor().refuse_provisioning(true);
@@ -253,4 +273,28 @@ async fn a_vessel_its_provider_refuses_fails_its_crew_at_once(kind: &str) {
     tokio::time::sleep(EVERY_TRY).await;
     assert_eq!(requested(&daemon).await.len(), 1);
     assert_eq!(daemon.counts().live_environments, 0);
+}
+
+// Behaviour: a crew at the limit whose last environment does not read keeps no other from being told of.
+#[tokio::test(start_paused = true)]
+async fn a_crew_at_the_limit_that_does_not_read_keeps_no_other_from_its_supervisor() {
+    let daemon = daemon_making_in(Duration::ZERO).await;
+    daemon.vendor().cut_off(true);
+    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    tokio::time::sleep(EVERY_TRY).await;
+    let environments = requested(&daemon).await;
+    assert_eq!(environments.len(), 5);
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let mut build = later_build(&dir);
+    for environment in &environments {
+        let record = build.record("environment", environment);
+        build.write("environment", &record, &[("state", Cell::Text("zz"))]);
+    }
+    drop(build);
+    let daemon = stopped.start().await;
+    daemon.vendor().cut_off(true);
+    let younger = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    tokio::time::sleep(EVERY_TRY).await;
+    assert_eq!(told(&daemon, &younger).await.len(), 1);
 }
