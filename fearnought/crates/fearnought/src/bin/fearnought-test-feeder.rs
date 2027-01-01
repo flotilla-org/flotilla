@@ -18,7 +18,8 @@
 //! choice; `stream`, which writes a long answer in small pieces; `uneven`, one of short
 //! and long lines; `/compact`, which it runs as its own command and never echoes;
 //! `/compact later`, taken with the thread idle and run only as the next control
-//! comes; `/compact refused`, shown as run and then refused; and `exit`, which exits mid-run with 3. An answer of `slow` is refused after a second, and
+//! comes; `/compact refused`, shown as run at once and
+//! refused as `late no` is; and `exit`, which exits mid-run with 3. An answer of `slow` is refused after a second, and
 //! task `cut`'s output fails after its first part.
 use std::collections::{HashMap, HashSet};
 use std::env::{args, current_exe, var};
@@ -164,8 +165,11 @@ impl Feeder {
 
     fn is_late(&mut self, control: &Control) -> bool {
         let ControlKind::Run { thread_id, input } = &control.kind else { return false };
-        let late = input["messages"][0]["content"].as_str().is_some_and(|text| matches!(text, "late" | "late no"));
+        let late = input["messages"][0]["content"].as_str().is_some_and(|text| matches!(text, "late" | "late no" | "/compact refused"));
         if late {
+            if input["messages"][0]["content"] == "/compact refused" {
+                compact(thread_id);
+            }
             self.late = Some((control.id.clone(), thread_id.clone(), input.clone()));
         }
         late
@@ -173,7 +177,7 @@ impl Feeder {
 
     fn answer_late(&mut self) {
         let Some((id, thread, input)) = self.late.take() else { return };
-        write(&match input["messages"][0]["content"] == "late no" {
+        write(&match input["messages"][0]["content"] != "late" {
             true => Reply::refused(&id, RefusalKind::Refused, "too late"),
             false => self.run(&id, &thread, &input),
         });
@@ -269,10 +273,6 @@ impl Feeder {
             status(thread, "idle");
             self.compact_later = Some(thread.to_owned());
             return Reply::ok(id, json!({}));
-        }
-        if text == "/compact refused" {
-            compact(thread);
-            return Reply::refused(id, RefusalKind::Refused, "not now");
         }
         if text == "/compact" {
             compact(thread);

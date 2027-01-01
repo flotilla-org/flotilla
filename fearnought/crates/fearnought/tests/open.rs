@@ -508,8 +508,9 @@ fn a_command_shown_and_then_refused_comes_back_and_says_why() {
     let mut viewer = Viewer::open(&served, 60, 24);
     viewer.shows("idle");
     viewer.sends("/compact refused");
-    viewer.shows("not now");
     viewer.shows("▸ /compact");
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.shows("too late");
     assert_eq!(viewer.composer(), "> /compact refused");
 }
 
