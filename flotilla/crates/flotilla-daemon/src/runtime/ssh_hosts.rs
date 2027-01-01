@@ -147,8 +147,10 @@ impl SshHostKeeper {
     }
 
     /// Retires each SSH host this daemon published that `hosts.toml` no longer names: its seeded
-    /// kind goes at once, and its Host once no crew is on it, until when it says it is closed to them. Whether a later change may retire another. Nothing is retired where `hosts.toml` is
-    /// missing or was not read, which does not say a host was taken out.
+    /// kind goes at once, and its Host once no crew is on it, until when it says it is closed to
+    /// them. Whether a later change may retire another. Nothing is retired where `hosts.toml` is
+    /// missing or was not read, which does not say a host was taken out. One that fails keeps no
+    /// other from being retired.
     pub(super) async fn retire_unlisted(&self) -> Result<bool, String> {
         let Some(listed) = self.daemon.listed_ssh_hosts() else { return Ok(false) };
         let _records = self.records.lock().await;
@@ -168,10 +170,17 @@ impl SshHostKeeper {
                 None => unlisted.push(host),
             }
         }
+        let mut failed = Vec::new();
         for host in unlisted {
-            waiting |= !self.retire(&host).await.map_err(|error| format!("SSH host {}: {error}", host.metadata.name))?;
+            match self.retire(&host).await {
+                Ok(gone) => waiting |= !gone,
+                Err(error) => failed.push(format!("SSH host {}: {error}", host.metadata.name)),
+            }
         }
-        Ok(waiting)
+        match failed.is_empty() {
+            true => Ok(waiting),
+            false => Err(failed.join("; ")),
+        }
     }
 
     /// Removes `host`'s seeded kind, and `host` itself unless a live convoy's vessel is on it; whether
