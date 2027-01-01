@@ -67,8 +67,12 @@ pub struct WorkspaceRecord {
     #[serde(default)]
     pub finished: Versioned<FinishedCrew>,
     /// What was started here, until an agent is up.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "nothing_started")]
     pub started: Versioned<Option<Started>>,
+}
+
+fn nothing_started(started: &Versioned<Option<Started>>) -> bool {
+    started.get().is_none()
 }
 
 /// What a person asked to be started, kept only so that a start that failed

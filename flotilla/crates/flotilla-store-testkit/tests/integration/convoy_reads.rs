@@ -478,7 +478,10 @@ fn a_retired_launch_reads_by_name_with_its_ending() {
         reads.convoys.commit(abandoned("fix-it#1", HERE, retired));
         assert_eq!(listed(&reads).contains_key("fix-it#1"), !retired, "a listing leaves a retired launch out");
         let convoy = read(&reads, "fix-it#1");
-        assert_eq!((convoy.phase, convoy.message().as_deref(), convoy.finished_at()), (ConvoyPhase::Abandoned, Some("stopped"), Some(at(200))));
+        assert_eq!(
+            (convoy.phase, convoy.message().as_deref(), convoy.finished_at()),
+            (ConvoyPhase::Abandoned, Some("stopped"), Some(at(200)))
+        );
     }
     assert!(listed(&reads).contains_key("open#1"));
 }
