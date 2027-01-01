@@ -124,8 +124,8 @@ async fn a_crew_is_asked_to_look_at_runs_that_tell_nothing() {
     );
     assert!(person_inbox(&fleet).await.is_empty(), "no person is asked first");
 
-    // It answers, and its turn ends with the watcher listed again.
-    tokio::time::sleep(Duration::from_secs(30)).await;
+    // It answers, for the minute its turns take, and its turn ends with the watcher listed again.
+    tokio::time::sleep(2 * MINUTE).await;
     take(&fleet, &crew, &turns[1]).await;
     tokio::time::sleep(10 * MINUTE).await;
     assert_eq!(waits_for(&fleet, &crew).await.as_deref(), Some("its own 1 watcher"));
@@ -148,7 +148,8 @@ async fn a_person_is_told_of_silent_runs_as_what_they_are() {
     let said = format!("Waiting for {waits}; whether they still get anywhere is not known");
     let inbox = person_inbox(&fleet).await;
     assert!(matches!(inbox.as_slice(), [one] if one.body.contains(&said)), "{inbox:#?}");
-    let titles: Vec<_> = fleet.rows("inbox", "to_person == true").await.iter().map(|row| text(row, "title").to_owned()).collect();
+    let titles: Vec<_> =
+        fleet.rows("inbox", r#"to == "operator" && state == "waiting""#).await.iter().map(|row| text(row, "title").to_owned()).collect();
     assert_eq!(titles, [said]);
     assert_eq!(crew.member(&fleet).await.waiting_for.as_deref(), Some(waits.as_str()), "it is still shown waiting");
 
@@ -157,19 +158,19 @@ async fn a_person_is_told_of_silent_runs_as_what_they_are() {
     undisturbed(&fleet, "one of them ended").await;
 }
 
-// Behaviour: nothing tells of the runs of an agent that has gone: it is raised as one that has, and is not
-// shown waiting.
+// Behaviour: nothing tells of the runs of an agent that has gone: its crew is relaunched as any other is,
+// and is not shown waiting for them.
 #[tokio::test(start_paused = true)]
 async fn an_agent_that_has_gone_waits_for_nothing() {
     let fleet = fleet().await;
     let crew = Crew::start(&fleet, "gone").await;
     take(&fleet, &crew, &turns(recorded::SHELL_KILLED)[0]).await;
     assert_eq!(waits_for(&fleet, &crew).await.as_deref(), Some("its own 1 shell"));
+    let launched = fleet.counts().sessions_launched;
     assert!(fleet.end_crew(&crew.convoy, "worker"));
     tokio::time::sleep(2 * MINUTE).await;
+    assert_eq!(fleet.counts().sessions_launched, launched + 1);
     assert_eq!(waits_for(&fleet, &crew).await, None);
-    let stalls = stalled(&fleet).await;
-    assert!(matches!(stalls.as_slice(), [one] if one.evidence.as_deref().is_some_and(|why| why.contains("session dead"))), "{stalls:#?}");
 }
 
 // Behaviour: a daemon that restarts has not heard what the last turn ended with. It claims neither that
