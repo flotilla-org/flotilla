@@ -73,6 +73,9 @@ pub(super) struct Launching<'a> {
 pub(super) struct Rebuilt {
     /// The thread to continue, in the home whole; none starts a new one.
     pub resume: Option<ResumedThread>,
+    /// The home was seen to hold that thread's conversation, or may hold it: a resume that fails has
+    /// not lost it.
+    pub saved: bool,
     /// The project directory the thread is in, for a harness that keeps threads per project.
     pub thread_project: Option<String>,
     /// The project directory the newest of the memory files is in.
@@ -158,6 +161,8 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
                         info!(%launch, thread = %resumed.thread, %error, "whether the thread holds the launch's brief is not known, so it is given it")
                     }
                 }
+                // Looked for or written just now. A harness that declares no log is not known to keep one.
+                rebuilt.saved = home.log.is_some();
                 (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project);
             }
             Ok(None) => {}

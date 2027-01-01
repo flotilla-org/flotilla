@@ -96,7 +96,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
 
     // The changes are followed before the first read, so none between the two is missed.
-    let mut changes = crew_changes::changes(Arc::clone(&lifecycles)).ready_chunks(64);
+    let mut changes = crew_changes::recorded_changes(Arc::clone(&lifecycles)).ready_chunks(64);
     let mut active_convoys = ActiveConvoys::listed(lifecycles.as_ref(), &canonical_host_id).map_err(ResourceError::other)?;
     let mut vessels_held = convoy_reads::holds_vessel(lifecycles.as_ref()).map_err(ResourceError::other)?;
     maintain_and_publish(

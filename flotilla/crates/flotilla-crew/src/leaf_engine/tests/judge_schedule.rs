@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::*;
+use super::{stalls_supervision::governor_at, *};
 use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND};
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
 use flotilla_resources::Clock as _;
@@ -313,6 +313,48 @@ async fn a_new_message_unstalls_a_seat_without_waiting() {
         elapse(1, &loop_task).await;
     }
     panic!("a waiting message did not settle the stall: {:?}", case.stalled());
+}
+
+/// Runs the judge's loop over `case`'s stalled coder until `holds`, for `seconds` at most.
+async fn judged_until(case: &Case, loop_task: &tokio::task::JoinHandle<Result<(), String>>, seconds: u64, holds: impl Fn(&Case) -> bool) {
+    for _ in 0..seconds {
+        if holds(case) {
+            return;
+        }
+        elapse(1, loop_task).await;
+    }
+    panic!("not within {seconds} seconds: {:?}", case.stalled());
+}
+
+// Behaviour (#6148): a stall whose supervisor could not be given its turn is given it again once it
+// can be, though nothing recorded changes meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_out_of_reach_is_asked_again_with_nothing_else_changing() {
+    let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
+    case.delivery.unavailable.store(true, Ordering::SeqCst);
+    let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
+    let loop_task = run(&wake);
+    let failed = |case: &Case| case.stalled().is_some_and(|stall| stall.evidence.contains("supervisor delivery failed"));
+    judged_until(&case, &loop_task, 60, failed).await;
+    elapse(300, &loop_task).await;
+    assert!(case.stalled().expect("still stalled").supervisor.is_none());
+    case.delivery.unavailable.store(false, Ordering::SeqCst);
+    judged_until(&case, &loop_task, 60, |case| case.stalled().is_some_and(|stall| stall.supervisor.is_some())).await;
+    assert_eq!(nudges(&case), 1, "its supervisor is asked once");
+}
+
+// Behaviour (#6148): a stall no supervisor was there for goes to one as soon as its convoy starts.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_that_starts_takes_the_stall_that_waited_for_it() {
+    let case = project_supervision_case(&[]).await;
+    let (wake, _) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
+    let loop_task = run(&wake);
+    let unanswered = |case: &Case| case.stalled().is_some_and(|stall| stall.evidence.contains("no live governor"));
+    judged_until(&case, &loop_task, 60, unanswered).await;
+    elapse(300, &loop_task).await;
+    let governor = governor_at(&case.home, "governor", true, 1).await;
+    judged_until(&case, &loop_task, 5, |case| case.stalled().is_some_and(|stall| stall.supervisor.is_some())).await;
+    assert_eq!(case.stalled().and_then(|stall| stall.supervisor).map(|supervisor| supervisor.convoy), Some(governor));
 }
 
 // A launch whose status comes to name a turn reads its seats' messages again, though no message

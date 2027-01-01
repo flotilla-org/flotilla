@@ -1556,12 +1556,12 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
     held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
 
     append(b"rn\",\"n\":1}\n");
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
     let file = fs::read(&rollout).unwrap();
     assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, file);
     // The operator reads each stream the host ships, joined to its session by address; the
@@ -1584,7 +1584,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     // The store answers again: the next turn's end opens the stream there and ships the rollout,
     // with no feeder change between.
     outage.over.store(true, Ordering::SeqCst);
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
     assert_eq!(read(&outage.store, &key).await.expect("a stream")[0].bytes, file);
     let recovered = table_rows(&stand_in.state.daemon, "session_logs").await;
     assert!(
@@ -1619,7 +1619,7 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
     held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
     // Whether the shipper ships the line in the meantime is not this test's to pin: either way,
     // once the teardown returns the stream must hold the whole file, and be closed.
@@ -1650,7 +1650,7 @@ async fn a_killed_vessels_session_log_stays_open() {
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
     held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
     held(logs.follow(Vec::new(), Vec::new())).await;
@@ -1718,7 +1718,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
 
     sessions.identify(&session, "claude-code", THREAD, now()).expect("its hooks name its thread");
     held(logs.follow(vec![launch.clone()], Vec::new())).await;
-    logs.turn_ended(&session).await;
+    logs.turn_ended(&session).await.await.expect("shipped");
     assert_eq!(read(store.as_ref(), &key(THREAD)).await.expect("a stream")[0].bytes, fs::read(transcript(THREAD)).unwrap());
 
     append_to(&transcript(THREAD), b"{\"type\":\"assistant\"}\n");

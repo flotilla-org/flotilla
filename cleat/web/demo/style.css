@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: light-dark(#eceef0, #101112);
+}
+nav,
+output {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0.75rem;
+}
+nav a[aria-current] {
+  font-weight: 600;
+  text-decoration: none;
+  color: inherit;
+}
+main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  gap: 0.5rem;
+  padding: 0 0.75rem;
+  grid-template-columns: repeat(var(--across, 1), minmax(0, 1fr));
+  grid-auto-rows: var(--height, 100%);
+}
+main > * {
+  min-width: 0;
+}
+output {
+  min-height: 1.4em;
+  font: 12px/1.4 ui-monospace, monospace;
+  overflow: hidden;
+  white-space: nowrap;
+}

@@ -47,6 +47,8 @@
 //! `load_relay` compares what flotillad asks of GitHub, and how soon it knows of a change, with
 //! flotilla.work's relay and without it, in 25 minutes (see [`relay_costs`]).
 //!
+//! `printing_tools` measures what tools that print cost (see [`printing_tools`]).
+//!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
 //! AgentSession receipt edge about it, followed on the decided store's log.
@@ -69,6 +71,7 @@
 
 mod edge_costs;
 mod edges;
+mod printing_tools;
 mod relay_costs;
 
 use edges::Installed;
