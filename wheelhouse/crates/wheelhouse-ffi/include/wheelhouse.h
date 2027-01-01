@@ -4714,9 +4714,10 @@ uint32_t wheelhouse_workspace_forget(WheelhouseCore *h,
                                      WheelhouseWorkspaceId workspace,
                                      char **error_out);
 
-// 1 if the workspace is registered (or materialized) and not forgotten.
+// 1 if the workspace has a subject, such as the convoy started in it.
 uint32_t wheelhouse_workspace_has_subject(WheelhouseCore *h, WheelhouseWorkspaceId id);
 
+// 1 if the workspace is registered (or materialized) and not forgotten.
 uint32_t wheelhouse_workspace_registered(WheelhouseCore *h,
                                          WheelhouseWorkspaceId workspace,
                                          char **error_out);

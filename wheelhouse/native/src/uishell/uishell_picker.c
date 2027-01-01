@@ -639,7 +639,12 @@ uishell_picker_start(UIShell_PickerPage *p, WheelhouseStart *start, void (*wake)
   }
   p->y += l->line*1.4f + l->space_xs;
   p->y += uishell_text(l, p->root, v2f32(p->x0, p->y), w, uishell_sidebar_string(start->detail), start->over ? l->text : l->muted, str8_lit("start_detail"), 0);
-  if(!start->over) { return; }
+  if(!start->over)
+  {
+    // What had the keys is gone: Tab starts afresh on what comes once it is over.
+    p->root->default_nav_focus_next_hot_key = p->root->default_nav_focus_next_active_key = ui_key_zero();
+    return;
+  }
   p->y += l->space_m;
   String8 again = str8_lit("Try again"), change = str8_lit("Change something first");
   F32 again_w = uishell_button_width(l, again), change_w = uishell_button_width(l, change), x = p->x0 + again_w + l->space_s;

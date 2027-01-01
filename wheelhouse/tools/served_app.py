@@ -134,7 +134,7 @@ class ServedApp(unittest.TestCase):
             path.write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' + json.dumps({'type': 'rows', 'rows': rows}) + '\n')
             arguments += ['--fixture', str(path)]
         daemon = root / 'd.sock'
-        self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), *arguments], root / 'fake.log')
+        self.server = self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), *arguments], root / 'fake.log')
         return daemon
 
     def open(self, daemon, user='', size=(1200, 760), restores=True):
