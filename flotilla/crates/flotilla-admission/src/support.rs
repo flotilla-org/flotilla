@@ -130,16 +130,15 @@ pub fn drydock_driver<'a>(
     flotilla_resources::drydock_driver(statuses, drydock)
 }
 
-/// The host that would drive `drydock`, were its drydockd to answer it, among `hosts`; and why not.
-pub(crate) fn drydockd_awaited<'a>(
-    hosts: impl IntoIterator<Item = &'a ResourceObject<ResourceHost>>,
+/// Why `host`, whose daemon drives `drydock`, does not reach its drydockd now; none where it does, or
+/// drives another.
+pub(crate) fn drydockd_away<'a>(
+    host: &'a ResourceObject<ResourceHost>,
     drydock: &flotilla_protocol::provider::PublicationId,
-) -> Option<(&'a ResourceObject<ResourceHost>, &'a str)> {
-    let awaited = flotilla_resources::drydockd_unreachable_condition_type(Some(drydock));
-    hosts.into_iter().find_map(|host| {
-        let condition = host.status.as_ref()?.conditions.iter().find(|condition| condition.condition_type == awaited)?;
-        Some((host, condition.message.as_str()))
-    })
+) -> Option<&'a str> {
+    let away = flotilla_resources::drydockd_unreachable_condition_type(Some(drydock));
+    let condition = host.status.as_ref()?.conditions.iter().find(|condition| condition.condition_type == away)?;
+    Some(&condition.message)
 }
 
 pub async fn placement_target_host(
@@ -304,7 +303,7 @@ pub(crate) fn provider_readiness_unknown(host: &ResourceObject<ResourceHost>, ki
     let container = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
     let local = container || kind.spec.realisation == FulfilmentRealisation::HostDirect;
     if let FulfilmentRealisation::Drydock { drydock, .. } = &kind.spec.realisation {
-        if let Some((_, reason)) = drydockd_awaited([host], drydock) {
+        if let Some(reason) = drydockd_away(host, drydock) {
             return Some(reason.to_owned());
         }
     }

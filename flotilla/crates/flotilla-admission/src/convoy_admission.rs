@@ -3429,10 +3429,10 @@ impl AdmissionReadContext<'_> {
                     let target_host =
                         PlacementTargetHost { reference: CanonicalHostId::resolved(String::new()), display_name: String::new() };
                     if let FulfilmentRealisation::Drydock { drydock, .. } = &kind.spec.realisation {
-                        let awaited = crate::support::drydockd_awaited(hosts.iter(), drydock);
                         // A pinned start is not helped by what another kind turns out to have.
                         let eligible = purpose == PlacementPurpose::Admission && pin.is_none_or(|pin| pin == kind.metadata.name);
-                        looks.extend(awaited.filter(|_| eligible).and_then(|(host, why)| {
+                        looks.extend(hosts.iter().filter(|_| eligible).filter_map(|host| {
+                            let why = crate::support::drydockd_away(host, drydock)?;
                             let what = format!("host `{}` to reach drydockd `{drydock}`: {why}", host.spec.display_name);
                             AwaitedLook::at(host, self.runtime.clock.now(), what)
                         }));
