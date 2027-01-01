@@ -330,6 +330,9 @@ enum Command {
         condition: ConditionArg,
         #[arg(long)]
         pattern: Option<String>,
+        /// What to wait for with `--condition element`, such as "static_text[name='Saved']".
+        #[arg(long, required_if_eq("condition", "element"))]
+        selector: Option<String>,
         #[arg(long, default_value_t = 1500)]
         window_ms: u64,
         #[arg(long, default_value_t = 1.0)]
@@ -392,6 +395,9 @@ enum Command {
         #[command(subcommand)]
         command: PointerCommand,
     },
+    /// Serve the daemon's verbs to an agent as MCP tools over stdio, as the agent whose token is
+    /// given.
+    Mcp,
     /// Print focus / cursor / recently active.
     Attention,
     /// Print monitor list.
@@ -846,6 +852,7 @@ enum ConditionArg {
     Exists,
     Gone,
     TitleMatches,
+    Element,
 }
 
 #[cfg(windows)]
@@ -1188,6 +1195,7 @@ async fn async_main() -> std::process::ExitCode {
             surface_id,
             condition,
             pattern,
+            selector,
             window_ms,
             threshold_pct,
             timeout_ms,
@@ -1200,6 +1208,9 @@ async fn async_main() -> std::process::ExitCode {
                 ConditionArg::Gone => WaitCondition::Gone,
                 ConditionArg::TitleMatches => WaitCondition::TitleMatches {
                     pattern: pattern.unwrap_or_default(),
+                },
+                ConditionArg::Element => WaitCondition::Element {
+                    selector: selector.unwrap_or_default(),
                 },
             };
             wait_cmd::run(
@@ -1269,6 +1280,7 @@ async fn async_main() -> std::process::ExitCode {
             PointerCommand::Down(args) => porthole::commands::pointer::run_button(&client, args.into_args(PressAction::Down)).await,
             PointerCommand::Up(args) => porthole::commands::pointer::run_button(&client, args.into_args(PressAction::Up)).await,
         },
+        Command::Mcp => porthole::commands::mcp::run(&client).await,
         Command::Attention => attention::run(&client).await,
         Command::Displays => displays::run(&client).await,
         Command::CaptureSession { command } => match command {

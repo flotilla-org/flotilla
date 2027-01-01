@@ -54,7 +54,9 @@ pub struct About {
     pub version: String,
     /// What the agent should know: whom its calls run as, and how to name a subject.
     pub instructions: String,
-    pub tables: tables::Help,
+    /// How `table_read` is described; none for a service that serves no tables, which has no such
+    /// tool.
+    pub tables: Option<tables::Help>,
 }
 
 /// How a service reads its own listing. Each default is that of a service adding nothing to it.
@@ -73,6 +75,12 @@ pub trait Rules: Send + Sync {
     /// Whether the service knows the verb's subject by who calls, so that a call need name none.
     fn knows_subject(&self, _row: &Value) -> bool {
         false
+    }
+
+    /// Whether the service does nothing more when a verb is called again with the same invocation
+    /// id. Where it doesn't, the tool takes no id, and so promises nothing of a repeat.
+    fn repeats(&self) -> bool {
+        true
     }
 
     /// The whole address for the one `typed`; `Err` is why it cannot be completed.

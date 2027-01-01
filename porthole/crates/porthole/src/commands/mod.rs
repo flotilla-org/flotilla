@@ -13,6 +13,7 @@ pub mod interrupt;
 pub mod key;
 pub mod kwin;
 pub mod launch;
+pub mod mcp;
 pub mod onboard;
 pub mod place;
 pub mod pointer;

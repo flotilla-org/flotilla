@@ -189,9 +189,7 @@ where
 {
     let app = AxElement::for_application(pid)
         .ok_or_else(|| PortholeError::new(ErrorCode::SystemPermissionNeeded, "AXUIElementCreateApplication returned null"))?;
-    let windows_ptr = app
-        .copy_attribute_raw("AXWindows")
-        .ok_or_else(|| PortholeError::new(ErrorCode::SystemPermissionNeeded, "AXWindows read failed"))?;
+    let windows_ptr = app.copy_attribute_raw("AXWindows").ok_or_else(|| windows_unread(pid))?;
     // windows_ptr is a retained CFArrayRef; we hold it alive until after the closure.
     let arr = windows_ptr as CFArrayRef;
     let count = unsafe { CFArrayGetCount(arr) };
@@ -204,6 +202,15 @@ where
     // Release the array we copied.
     unsafe { crate::ax::cf_release(windows_ptr) };
     result
+}
+
+/// Why an app's windows could not be read: an app that has quit reads as one we may not.
+fn windows_unread(pid: i32) -> PortholeError {
+    if crate::input::is_pid_alive(pid) {
+        PortholeError::new(ErrorCode::SystemPermissionNeeded, "AXWindows read failed")
+    } else {
+        PortholeError::new(ErrorCode::SurfaceDead, format!("the app with pid {pid} has quit"))
+    }
 }
 
 /// Run `op` against the AX window whose CGWindowID matches `target`. Uses the
@@ -222,9 +229,7 @@ where
 {
     let app = AxElement::for_application(pid)
         .ok_or_else(|| PortholeError::new(ErrorCode::SystemPermissionNeeded, "AXUIElementCreateApplication returned null"))?;
-    let windows_ptr = app
-        .copy_attribute_raw("AXWindows")
-        .ok_or_else(|| PortholeError::new(ErrorCode::SystemPermissionNeeded, "AXWindows read failed"))?;
+    let windows_ptr = app.copy_attribute_raw("AXWindows").ok_or_else(|| windows_unread(pid))?;
     let arr = windows_ptr as CFArrayRef;
     let count = unsafe { CFArrayGetCount(arr) };
 
@@ -277,5 +282,20 @@ fn activate_app(pid: i32) -> Result<(), PortholeError> {
             }
             None => Err(PortholeError::new(ErrorCode::SurfaceDead, "no running app for pid")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_that_has_quit_is_not_a_missing_permission() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        child.wait().unwrap();
+        assert_eq!(windows_unread(pid).code, ErrorCode::SurfaceDead);
+        let running = i32::try_from(std::process::id()).unwrap();
+        assert_eq!(windows_unread(running).code, ErrorCode::SystemPermissionNeeded);
     }
 }
