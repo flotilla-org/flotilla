@@ -79,6 +79,16 @@ pub fn unrouted(mut evidence: &str) -> &str {
     evidence.trim_end()
 }
 
+/// Whether `one` and `other`, each evidence or words a person is told it in, tell of one prompt, whoever
+/// could not take either.
+pub fn same_prompt(one: &str, other: &str) -> bool {
+    let prompt = |told: &str| {
+        let line = told.lines().next()?;
+        asked(unrouted(line)).map(|asked| asked.map(str::to_owned))
+    };
+    prompt(one).is_some_and(|asked| prompt(other) == Some(asked))
+}
+
 /// Why the crew stopped, as a person is told it: `evidence` without who else could not take the
 /// stall, its codes in words.
 pub fn in_words(evidence: &str) -> Cow<'_, str> {
@@ -107,6 +117,24 @@ mod tests {
         assert_eq!(asked("NeedsInputs"), None);
         assert_eq!(refused(&refuses_turns("why")), Some("why"));
         assert_eq!(refused("idle"), None);
+    }
+
+    // Behaviour (#6051): a prompt is the same one whoever could not take it, and however it is told; one
+    // whose question begins with another's is another.
+    #[test]
+    fn a_prompt_is_known_by_what_it_asks() {
+        let routing = "; no live governor for project flotilla (no matching convoy in replica view)";
+        let prompts = ["NeedsInput", "NeedsInput: Bash: ls", "NeedsInput: Bash: ls; pwd", "NeedsInput: Bash: ls -l"];
+        for one in prompts {
+            for other in prompts {
+                for routing in ["", routing, "; supervisor delivery failed: closed"] {
+                    let held = format!("{other}{routing}");
+                    assert_eq!(same_prompt(one, &held), one == other, "{one} {held}");
+                    assert_eq!(same_prompt(&format!("{}\n\n{REQUEST}it", in_words(one)), &held), one == other, "{one} {held}");
+                }
+            }
+        }
+        assert!(!same_prompt("idle", "idle"));
     }
 
     // Behaviour: the request below the words a person is told keeps the evidence whole.
