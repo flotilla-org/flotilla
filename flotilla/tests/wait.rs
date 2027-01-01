@@ -125,9 +125,9 @@ async fn a_waiting_message_comes_again_until_it_is_named_as_read() {
     let _mcp = desk.mcp_server().await;
     assert_eq!(events(&desk.run(&[CLAUDE], &["wait", "--timeout", "0"]).await, NO_NEWS_EXIT), Vec::<Value>::new());
     let sent = desk.send("The build is green.").await;
-    let [first] = events(&desk.run(&[CLAUDE], &["wait"]).await, 0).try_into().expect("the message");
+    let [first] = events(&desk.run(&[CLAUDE], &["wait", "--timeout", "30"]).await, 0).try_into().expect("the message");
     assert_eq!((&first["message"], &first["text"], &first["again"]), (&json!(sent), &json!("The build is green."), &Value::Null));
-    let [second] = events(&desk.run(&[CLAUDE], &["--json", "wait"]).await, 0).try_into().expect("the same message");
+    let [second] = events(&desk.run(&[CLAUDE], &["--json", "wait", "--timeout", "30"]).await, 0).try_into().expect("the same message");
     assert_eq!((&second["message"], &second["again"]), (&json!(sent), &json!(true)));
     let read = desk.run(&[CLAUDE], &["wait", "--timeout", "0", "--received", &sent]).await;
     assert_eq!(events(&read, NO_NEWS_EXIT), Vec::<Value>::new());
@@ -138,7 +138,7 @@ async fn a_waiting_message_comes_again_until_it_is_named_as_read() {
 #[tokio::test(start_paused = true)]
 async fn a_message_that_comes_ends_the_wait() {
     let desk = Desk::start().await;
-    let (waited, sent) = tokio::join!(desk.run(&[CLAUDE], &["wait"]), desk.send("Which port?"));
+    let (waited, sent) = tokio::join!(desk.run(&[CLAUDE], &["wait", "--timeout", "30"]), desk.send("Which port?"));
     let [event] = events(&waited, 0).try_into().expect("the message");
     assert_eq!(event["message"], json!(sent));
 }
@@ -207,14 +207,14 @@ async fn a_wait_goes_on_over_a_restart_of_the_daemon() {
     let Desk { daemon: serving, home: _home } = desk;
     let stopped = serving.stop().await;
     let away = wait(&daemon, &agent, &[], Some(Duration::from_secs(30))).await;
-    assert!(away.as_ref().is_err_and(|why| why.contains("went away")), "{away:?}");
+    assert!(away.as_ref().is_err_and(|why| why.contains("did not answer")), "{away:?}");
     drop(stopped);
 }
 
-// Behaviour (#6198): a daemon that is stopping answers that it is unavailable, one that restarted
-// between two of the command's connections does not know the session the first opened, and one that
-// crashes leaves a call unanswered: each is waited out,
-// and what was read is said again until an answer comes. A stand-in answers, to end each call at
+// Behaviour (#6198): a daemon that restarts between two of the command's connections does not know
+// the session the first opened, and one that crashes leaves a call unanswered: either is waited out,
+// and what was read is said again until an answer comes, and not after. What could not be received
+// is told with the news, though an earlier call said it. A stand-in answers, to end each call at
 // that point.
 #[tokio::test(start_paused = true)]
 async fn a_call_the_daemon_did_not_answer_is_made_again() {
@@ -225,27 +225,53 @@ async fn a_call_the_daemon_did_not_answer_is_made_again() {
         let body = format!("{body}\n");
         format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}", body.len())
     };
-    let done = json!({ "invocation": "i", "outcomes": [{ "subject": "s", "status": "done", "result": { "events": [{ "text": "News." }], "more": false } }] });
-    let stopping = http("503 Service Unavailable", json!({ "message": "the daemon is unavailable" }));
-    let answers = [stopping, http("409 Conflict", json!({ "message": "not connected" })), String::new(), http("200 OK", done)];
+    let done =
+        |result: Value| http("200 OK", json!({ "invocation": "i", "outcomes": [{ "subject": "s", "status": "done", "result": result }] }));
+    let not_received = json!([{ "message": "m1", "why": "answered meanwhile" }]);
+    let none = done(json!({ "events": [], "more": false, "not_received": not_received }));
+    let news = done(json!({ "events": [{ "text": "News." }], "more": false }));
+    // Each connection's calls, by whether they say what was read.
+    let connections = [
+        vec![(true, http("409 Conflict", json!({ "message": "not connected" })))],
+        vec![(true, String::new())],
+        vec![(true, none), (false, news)],
+    ];
     let stand_in = async {
-        for answer in answers {
+        for calls in connections {
             let (mut held, _) = listener.accept().await.expect("the session's stream");
             assert!(request(&mut held).await.starts_with("POST /v1/session "));
             let opened = http("200 OK", json!({ "session": "host:h/session:outside-1" }));
             held.write_all(opened.as_bytes()).await.expect("opened");
-            let (mut call, _) = listener.accept().await.expect("the call");
-            let asked = request(&mut call).await;
-            assert!(asked.contains("m1") && asked.starts_with("POST /verbs/session.wait "), "{asked}");
-            call.write_all(answer.as_bytes()).await.expect("answered");
-            drop(call);
+            for (says, answer) in calls {
+                let (mut call, _) = listener.accept().await.expect("the call");
+                let asked = request(&mut call).await;
+                assert!(asked.starts_with("POST /verbs/session.wait ") && asked.contains("m1") == says, "{asked}");
+                call.write_all(answer.as_bytes()).await.expect("answered");
+            }
             // The session's stream stays open until the command gives it up.
             let _ = held.read_to_end(&mut Vec::new()).await;
         }
     };
     let (daemon, agent, read) = (DaemonEndpoint::Local(socket.clone()), agent(), ["m1".to_owned()]);
-    let waiting = async { assert_eq!(news(wait(&daemon, &agent, &read, None).await)["text"], json!("News.")) };
+    let waiting = async {
+        let waited = wait(&daemon, &agent, &read, None).await;
+        let Ok(Waited::News(answer)) = waited else { panic!("no news: {waited:?}") };
+        assert_eq!((&answer["events"][0]["text"], &answer["not_received"]), (&json!("News."), &not_received));
+    };
     tokio::join!(waiting, stand_in);
+}
+
+// Behaviour (#6198): a daemon that takes the connection and never answers does not hold the command
+// past its timeout.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_never_answers_fails_the_wait_at_its_timeout() {
+    let home = tempfile::Builder::new().prefix("fw").tempdir_in("/tmp").expect("a home");
+    let socket = home.path().join("d.sock");
+    let _wedged = tokio::net::UnixListener::bind(&socket).expect("the stand-in's socket");
+    let (daemon, agent) = (DaemonEndpoint::Local(socket), agent());
+    let waiting = wait(&daemon, &agent, &[], Some(Duration::from_secs(30)));
+    let waited = tokio::time::timeout(Duration::from_secs(60), waiting).await.expect("the wait ends");
+    assert!(waited.as_ref().is_err_and(|why| why.contains("did not answer")), "{waited:?}");
 }
 
 /// One request read whole from `stream`.

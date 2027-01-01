@@ -93,7 +93,9 @@ flotilla wait --received host:kiwi/session:outside-7f3a/message:m1
 ```
 
 It waits as the session `flotilla mcp` has from the same shell, known by `CLAUDE_CODE_SESSION_ID` or
-`CODEX_THREAD_ID`, through a restart of the daemon, and for ever unless `--timeout` gives seconds. It
+`CODEX_THREAD_ID`, through a restart of the daemon, and for ever unless `--timeout` gives seconds. A
+restart ends a session with no open convoy and no message waiting: the wait goes on as a new session,
+and a reply to the old one does not reach it. It
 exits 0 with news, 3 with none by the timeout, and 1 or 2 when it fails. It refuses a person at a shell,
 an agent whose harness names no conversation, and a crew, whose messages are typed to it. `flotilla wait
 --for`, which waits for a condition, is going; this form stays.
@@ -101,9 +103,10 @@ an agent whose harness names no conversation, and a crew, whose messages are typ
 | Harness | When a background command ends |
 | --- | --- |
 | Claude Code, in Claude Desktop too | [its result is a new turn](https://code.claude.com/docs/en/goal#background-work-defers-evaluation); in a local session it has [no time limit](https://code.claude.com/docs/en/tools-reference#time-limit-for-background-commands) |
-| Codex | nothing wakes the agent ([openai/codex#32188](https://github.com/openai/codex/issues/32188)). The command can queue a message to its thread as it ends: `flotilla wait; codex queue --thread "$CODEX_THREAD_ID" --message "flotilla has news" --resume` ([`codex queue`](https://learn.chatgpt.com/docs/developer-commands?surface=cli#cli-codex-queue)) |
+| Codex | nothing wakes the agent ([openai/codex#32188](https://github.com/openai/codex/issues/32188)). The command can queue a message to its thread as it ends: `flotilla wait; codex queue --thread "$CODEX_THREAD_ID" --message "flotilla wait ended: read its output" --resume` ([`codex queue`](https://learn.chatgpt.com/docs/developer-commands?surface=cli#cli-codex-queue)) |
 
-The Codex row is from its documentation and source, not from a trial in Codex Desktop. A Codex subagent's
+The Codex row is from its documentation and source, not from a trial in Codex Desktop. `--resume` needs
+Codex's local daemon running, and only warns when it cannot resume the thread. A Codex subagent's
 shell names its own thread, not its root's, so run it from the root thread.
 
 **Nothing is lost.** Being returned is not being received, as a call may be cut off. Until you name an
