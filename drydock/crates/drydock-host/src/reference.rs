@@ -128,6 +128,9 @@ struct ReferenceSettings {
     /// describes, as those on an engine or a host of the user's own do.
     #[serde(default)]
     machine_memory: Option<MachineMemory>,
+    /// The quota its vendor reports, in place of what is counted here.
+    #[serde(default)]
+    quota: Option<Quota>,
     /// What every environment's inspect states of its resources, with its
     /// granted memory as the limit and the fixture's kills for memory.
     #[serde(default)]
@@ -726,6 +729,9 @@ impl UsageOperation for Reference {
 impl QuotaOperation for Reference {
     async fn quota(&self, _: &Credentials) -> Result<Quota> {
         self.check()?;
+        if let Some(quota) = &self.settings.quota {
+            return Ok(quota.clone());
+        }
         let state = self.state.recover();
         let running = state.environments.values().filter(|s| matches!(s.state, Observation::Running)).count();
         Ok(Quota {

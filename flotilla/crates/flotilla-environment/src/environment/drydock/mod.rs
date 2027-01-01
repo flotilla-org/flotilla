@@ -22,7 +22,7 @@ use super::{
 };
 pub use api::ProviderApi;
 use api::{self as wire, ApiError};
-use flotilla_protocol::provider::AgentConnectionReport;
+use flotilla_protocol::provider::{AgentConnectionReport, Room, RoomAsk, VesselAsk};
 use flotilla_resources::HostImageAction;
 use futures::StreamExt;
 use power::DrydockPower;
@@ -434,6 +434,27 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let declared = self.declared.read().expect("declaration lock");
         Some(declared.as_ref()?.declaration.devices.iter().map(|device| device.name.clone()).collect())
     }
+    async fn room(&self, ask: &RoomAsk) -> Room {
+        let asked = async {
+            // Asked for as a provision asks for them, which depends on the offer.
+            let devices = std::iter::once(&ask.vessel).chain(&ask.beside).any(|vessel| !vessel.devices.is_empty());
+            let offer = if devices { Some(self.declaration().await?) } else { None };
+            let beside = |vessel: &VesselAsk| wire::Beside {
+                size: wire::Size { cpus: f64::from(vessel.cpus), memory_bytes: vessel.memory_bytes, disk_bytes: vessel.disk_bytes },
+                devices: offer
+                    .iter()
+                    .flat_map(|offer| vessel.devices.iter().map(|name| device_request(offer, name.clone(), DeviceUse::Work)))
+                    .collect(),
+            };
+            let wire::Beside { size, devices } = beside(&ask.vessel);
+            let request = wire::CanTakeRequest { size, devices, beside: ask.beside.iter().map(beside).collect() };
+            self.api.can_take(&self.instance, &request).await
+        };
+        match asked.await {
+            Ok(told) => room(told),
+            Err(error) => Room::Unknown { reason: api_error(error) },
+        }
+    }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
             Ok(p) => readiness(p.readiness),
@@ -699,6 +720,15 @@ fn resource_observation(backing: &str, resources: &wire::Resources, at: Option<&
 }
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
     wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
+}
+/// What drydockd said, in its words.
+fn room(told: wire::CanTake) -> Room {
+    let reason = told.reason.unwrap_or_default();
+    match told.answer {
+        wire::Answer::Yes => Room::Yes,
+        wire::Answer::No => Room::No { reason, lasting: told.lasting },
+        wire::Answer::Unknown => Room::Unknown { reason },
+    }
 }
 fn readiness(r: wire::Readiness) -> ProviderReadiness {
     match r {

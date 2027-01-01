@@ -792,6 +792,23 @@ path, and runs its processes as the worktree's owner; otherwise it clones in the
 vessel. The id is what the `host-id` file under that host's state directory holds,
 not the host's name. The vessel's status records which, as `storage`.
 
+Admission asks the drydockd of each drydock kind it could choose whether it has room
+([Asking for room](../../drydock/README.md#asking-for-room)), through the host driving it, and waits
+at most 10 seconds for the answer:
+
+- **Yes**: the kind is ranked with the others, by image, cost class and free slots.
+- **No, for now**: it is ranked last, as a capped host with no free slot is, and chosen only when
+  nothing else would do or a start pins it.
+- **No, for good** (the instance has less than the kind's `size`, or forbids what is asked): the kind
+  is refused, pinned or not.
+- **Not known** (the vendor states no limits, nothing answered, or the drydockd or its host is older
+  than the question): it stays a candidate, after those of the same cost that said yes. The
+  provision then decides.
+
+A preview of a start gives drydockd's reason for each. The answer holds nothing, so the vessel can
+still be refused when it is provisioned. `max_vessels` does not enter this choice for a drydock
+kind, though its host still counts the vessels' leases against it.
+
 A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
 that is between turns, waiting for a delivery with no message on its way, and
 whose vessel has run nothing beyond flotilla's own vessel daemons for that long,
@@ -1166,6 +1183,8 @@ counted the same way. Host-direct placements on the daemon's host are not
 capped, though their vessels count in the free-slot figure. Without a cap
 placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
+Placement does not rank a drydock kind by these slots: it asks
+[its drydockd](#drydock-kinds) whether it has room.
 
 #### Units of what a host has few of
 

@@ -1608,6 +1608,12 @@ pub enum CommandAction {
     QuerySessionHanded {
         message: String,
     },
+    /// Asks the host driving the drydock instance `provider` whether it has room for a vessel
+    /// (#6076), answered with [`CommandValue::DrydockRoom`]. The home admitting a convoy asks it.
+    QueryDrydockRoom {
+        provider: String,
+        ask: crate::provider::RoomAsk,
+    },
     /// The person acknowledges a message in one of their role inboxes: their receipt.
     PersonAcknowledge {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1734,6 +1740,7 @@ impl CommandAction {
             Self::InvokeVerb { .. } => "command invoke_verb",
             Self::PersonInbox { .. } => "command person_inbox",
             Self::QuerySessionHanded { .. } => "command query_session_handed",
+            Self::QueryDrydockRoom { .. } => "command query_drydock_room",
             Self::PersonAcknowledge { .. } => "command person_acknowledge",
             Self::PersonAnswer { .. } => "command person_answer",
             Self::ResourceStatusPatch { .. } => "command resource_status_patch",
@@ -1757,6 +1764,7 @@ impl CommandAction {
                 | CommandAction::QueryFleetHealth {}
                 | CommandAction::QueryFulfilmentList {}
                 | CommandAction::QueryImageBuild { .. }
+                | CommandAction::QueryDrydockRoom { .. }
                 | CommandAction::QueryFleetList { .. }
                 | CommandAction::QueryCrewStalls { .. }
                 | CommandAction::QueryBlob { .. }
@@ -1889,6 +1897,7 @@ impl Command {
             CommandAction::InvokeVerb { .. } => "invoke verb",
             CommandAction::PersonInbox { .. } => "list the person's inbox",
             CommandAction::QuerySessionHanded { .. } => "ask whether a session was handed a message",
+            CommandAction::QueryDrydockRoom { .. } => "ask whether a drydock has room for a vessel",
             CommandAction::PersonAcknowledge { .. } => "acknowledge a message",
             CommandAction::PersonAnswer { .. } => "answer a message",
             CommandAction::ResourceStatusPatch { .. } => "patch resource status",
@@ -1924,6 +1933,10 @@ pub enum CommandValue {
         resource_kind: String,
         name: String,
         message: String,
+    },
+    /// What a drydock instance said of its room for a vessel.
+    DrydockRoom {
+        room: crate::provider::Room,
     },
     /// What a verb invoked at its subjects' home came to.
     VerbInvoked {
@@ -2737,6 +2750,9 @@ mod tests {
             CommandValue::WorkflowTemplateApplied { name: "scratch".into() },
             CommandValue::ProjectAdded { name: "my-project".into() },
             CommandValue::ProjectApplied { name: "my-project".into() },
+            CommandValue::DrydockRoom { room: crate::provider::Room::Yes },
+            CommandValue::DrydockRoom { room: crate::provider::Room::No { reason: "0 B free".into(), lasting: false } },
+            CommandValue::DrydockRoom { room: crate::provider::Room::Unknown { reason: "no quota".into() } },
         ];
 
         for result in cases {
