@@ -230,7 +230,7 @@ async fn a_start_that_fails_as_its_vessel_is_made_reads_as_failed() {
     let failed = [(TITLE.to_owned(), Some(Outcome::Failed))];
     assert_eq!(desk.read, [Some("Failed".to_owned())], "its address still says how it ended");
     let (heading, why) = desk.says(workspace);
-    assert_eq!((heading.as_str(), rows(&desk.sidebar)), ("This didn't start", failed.to_vec()));
+    assert_eq!((heading.as_str(), rows(&desk.sidebar)), ("This failed", failed.to_vec()));
     assert!(!why.is_empty() && !why.contains("gives no reason"), "{why}");
 
     // The inbox's row: what failed, then why.

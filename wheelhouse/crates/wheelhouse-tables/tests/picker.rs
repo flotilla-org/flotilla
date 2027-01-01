@@ -9,7 +9,7 @@ use support::*;
 use wheelhouse_core::lifecycle::{Home, Outcome, CLOSE_FINISHED_AFTER_MS};
 use wheelhouse_core::picker::{Choices, ConvoyStart, Form, Origin};
 use wheelhouse_core::presentation::PresentationState;
-use wheelhouse_core::sidebar::{Action, HostEffect, Workspace, ASK_STARTED_AFTER_MS};
+use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::{tab_workspace_id, WorkspaceId};
 
 /// The picker's workspace: a new subjectless one, open and selected.
@@ -72,6 +72,13 @@ fn row(name: &str, readiness: &str) -> Json {
     row["readiness"] = json!(readiness);
     row["host"] = json!("feta");
     row
+}
+
+/// Something else of the fleet changes.
+fn another(fleet: &mut Fleet, readiness: &str) {
+    let mut other = row("other", readiness);
+    other["spec.title"] = json!("Another");
+    fleet.upsert("convoys", json!(["other"]), other);
 }
 
 /// The convoy's row in the sidebar: its workspace, and how it ended.
@@ -140,7 +147,7 @@ fn a_start_that_fails_says_so_in_its_workspace_until_the_person_acts() {
     fleet.sidebar.complete_outcome(asked.remove(0), Some("Failed"), Some(WHY));
 
     let failed = (Some(workspace), Some(Outcome::Failed), Some(WHY.to_owned()));
-    assert_eq!(shown(&fleet, workspace), ("This didn't start".into(), WHY.into(), true));
+    assert_eq!(shown(&fleet, workspace), ("This failed".into(), WHY.into(), true));
     assert_eq!(crew_row(&fleet, "Picker chat"), failed);
     assert_eq!(fleet.sidebar.follow_finished(10 * CLOSE_FINISHED_AFTER_MS), [], "it isn't closed for having failed");
 
@@ -173,21 +180,27 @@ fn a_start_that_fails_says_so_in_its_workspace_until_the_person_acts() {
     assert_eq!(later.sidebar.start_shown(workspace), None);
 }
 
-/// It failed before Wheelhouse was ever told of it.
+/// It failed before its fleet listed it by the address it was started at: a
+/// change to what is listed is when it is asked about, and no clock.
 #[test]
-fn a_start_that_was_never_listed_is_asked_after_by_its_address() {
+fn a_start_that_was_never_listed_is_asked_about_once_its_fleet_lists_something_new() {
     let mut fleet = crewed();
     let workspace = picker(&mut fleet);
     started(&mut fleet, workspace, titled());
+    another(&mut fleet, "provisioning");
     assert_eq!(fleet.sidebar.follow_finished(1), [], "flotilla has yet to take it");
     fleet.sidebar.convoy_start_accepted(workspace);
     assert_eq!(fleet.sidebar.follow_finished(2), [], "it may be about to be listed");
-    assert_eq!(fleet.sidebar.next_finished_close(), Some(2 + ASK_STARTED_AFTER_MS));
-    let asked = reads(&fleet.sidebar.follow_finished(2 + ASK_STARTED_AFTER_MS));
-    // It is under way, and flotilla is asked again.
+    assert_eq!(fleet.sidebar.next_finished_close(), None);
+
+    another(&mut fleet, "ready");
+    let asked = reads(&fleet.sidebar.follow_finished(3));
+    // It is under way, and is asked about when something else changes.
     fleet.sidebar.complete_outcome(asked[0], Some("Active"), None);
     assert_eq!(shown(&fleet, workspace).0, "Starting");
-    let asked = reads(&fleet.sidebar.follow_finished(2 + 2 * ASK_STARTED_AFTER_MS));
+    assert_eq!(fleet.sidebar.follow_finished(4), []);
+    another(&mut fleet, "provisioning");
+    let asked = reads(&fleet.sidebar.follow_finished(5));
     fleet.sidebar.complete_outcome(asked[0], Some("Failed"), Some("no machine took it"));
     assert_eq!(shown(&fleet, workspace).1, "no machine took it");
     assert_eq!(crew_row(&fleet, "Picker chat").1, Some(Outcome::Failed));
@@ -200,8 +213,8 @@ fn a_start_flotilla_says_nothing_of_has_ended_but_not_finished() {
     let workspace = picker(&mut fleet);
     started(&mut fleet, workspace, titled());
     fleet.sidebar.convoy_start_accepted(workspace);
-    fleet.sidebar.follow_finished(1);
-    let asked = reads(&fleet.sidebar.follow_finished(1 + ASK_STARTED_AFTER_MS));
+    another(&mut fleet, "provisioning");
+    let asked = reads(&fleet.sidebar.follow_finished(1));
     fleet.sidebar.complete_outcome(asked[0], None, None);
     assert_eq!(shown(&fleet, workspace), ("This has ended".into(), "flotilla didn't say how it ended.".into(), true));
     assert_eq!(crew_row(&fleet, "Picker chat").1, Some(Outcome::Unsaid));

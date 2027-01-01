@@ -54,7 +54,7 @@ mod finished;
 mod started;
 mod strip;
 use finished::Finished;
-pub use started::{StartShown, ASK_STARTED_AFTER_MS};
+pub use started::StartShown;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -545,8 +545,6 @@ pub struct Sidebar {
     launching: BTreeMap<WorkspaceId, Launching>,
     /// Those whose failed start is being changed.
     changing: BTreeSet<WorkspaceId>,
-    /// Those whose start was seen under way, with no agent up.
-    watched: BTreeSet<WorkspaceId>,
     /// The provider of the row each picker was opened from, where it was one.
     picker_providers: BTreeMap<WorkspaceId, String>,
     /// Why flotilla refused a picker's last start, until it starts again.
@@ -761,6 +759,9 @@ impl Sidebar {
         let changed = self.state.set_provider_stale(provider, stale);
         if changed {
             self.maintain(true);
+            if !stale {
+                self.heard_from(provider);
+            }
         }
         changed
     }
@@ -797,6 +798,9 @@ impl Sidebar {
             self.refresh_content();
         }
         self.follow_started();
+        if let Some(provider) = provider.filter(|_| changed) {
+            self.heard_from(provider);
+        }
     }
 
     fn retain_workspace_paths(&mut self, subjects: &BTreeMap<WorkspaceId, EntityRef>) -> bool {
@@ -972,7 +976,6 @@ impl Sidebar {
             self.picker_providers.remove(&id);
             self.launching.remove(&id);
             self.changing.remove(&id);
-            self.watched.remove(&id);
             self.start_refusals.remove(&id);
             self.following.retain_workspaces(|live| *live != id);
             self.content_changed = self.clock.tick();

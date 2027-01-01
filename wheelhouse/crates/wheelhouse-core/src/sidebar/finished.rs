@@ -24,8 +24,8 @@ pub(super) struct Finished {
     /// The crews whose fleet was asked how they ended, since it was last
     /// connected.
     asked: BTreeSet<EntityRef>,
-    /// When each start flotilla says nothing of is asked about next.
-    pub(super) ask_at: BTreeMap<EntityRef, u64>,
+    /// The starts to ask about, as their provider lists them nowhere.
+    pub(super) unnamed: BTreeSet<EntityRef>,
 }
 
 impl Sidebar {
@@ -84,16 +84,14 @@ impl Sidebar {
             }
         }
         effects.extend(self.close_finished(&due));
-        let asks_at = self.ask_of_started(unix_ms, &mut effects);
-        let closes_at = closes_at.into_iter().chain(asks_at).min();
+        self.ask_of_started(&mut effects);
         self.publish_workspaces();
         self.finished.closes_at = closes_at;
         self.finished.followed = Some((self.revision, self.records_changed));
         effects
     }
 
-    /// When the next finished crew's workspace closes, or a start is asked
-    /// about, by the wall clock, if nothing changes before.
+    /// When the next finished crew's workspace closes, by the wall clock, if nothing changes before.
     pub fn next_finished_close(&self) -> Option<u64> {
         self.finished.closes_at
     }

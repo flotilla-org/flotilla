@@ -4,7 +4,7 @@
 //! start is going is flotilla's to say; here it is only put in words.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Finished, HostEffect, Launching, Pending, Sidebar};
+use super::{HostEffect, Launching, Pending, Sidebar};
 use crate::{
     lifecycle::Outcome,
     picker::ConvoyStart,
@@ -14,12 +14,8 @@ use crate::{
     EntityRef, MetadataValue, WorkspaceId,
 };
 
-/// How long flotilla has to list what it took before it is asked by address.
-pub const ASK_STARTED_AFTER_MS: u64 = 5_000;
-/// How long until it is asked again about a start it said nothing of.
-const ASK_AGAIN_AFTER_MS: u64 = 60_000;
-
-/// How much of a message its workspace shows while it starts.
+/// How much of a message its workspace shows while it starts: a long one
+/// would leave how the start is going out of sight.
 const SHOWN_CHARS: usize = 1_500;
 
 /// What a workspace shows of its start.
@@ -173,12 +169,7 @@ impl Sidebar {
         let standing = self.state.crew_standing(convoy);
         let asking = self.launching.contains_key(&workspace);
         let (heading, detail) = match (asking, standing.outcome) {
-            (false, Some(Outcome::Failed)) => {
-                // Only who watched it start knows that no agent ever ran.
-                let watched = self.watched.contains(&workspace);
-                let heading = if watched { "This didn't start" } else { "This failed" };
-                (heading, standing.why.unwrap_or_else(|| "flotilla gives no reason.".into()))
-            }
+            (false, Some(Outcome::Failed)) => ("This failed", standing.why.unwrap_or_else(|| "flotilla gives no reason.".into())),
             (false, Some(_)) => ("This has ended", "flotilla didn't say how it ended.".into()),
             _ => ("Starting", progress(asking, &standing)),
         };
@@ -203,9 +194,6 @@ impl Sidebar {
         for (&id, entry) in &self.workspaces {
             let Some(convoy) = entry.record.subject().filter(|_| entry.record.started.get().is_some()) else { continue };
             let standing = self.state.crew_standing(convoy);
-            if standing.named && standing.outcome.is_none() {
-                self.watched.insert(id);
-            }
             let over = matches!(standing.outcome, Some(Outcome::Landed | Outcome::Abandoned | Outcome::Finished));
             if !self.launching.contains_key(&id) && (standing.running || over) {
                 done.push(id);
@@ -215,7 +203,6 @@ impl Sidebar {
             let Some(entry) = self.workspaces.get_mut(id) else { continue };
             entry.record.forget_start(&mut self.clock);
             self.changing.remove(id);
-            self.watched.remove(id);
         }
         let started = self.workspaces.values().filter(|entry| entry.record.started.get().is_some());
         let started = started.filter_map(|entry| entry.record.subject().cloned()).collect();
@@ -227,43 +214,35 @@ impl Sidebar {
         }
     }
 
-    /// Ask by its address about each start flotilla took and doesn't list:
-    /// one that failed at once was never listed. Returns when to ask next.
-    pub(super) fn ask_of_started(&mut self, unix_ms: u64, effects: &mut Vec<HostEffect>) -> Option<u64> {
-        let mut next = None::<u64>;
-        let mut asked_of = BTreeMap::new();
+    /// `provider` listed something new, or is read again: each start of it
+    /// that flotilla took and it still doesn't name is to be asked about. One
+    /// that failed at once is only ever listed by its record's address.
+    pub(super) fn heard_from(&mut self, provider: &str) {
         for (id, entry) in &self.workspaces {
             let Some(convoy) = entry.record.subject().filter(|_| entry.record.started.get().is_some()) else { continue };
-            if self.launching.contains_key(id) || self.state.provider_is_stale(&convoy.provider) {
+            if convoy.provider == provider && !self.launching.contains_key(id) && self.state.awaits(convoy) {
+                self.finished.unnamed.insert(convoy.clone());
+                self.finished.followed = None;
+            }
+        }
+    }
+
+    /// Ask by its address about each start [`heard_from`](Self::heard_from)
+    /// found unnamed.
+    pub(super) fn ask_of_started(&mut self, effects: &mut Vec<HostEffect>) {
+        for entity in std::mem::take(&mut self.finished.unnamed) {
+            if !self.state.awaits(&entity) {
                 continue;
             }
-            let after = match (self.state.awaits(convoy), self.state.crew_standing(convoy).outcome) {
-                (true, _) => ASK_STARTED_AFTER_MS,
-                (_, Some(Outcome::Unsaid)) => ASK_AGAIN_AFTER_MS,
-                _ => continue,
-            };
-            asked_of.insert(convoy.clone(), after);
-        }
-        let Finished { ask_at, .. } = &mut self.finished;
-        ask_at.retain(|convoy, _| asked_of.contains_key(convoy));
-        let mut due = vec![];
-        for (convoy, after) in asked_of {
-            let at = ask_at.entry(convoy.clone()).or_insert(unix_ms + after);
-            if *at <= unix_ms {
-                *at = unix_ms + after;
-                due.push(convoy);
-            }
-            next = Some(next.map_or(*at, |next| next.min(*at)));
-        }
-        for entity in due {
-            if self.pending.values().any(|pending| matches!(pending, Pending::Outcome(asked) if *asked == entity)) {
+            let asked = self.pending.values().any(|pending| matches!(pending, Pending::Outcome(asked) if *asked == entity));
+            if asked || self.state.provider_is_stale(&entity.provider) {
+                self.finished.unnamed.insert(entity);
                 continue;
             }
             let request_id = self.request_id();
             self.pending.insert(request_id, Pending::Outcome(entity.clone()));
             effects.push(HostEffect::ReadOutcome { request_id, entity });
         }
-        next
     }
 
     /// What the picker of `workspace` is to be filled with, where it is being

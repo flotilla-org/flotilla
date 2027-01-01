@@ -91,7 +91,7 @@ flotilla refuses gives the picker back with the reason.
 - **If it fails**, the page and the row say so, with flotilla's reason, until the
   person acts. It is never among the ended, nor closed by itself. A failure that
   was not watched, such as one before Wheelhouse last started, is read by the
-  convoy's address, and says "This failed". Where flotilla has no answer, it says
+  convoy's address. Where flotilla has no answer, it says
   that it has ended and that flotilla didn't say how.
 - **Try again** makes the same start, under a new name, in the same workspace.
   **Change something first** gives the picker back with the message and choices
