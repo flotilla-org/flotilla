@@ -7131,8 +7131,9 @@ mod tests {
                 &kind.realisation,
                 None,
                 Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-            );
-            assert_eq!(cost.await.expect("cost"), expected, "{instance} {image}");
+            )
+            .await;
+            assert_eq!(cost.expect("cost"), expected, "{instance} {image}");
         }
     }
 
