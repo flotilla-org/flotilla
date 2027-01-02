@@ -24,6 +24,9 @@ pub struct Field {
     pub description: Option<String>,
     #[serde(default)]
     pub value: Value,
+    /// For a placement: its option's `machine` and `sandbox`, while its value is settled.
+    pub machine: Option<String>,
+    pub sandbox: Option<bool>,
     pub source: Source,
     #[serde(default)]
     pub odds: Vec<Odds>,
@@ -76,6 +79,10 @@ pub struct Offer {
     pub never_drawn: Option<String>,
     /// For a model: the harness that goes with it.
     pub harness: Option<String>,
+    /// For a placement: the machine's own name, and whether the work runs in a sandbox there.
+    /// An older flotilla gives neither.
+    pub machine: Option<String>,
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

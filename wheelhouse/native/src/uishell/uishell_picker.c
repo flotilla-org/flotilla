@@ -880,9 +880,9 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
     { uishell_picker_said(p, push_str8f(scratch.arena, "flotilla refused the start: %S", uishell_sidebar_string(refused)), l->refusal, str8_zero(), str8_lit("picker_refused")); }
-    // Room for a line or two about the sentence, so most leave the rest where it is.
-    p->y = Max(p->y, rest + 2*(l->space_s + l->line));
     if(shown.row_count || shown.options) { uishell_picker_rows(p, &shown); }
+    // Room for a line or two about the sentence, so most leave the rest where it is.
+    else { p->y = Max(p->y, rest + 2*(l->space_s + l->line)); }
     p->y += l->space_l;
 
     WheelhousePickerWord local[] = {

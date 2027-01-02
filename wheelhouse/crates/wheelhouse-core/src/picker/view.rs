@@ -286,12 +286,23 @@ impl Form {
             }
         }
         if let Some((field, row)) = find(PLACEMENT) {
-            // Flotilla's kinds with no sandbox are those that run on the host itself.
-            let held = self.chosen.get(PLACEMENT).and_then(|chosen| chosen.values.first()).cloned().or_else(|| field.text());
-            let bare = held.is_some_and(|kind| kind.starts_with("host-direct"));
-            let text = if row.value == NOT_SET { "a machine yet to be settled".to_owned() } else { row.value.clone() };
-            let longest = longest(field.options.iter().map(|offer| named(field, &offer.value)).chain([text.clone()]));
-            said.extend([Word::plain(if bare { ", on " } else { ", in a sandbox on " }), Word { longest, ..self.word(row, text) }]);
+            let chosen = self.chosen.get(PLACEMENT).and_then(|chosen| chosen.values.first());
+            let (machine, sandbox) = match chosen {
+                Some(chosen) => {
+                    let offer = field.options.iter().find(|offer| offer.value == *chosen);
+                    offer.map_or((None, None), |offer| (offer.machine.clone(), offer.sandbox))
+                }
+                None if row.value == UNKNOWN => (None, None),
+                None => (field.machine.clone(), field.sandbox),
+            };
+            let text = match row.value.as_str() {
+                NOT_SET => "a machine yet to be settled".to_owned(),
+                label => machine.unwrap_or_else(|| label.to_owned()),
+            };
+            let machines = field.options.iter().map(|offer| offer.machine.clone().unwrap_or_else(|| named(field, &offer.value)));
+            let longest = longest(machines.chain([text.clone()]));
+            let on = if sandbox == Some(true) { ", in a sandbox on " } else { ", on " };
+            said.extend([Word { longest: ", in a sandbox on ".to_owned(), ..Word::plain(on) }, Word { longest, ..self.word(row, text) }]);
         }
         said.push(Word::plain("."));
         said

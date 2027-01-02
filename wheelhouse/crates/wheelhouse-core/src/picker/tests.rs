@@ -82,10 +82,18 @@ fn preview(request: &[String]) -> String {
             "placement",
             "Machine",
             match machine {
-                Some(machine) => json!({ "value": machine, "source": { "kind": "request" } }),
-                None => json!({ "value": "on-feta", "source": { "kind": "computed", "reason": "has room" } }),
+                Some(machine) => {
+                    json!({ "value": machine, "machine": if machine == "on-kiwi" { "kiwi" } else { "feta" }, "sandbox": machine != "host-direct-7c1", "source": { "kind": "request" } })
+                }
+                None => {
+                    json!({ "value": "on-feta", "machine": "feta", "sandbox": true, "source": { "kind": "computed", "reason": "has room" } })
+                }
             },
-            json!([{ "value": "on-feta", "label": "feta" }, { "value": "on-kiwi", "label": "kiwi", "refused": "no space" }]),
+            json!([
+                { "value": "on-feta", "label": "feta (docker-crew-image-feta)", "machine": "feta", "sandbox": true },
+                { "value": "host-direct-7c1", "label": "feta (host-direct)", "machine": "feta", "sandbox": false },
+                { "value": "on-kiwi", "label": "kiwi", "machine": "kiwi", "sandbox": true, "refused": "no space" },
+            ]),
         ),
         field(
             "surface",
@@ -350,20 +358,55 @@ fn what_is_not_settled_is_said_so_and_never_guessed() {
     let set = |field: &mut Value, with: &Value| field.as_object_mut().unwrap().extend(with.as_object().unwrap().clone());
     let form = told(|fields| {
         set(named_field(fields, "model"), &unset);
-        set(named_field(fields, "placement"), &unset);
+        set(named_field(fields, "placement"), &json!({ "value": null, "machine": null, "sandbox": null, "source": { "kind": "unset" } }));
     });
-    let said =
-        "Opens [a conversation] here, in [Flotilla], with [usually codex (model not set)], in a sandbox on [a machine yet to be settled].";
+    let said = "Opens [a conversation] here, in [Flotilla], with [usually codex (model not set)], on [a machine yet to be settled].";
     assert_eq!(sentence(&form), said);
-
-    let form = told(|fields| set(named_field(fields, "placement"), &json!({ "value": "host-direct-ab12" })));
-    assert!(sentence(&form).ends_with(", on [host-direct-ab12]."), "a machine's own ground is no sandbox");
 
     let mut form = on("talk", &Memory::default());
     form.choose("model=code", "opus", &Memory::default()).unwrap();
     let request = form.wants().unwrap();
     form.answered(request, Err("no daemon".into()), &Memory::default());
-    assert_eq!(sentence(&form), "Opens […] here, in [Flotilla], with [opus*], in a sandbox on […].");
+    assert_eq!(sentence(&form), "Opens […] here, in [Flotilla], with [opus*], on […].");
+}
+
+#[test]
+fn the_machine_is_said_by_its_own_name_and_a_sandbox_only_where_flotilla_says_so() {
+    let mut form = on("talk", &Memory::default());
+    assert!(sentence(&form).ends_with(", in a sandbox on [feta]."));
+    form.choose("placement", "host-direct-7c1", &Memory::default()).unwrap();
+    assert!(sentence(&form).ends_with(", on [feta*]."), "a machine's own ground is no sandbox, said before flotilla answers");
+    answer(&mut form);
+    assert!(sentence(&form).ends_with(", on [feta*]."));
+    form.toggle_word("placement");
+    let labels: Vec<String> = form.view().menu.unwrap().choices.into_iter().map(|choice| choice.label).collect();
+    assert_eq!(labels, ["feta (docker-crew-image-feta)", "feta (host-direct)", "kiwi"], "its menu tells its two kinds apart");
+
+    let mut older = told(|fields| {
+        let placement = named_field(fields, "placement").as_object_mut().unwrap();
+        placement.retain(|key, _| key != "machine" && key != "sandbox");
+        for offer in placement["options"].as_array_mut().unwrap() {
+            offer.as_object_mut().unwrap().retain(|key, _| key != "machine" && key != "sandbox");
+        }
+    });
+    assert!(sentence(&older).ends_with(", on [feta (docker-crew-image-feta)]."), "an older flotilla's label, and no sandbox claimed");
+    older.choose("placement", "host-direct-7c1", &Memory::default()).unwrap();
+    assert!(sentence(&older).ends_with(", on [feta (host-direct)*]."));
+}
+
+#[test]
+fn an_answer_about_no_workflow_is_not_taken_for_the_one_then_picked() {
+    let mut form = picker();
+    let request = form.wants().unwrap();
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    named_field(document["fields"].as_array_mut().unwrap(), "workflow")["value"] = Value::Null;
+    form.answered(request, Ok(&document.to_string()), &Memory::default());
+    let view = form.view();
+    assert_eq!((picked(&form).as_str(), view.asking, view.ready), ("talk", true, false), "the first offered, not yet said to be ready");
+    let request = form.wants().expect("it is asked about");
+    assert_eq!(flag(&request, "workflow"), Some("talk"));
+    form.answered(request.clone(), Ok(&preview(&request)), &Memory::default());
+    assert!(form.wants().is_none() && form.view().ready);
 }
 
 #[test]
@@ -389,7 +432,7 @@ fn each_value_shows_where_it_comes_from_and_a_draw_never_as_settled() {
     let form = on("talk", &Memory::default());
     assert_eq!(says(&form, "Project"), pair("Flotilla", "the project you were in"));
     assert_eq!(says(&form, "Harness"), pair("Usually codex", "drawn at start: codex 70%, claude-code 30%"));
-    assert_eq!(says(&form, "Machine"), pair("feta", "has room"));
+    assert_eq!(says(&form, "Machine"), pair("feta (docker-crew-image-feta)", "has room"));
     assert_eq!(row(&form, "Title").placeholder, "");
     assert_eq!(row(&form, "Title").source, "the first message, cut short");
 }
@@ -571,7 +614,7 @@ fn a_start_that_would_be_refused_says_so_with_what_mends_it() {
     let mut form = on("talk", &memory);
     assert_eq!(says(&form, "Machine"), pair("kiwi", "from last time"));
     let trouble = &form.view().troubles[0];
-    assert_eq!((trouble.text.as_str(), trouble.fix.as_str()), ("kiwi: no space", "Use feta instead"));
+    assert_eq!((trouble.text.as_str(), trouble.fix.as_str()), ("kiwi: no space", "Use feta (docker-crew-image-feta) instead"));
     assert!(!form.view().ready && form.start("Go").is_err());
 
     let undo = trouble.undo.clone();

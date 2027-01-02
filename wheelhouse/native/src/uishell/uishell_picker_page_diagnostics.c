@@ -61,7 +61,8 @@ uishell_picker_canned_field(Arena *arena, char *name, char *label, String8 value
 }
 
 // `convoy preview` of a fleet with two harnesses, six models, of which one is
-// never drawn and two can't be run, and three machines, of which one is full.
+// never drawn and two can't be run, and three machines, of which one is full
+// and one takes work in a sandbox or on itself.
 internal uint32_t
 uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, WheelhouseText *answer)
 {
@@ -87,7 +88,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   if(!workflow.size) { workflow = str8_lit("talk"); }
   B32 change = str8_match(workflow, str8_lit("change"), 0);
 
-  String8 models[] = {str8_lit("opus"), str8_lit("sonnet"), str8_lit("astra"), str8_lit("fable"), str8_lit("haiku"), str8_lit("lodestar")};
+  String8 models[] = {str8_lit("claude-opus"), str8_lit("claude-sonnet"), str8_lit("codex-default"), str8_lit("claude-fable"), str8_lit("claude-haiku"), str8_lit("lodestar")};
   String8 harnesses[] = {str8_lit("claude-code"), str8_lit("codex")};
   String8 harness_options = {0}, model_options = {0};
   for EachElement(h, harnesses)
@@ -108,7 +109,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   }
   char *of_coder = "'role':'coder','capability':'code'";
   char *harness_source = "'source':{'kind':'draw'},'odds':[{'value':'codex','chance':0.7},{'value':'claude-code','chance':0.3}]";
-  char *model_source = "'source':{'kind':'draw'},'odds':[{'value':'astra','chance':0.7},{'value':'opus','chance':0.3}]";
+  char *model_source = "'source':{'kind':'draw'},'odds':[{'value':'codex-default','chance':0.7},{'value':'claude-opus','chance':0.3}]";
   String8 harness_value = harness, model_value = model;
   if(harness.size) { harness_source = request; }
   if(model.size) { model_source = request; }
@@ -129,7 +130,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
     harness_source = "'source':{'kind':'draw'},'odds':[{'value':'codex','chance':1}]";
     if(!str8_match(model, models[2], 0)) { harness_source = "'source':{'kind':'draw'},'odds':[{'value':'claude-code','chance':1}]"; }
   }
-  B32 full = str8_match(machine, str8_lit("kiwi"), 0);
+  B32 full = str8_match(machine, str8_lit("docker-crew-image-kiwi"), 0);
 
   String8List fields = {0};
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "project", "Project", project.size ? project : str8_lit("flotilla"), request,
@@ -149,13 +150,26 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
     str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "harness", "Harness", harnesses[0], (char *)push_str8f(arena, "%s,'source':{'kind':'project','name':'flotilla'}", of_reviewer).str,
                                                                str8_lit("{'value':'claude-code'},{'value':'codex'}")));
     str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "model", "Model", models[0], (char *)push_str8f(arena, "%s,'source':{'kind':'project','name':'flotilla'}", of_reviewer).str,
-                                                               str8_lit("{'value':'opus'},{'value':'astra'}")));
+                                                               str8_lit("{'value':'claude-opus'},{'value':'codex-default'}")));
   }
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "surface", "Surface", surface.size ? surface : change ? str8_lit("cli") : str8_lit("agent-view"),
                                                              surface.size ? request : "'source':{'kind':'workflow'}", str8_lit("{'value':'cli'},{'value':'agent-view'},{'value':'any'}")));
-  str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "placement", "Machine", machine.size ? machine : str8_lit("feta"),
-    machine.size ? request : "'source':{'kind':'computed','reason':'has room'}",
-    str8_lit("{'value':'feta'},{'value':'b3','label':'b3 (dedicated box)'},{'value':'kiwi','refused':'no free space for another agent'}")));
+  String8 machines[][3] =
+  {
+    {str8_lit("docker-crew-image-feta"), str8_lit("feta (docker-crew-image-feta)"), str8_lit("'machine':'feta','sandbox':true")},
+    {str8_lit("docker-crew-image-b2"), str8_lit("udder (docker-crew-image-b2)"), str8_lit("'machine':'udder','sandbox':true")},
+    {str8_lit("host-direct-7c1"), str8_lit("feta (host-direct)"), str8_lit("'machine':'feta','sandbox':false")},
+    {str8_lit("docker-crew-image-kiwi"), str8_lit("kiwi"), str8_lit("'machine':'kiwi','sandbox':true")},
+  };
+  String8 machine_options = {0}, place = machines[0][2];
+  for EachElement(m, machines)
+  {
+    if(str8_match(machine, machines[m][0], 0)) { place = machines[m][2]; }
+    machine_options = push_str8f(arena, "%S%s{'value':'%S','label':'%S',%S%s}", machine_options, m ? "," : "", machines[m][0], machines[m][1], machines[m][2],
+                                 m == 3 ? ",'refused':'no free space for another agent'" : "");
+  }
+  str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "placement", "Machine", machine.size ? machine : machines[0][0],
+    (char *)push_str8f(arena, "%S,%s", place, machine.size ? request : "'source':{'kind':'computed','reason':'has room'}").str, machine_options));
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "account", "Account", str8_zero(),
     "'role':'coder','source':{'kind':'draw'},'odds':[{'value':'main','chance':0.5},{'value':'second','chance':0.5}]",
     str8_lit("{'value':'main'},{'value':'second'}")));
@@ -184,8 +198,8 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   if(uishell_picker_canned.no_machine)
   {
     str8_list_push(arena, &refusals, str8_lit("{'field':'harness','role':'coder','reason':'no fulfilment kind covers role coder','summary':'No machine here has codex 0.160.0 or newer',"
-      "'details':['feta (docker): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)','feta (host-direct): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)',"
-      "'b3: uncovered `harness:codex>=0.160.0` (observed codex unknown)','kiwi: uncovered `harness:codex>=0.160.0` (observed codex 0.151.2)']}"));
+      "'details':['feta (docker-crew-image-feta): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)','feta (host-direct): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)',"
+      "'udder (docker-crew-image-b2): uncovered `harness:codex>=0.160.0` (observed codex unknown)','kiwi: uncovered `harness:codex>=0.160.0` (observed codex 0.151.2)']}"));
   }
   StringJoin commas = {.sep = str8_lit(",")};
   String8 text = push_str8f(arena, "{'ready':%s,'fields':[%S],'refusals':[%S]}", refusals.node_count ? "false" : "true",
@@ -444,8 +458,8 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   uishell_picker_canned.no_machine = shot == UIShell_PickerShot_NoMachine || shot == UIShell_PickerShot_NoMachineWhy;
   uishell_picker_canned.several = shot == UIShell_PickerShot_Several || shot == UIShell_PickerShot_LongNames;
   uishell_picker_canned.long_names = shot == UIShell_PickerShot_LongNames;
-  char *last_time = shot == UIShell_PickerShot_LastTime ? "{\"model=code\":[\"sonnet\"]}" :
-                    shot == UIShell_PickerShot_CannotStart ? "{\"placement\":[\"kiwi\"]}" : 0;
+  char *last_time = shot == UIShell_PickerShot_LastTime ? "{\"model=code\":[\"claude-sonnet\"]}" :
+                    shot == UIShell_PickerShot_CannotStart ? "{\"placement\":[\"docker-crew-image-kiwi\"]}" : 0;
   B32 ok = uishell_picker_diag_open(d, last_time);
   uishell_picker_diag_frames(d, 3);
   switch(shot)
@@ -459,7 +473,7 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
     case UIShell_PickerShot_ModelPicked: case UIShell_PickerShot_Asking:
     {
       uishell_picker_canned.waiting = shot == UIShell_PickerShot_Asking;
-      return ok && uishell_picker_diag_choose(d, model, str8_lit("opus"));
+      return ok && uishell_picker_diag_choose(d, model, str8_lit("claude-opus"));
     }
     case UIShell_PickerShot_Unreachable:
     {
@@ -480,12 +494,12 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   B32 picks = shot == UIShell_PickerShot_ChoseHarness || shot == UIShell_PickerShot_Clashing || shot == UIShell_PickerShot_Swapped;
   if(!options && !picks) { return ok; }
   ok = ok && uishell_picker_diag_click(d, more);
-  if(shot == UIShell_PickerShot_HarnessMenu) { ok = ok && uishell_picker_diag_choose(d, model, str8_lit("opus")) && uishell_picker_diag_click(d, harness); }
+  if(shot == UIShell_PickerShot_HarnessMenu) { ok = ok && uishell_picker_diag_choose(d, model, str8_lit("claude-opus")) && uishell_picker_diag_click(d, harness); }
   if(!picks) { return ok; }
   ok = ok && uishell_picker_diag_choose(d, harness, str8_lit("claude-code")) && uishell_picker_diag_click(d, more);
   if(shot == UIShell_PickerShot_ChoseHarness) { return ok; }
-  ok = ok && uishell_picker_diag_choose(d, model, str8_lit("opus"));
-  return ok && (shot == UIShell_PickerShot_Clashing ? uishell_picker_diag_click(d, model) : uishell_picker_diag_choose(d, model, str8_lit("astra")));
+  ok = ok && uishell_picker_diag_choose(d, model, str8_lit("claude-opus"));
+  return ok && (shot == UIShell_PickerShot_Clashing ? uishell_picker_diag_click(d, model) : uishell_picker_diag_choose(d, model, str8_lit("codex-default")));
 }
 
 // The sentence under the message box as it reads.
@@ -509,7 +523,7 @@ uishell_picker_diag_sentence(Arena *arena)
 }
 
 // Where the page's boxes are, but for the sentence and what is said of it:
-// those read on as what they say changes.
+// those read on as what they say changes, and the options go with them.
 internal UIShell_DiagPlaces
 uishell_picker_diag_places(Arena *arena)
 {
@@ -517,7 +531,7 @@ uishell_picker_diag_places(Arena *arena)
   UIShell_DiagPlaces places = uishell_diag_places(arena, root);
   UI_Box *rows = uishell_parts_diag_box(str8_lit("###picker_options_card"));
   F32 from = uishell_parts_diag_box(str8_lit("###picker_message_card"))->rect.y1;
-  F32 to = (ui_box_is_nil(rows) ? uishell_parts_diag_box(str8_lit("###picker_terminal_word")) : rows)->rect.y0;
+  F32 to = ui_box_is_nil(rows) ? uishell_parts_diag_box(str8_lit("###picker_terminal_word"))->rect.y0 : inf32();
   for(U64 i = 0; i < places.count; i += 1)
   { if(places.v[i].rect.y0 >= from && places.v[i].rect.y0 < to) { places.v[i].key = ui_key_zero(); } }
   return places;
@@ -539,6 +553,8 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
   }
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   UIShell_DiagPlaces still = uishell_diag_places(scratch.arena, uishell_parts_diag_box(page));
+  F32 gap = uishell_parts_diag_box(str8_lit("###picker_options_card"))->rect.y0 - uishell_parts_diag_box(str8_lit("###picker_more_word"))->rect.y1;
+  if(gap > look.line) { *moved += 1; fprintf(stderr, "  the options are %.0f under the sentence\n", gap); }
   char *opens[] = {"others_chip", "surface_word", "project_word", "model=code_word", "placement_word", "harness=code_setting", "features_setting"};
   for EachElement(i, opens)
   {
@@ -553,13 +569,14 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
   {
     {"surface_word", "A conversation", "what opens"},
     {"project_word", "wheelhouse", "a project"},
-    {"model=code_word", "opus", "a model"},
+    {"model=code_word", "claude-opus", "a model"},
     {"harness=code_setting", "claude-code", "a harness"},
-    {"placement_word", "b3 (dedicated box)", "a machine"},
+    {"placement_word", "udder (docker-crew-image-b2)", "a machine"},
   };
   for EachElement(i, picks) for EachIndex(how, 3)
   {
-    uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
+    B32 option = str8_ends_with(str8_cstring(picks[i].row), str8_lit("_setting"), 0);
+    uishell_picker_diag_state(d, option ? UIShell_PickerShot_NothingChosen : UIShell_PickerShot_Chosen);
     still = uishell_picker_diag_places(scratch.arena);
     char *steps[] = {"picked", "undone"}, *says[] = {"answers", "refuses", "is unreachable"};
     for EachElement(s, steps)
@@ -599,7 +616,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_state(d, UIShell_PickerShot_First);
   PageCheck(uishell_picker_diag_shows(str8_lit("What do you want to talk about?")) && uishell_parts_diag_box(str8_lit("###picker_0_kind"))->flags & UI_BoxFlag_DrawBorder &&
             !(uishell_parts_diag_box(str8_lit("###picker_1_kind"))->flags & UI_BoxFlag_DrawBorder), "it opens with flotilla's default kind picked, asking what that asks");
-  PageCheck(str8_match(uishell_picker_diag_sentence(arena), str8_lit("Opens a conversation here, in flotilla, with usually astra, in a sandbox on feta. More…"), 0),
+  PageCheck(str8_match(uishell_picker_diag_sentence(arena), str8_lit("Opens a conversation here, in flotilla, with usually codex-default, in a sandbox on feta. More…"), 0),
             "one sentence says what will open");
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   PageCheck(d->starts == 0, "nothing starts without a message");
@@ -614,7 +631,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
   PageCheck(uishell_picker_diag_shows(str8_lit("What should change?")), "another kind asks what its workflow asks");
   uishell_picker_diag_state(d, UIShell_PickerShot_LastTime);
-  PageCheck(uishell_picker_diag_shows(str8_lit("What should change?")) && uishell_picker_diag_shows(str8_lit("sonnet")), "it opens with the kind last started here picked, and its choices");
+  PageCheck(uishell_picker_diag_shows(str8_lit("What should change?")) && uishell_picker_diag_shows(str8_lit("claude-sonnet")), "it opens with the kind last started here picked, and its choices");
 
   // What isn't flotilla's answer yet is never said as one.
   uishell_picker_diag_open(d, 0);
@@ -629,7 +646,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Several);
   PageCheck(str8_match(uishell_picker_diag_sentence(arena),
-                       str8_lit("Opens the agents' terminals here, in flotilla, with usually astra as coder and opus (the usual) as reviewer, in a sandbox on feta. More…"), 0),
+                       str8_lit("Opens the agents' terminals here, in flotilla, with usually codex-default as coder and claude-opus (the usual) as reviewer, in a sandbox on feta. More…"), 0),
             "the sentence names each of several agents");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_CannotStart);
@@ -652,9 +669,9 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Swapped);
-  PageCheck(uishell_picker_diag_shows(str8_lit("Changed harness to codex: claude-code does not run astra.")), "a clashing choice is made, and says what it changed");
+  PageCheck(uishell_picker_diag_shows(str8_lit("Changed harness to codex: claude-code does not run codex-default.")), "a clashing choice is made, and says what it changed");
   uishell_picker_diag_click(d, str8_lit("###picker_changed_link"));
-  PageCheck(uishell_picker_diag_shows(str8_lit("opus")) && uishell_picker_diag_shows(str8_lit("claude-code")) && !uishell_picker_diag_shows(str8_lit("astra")), "Undo restores both choices");
+  PageCheck(uishell_picker_diag_shows(str8_lit("claude-opus")) && uishell_picker_diag_shows(str8_lit("claude-code")) && !uishell_picker_diag_shows(str8_lit("codex-default")), "Undo restores both choices");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
   UI_Box *undrawn = uishell_parts_diag_box(str8_lit("###picker_3_line_0"));
@@ -663,17 +680,17 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
   uishell_picker_diag_type(d, str8_lit("Fix the resize"));
   uishell_picker_diag_click(d, start);
-  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")),
+  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("claude-fable")),
             "a model that is never drawn says so, and can be chosen and started");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_ModelPicked);
   {
     String8 model = str8_lit("###picker_model=code_word");
     UI_Box *picked = uishell_parts_diag_box(model), *usual = uishell_parts_diag_box(str8_lit("###picker_placement_word"));
-    PageCheck(str8_match(ui_box_display_string(picked), str8_lit("opus"), 0) && fnt_tag_match(picked->font, rd_font_from_slot(RD_FontSlot_MainSemibold)) && !fnt_tag_match(usual->font, picked->font),
+    PageCheck(str8_match(ui_box_display_string(picked), str8_lit("claude-opus"), 0) && fnt_tag_match(picked->font, rd_font_from_slot(RD_FontSlot_MainSemibold)) && !fnt_tag_match(usual->font, picked->font),
               "a pick is heavier in the sentence than what is flotilla's");
     B32 undone = uishell_picker_diag_choose(d, model, str8_lit("Undo my pick"));
-    PageCheck(undone && uishell_picker_diag_shows(str8_lit("usually astra")), "its menu undoes it, which leaves the model to flotilla");
+    PageCheck(undone && uishell_picker_diag_shows(str8_lit("usually codex-default")), "its menu undoes it, which leaves the model to flotilla");
   }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_ChoseHarness);
@@ -842,10 +859,10 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_canned.texts = 0;
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Unreachable);
-  PageCheck(!uishell_picker_diag_shows(str8_lit("usually astra")) && uishell_picker_diag_shows(str8_lit("…")), "with flotilla unreachable no value is shown");
+  PageCheck(!uishell_picker_diag_shows(str8_lit("usually codex-default")) && uishell_picker_diag_shows(str8_lit("…")), "with flotilla unreachable no value is shown");
   uishell_picker_canned.unreachable = 0;
   uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_link"));
-  PageCheck(uishell_picker_diag_shows(str8_lit("usually astra")), "Try again asks again");
+  PageCheck(uishell_picker_diag_shows(str8_lit("usually codex-default")), "Try again asks again");
 
   //- The fleet out of reach while it starts, and back.
   uishell_picker_diag_state(d, UIShell_PickerShot_Starting);
@@ -871,7 +888,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   {
     struct { char *id; U64 choice; char *says; } words[] =
     {
-      {"surface_word", 1, "a conversation"}, {"project_word", 1, "wheelhouse"}, {"model=code_word", 1, "sonnet"}, {"placement_word", 1, "b3 (dedicated box)"},
+      {"surface_word", 1, "a conversation"}, {"project_word", 1, "wheelhouse"}, {"model=code_word", 1, "claude-sonnet"}, {"placement_word", 1, "udder"},
     };
     for EachElement(i, words)
     {
@@ -945,7 +962,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     }
     d->font_size = 12, d->scale = 1;
     PageCheck(cut == 0, "no label is cut off while its row has room for it");
-    PageCheck(moved == 0, "a menu, a pick, a wait and an answer leave every other box where it was");
+    PageCheck(moved == 0, "the options are close under the sentence, and a menu, a pick, a wait and an answer leave every other box where it was");
   }
 
   //- Every state, light and dark, narrow and wide.

@@ -23,7 +23,7 @@ One column, at most about 660 points wide, from the top:
 3. **The message box**, lighter than the page, with Start in it. It has the
    keys as the page opens, before flotilla has answered too.
 4. **One sentence** that says what will open: "Opens *a conversation* here, in
-   *flotilla*, with *opus (the usual)*, in a sandbox on *feta*. *More…*"
+   *flotilla*, with *claude-opus (the usual)*, in a sandbox on *feta*. *More…*"
 5. **Or just open** a terminal or an empty workspace.
 
 ### The kind picked on opening
@@ -40,11 +40,15 @@ dashboard record, once flotilla takes the start.
 - What opens is flotilla's `surface`. An older flotilla doesn't give one, and
   the sentence then begins "Starts here".
 - "(the usual)" is a model set by the workflow, the project or the fleet. One
-  drawn as it starts is "usually codex", or "either opus or astra". One that
-  isn't set says so, after the harness.
-- Several agents each have their model and role: "opus as coder and usually
-  astra as reviewer". Two that are chosen for together are said together.
-- It says "in a sandbox" unless the work runs on the machine itself.
+  drawn as it starts is "usually codex-default", or "either claude-opus or
+  codex-default". One that isn't set says so, after the harness.
+- Several agents each have their model and role: "claude-opus as coder and
+  usually codex-default as reviewer". Two that are chosen for together are said
+  together.
+- The machine is said by its own name, and "in a sandbox" where flotilla says the
+  work runs in one there. Its menu has flotilla's full label, which tells two
+  ways of one machine apart. An older flotilla gives only the label, and the
+  sentence then says that, and no sandbox.
 - A pick is heavier, with a whole line under it, and its menu begins with "Undo
   my pick".
 - A pick the sentence has no place for is said after it: "Also picked: harness
@@ -52,8 +56,8 @@ dashboard record, once flotilla takes the start.
 - What a choice changed, and what a start would be refused for, come next, with
   their Undo, fix and "Why?". There is room kept for two lines, and for the
   sentence at its longest, so the rest of the page stays where it is.
-- **More…** holds every value the sentence doesn't say. One a workflow needs
-  shows without it.
+- **More…** holds every value the sentence doesn't say, close under it: "Or just
+  open" moves down for them. One a workflow needs shows without it.
 
 ## Who knows what
 

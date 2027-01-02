@@ -358,6 +358,7 @@ impl Form {
     /// that names none.
     fn settle(&mut self, memory: &Memory) {
         let Some(workflows) = self.known.as_ref().and_then(Preview::workflows) else { return };
+        let mut named = false;
         let has = |name: &String| workflows.options.iter().any(|offer| offer.value == *name) || self.usual_workflow.as_ref() == Some(name);
         match &self.workflow {
             Some(held) if has(held) && (!self.unread || self.project_name().is_none()) => return,
@@ -366,13 +367,15 @@ impl Form {
             Some(_) => return self.go(self.project.clone(), None, memory),
             None => {
                 let offered = workflows.options.iter().find(|offer| offer.offered == Some(true));
+                named = workflows.text().is_some();
                 self.usual_workflow = workflows.text().or_else(|| offered.map(|offer| offer.value.clone()));
             }
         }
         let asked = self.workflow.clone().or_else(|| self.usual_workflow.clone());
         self.go(self.project.clone(), asked, memory);
-        // Naming what flotilla took by itself changes nothing else it said.
-        if self.chosen.is_empty() {
+        // Naming what flotilla took by itself changes nothing else it said. Had it taken none, its
+        // answer is about no workflow, and this one is yet to be asked about.
+        if named && self.chosen.is_empty() {
             let request = self.request(None);
             if let Some((answered, _)) = &mut self.answer {
                 *answered = request;
