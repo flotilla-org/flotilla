@@ -2,6 +2,7 @@
 //! the rest is used.
 use kdl::{KdlDocument, KdlNode, KdlValue};
 
+use crate::background::{Background, Fill, Glow, Moving, Part, Sidebar};
 use crate::color::{self, Rgba};
 use crate::{Shape, Side, Tabs};
 
@@ -23,6 +24,15 @@ pub(crate) struct Palette {
     /// The colors the rest follow from. Without them, `colors` is all it has.
     pub start: Option<Start>,
     pub colors: Vec<(String, Rgba)>,
+    pub behind: Behind,
+}
+
+/// A theme's background and its parts, or a palette's, which goes first.
+#[derive(Default)]
+pub(crate) struct Behind {
+    pub background: Option<Background>,
+    /// By Part::ALL's order.
+    pub parts: [Option<Fill>; Part::ALL.len()],
 }
 
 pub(crate) struct Theme {
@@ -32,6 +42,8 @@ pub(crate) struct Theme {
     pub based_on: Option<String>,
     pub palettes: Vec<(Side, Palette)>,
     pub glass: Option<String>,
+    pub sidebar: Option<Sidebar>,
+    pub behind: Behind,
     ground: Option<bool>,
     strip_wide: Option<bool>,
     tabs: Option<Tabs>,
@@ -65,6 +77,38 @@ pub(crate) fn shape_line(shape: &Shape) -> String {
     let measures = [shape.corner, shape.gap, shape.border, shape.rounding, shape.row_padding, shape.section_padding, shape.controls];
     let measures = MEASURES.iter().zip(measures).map(|((name, most), value)| format!(" {name}={:?}", value.clamp(0.0, *most)));
     format!("shape ground={} strip-wide={}{}", shape.ground, shape.strip_wide, measures.collect::<String>())
+}
+
+const GLOW: [(&str, f32); 3] = [("x", 1.0), ("y", 1.0), ("size", 2.0)];
+const THROUGH: [(&str, f32); 2] = [("tint", 1.0), ("blur", 8.0)];
+
+/// `background`'s lines, as they are read.
+fn background_lines(background: &Background, indent: &str) -> String {
+    match background {
+        Background::Wash(glows) => {
+            let glow = |glow: &Glow| {
+                format!("{indent}    glow \"#{:08x}\" x={:?} y={:?} size={:?}\n", color::rgba(glow.color), glow.x, glow.y, glow.size)
+            };
+            format!("{indent}background \"wash\" {{\n{}{indent}}}\n", glows.iter().map(glow).collect::<String>())
+        }
+        Background::Picture(name) => format!("{indent}background \"picture\" {}\n", quoted(name)),
+        Background::Moving(moving) => format!("{indent}background \"moving\" \"{}\"\n", moving.name()),
+    }
+}
+
+/// The lines of a side's sidebar, parts and background.
+pub(crate) fn behind_lines(sidebar: Sidebar, background: Option<&Background>, parts: &[Fill; Part::ALL.len()]) -> String {
+    let mut text = format!("    sidebar \"{}\"\n", sidebar.name());
+    for (part, fill) in Part::ALL.iter().zip(parts) {
+        let name = part.name();
+        match fill {
+            Fill::Solid => {}
+            Fill::Through { tint, blur } => text.push_str(&format!("    part \"{name}\" \"through\" tint={tint:?} blur={blur:?}\n")),
+            Fill::Own(own) => text.push_str(&format!("    part \"{name}\" \"own\" {{\n{}    }}\n", background_lines(own, "        "))),
+        }
+    }
+    text.extend(background.map(|background| background_lines(background, "    ")));
+    text
 }
 
 /// `text` as KDL writes it.
@@ -134,6 +178,8 @@ impl Reader<'_> {
             based_on: node.get("based-on").and_then(|entry| entry.value().as_string()).map(str::to_owned),
             palettes: Vec::new(),
             glass: None,
+            sidebar: None,
+            behind: Behind::default(),
             ground: None,
             strip_wide: None,
             tabs: None,
@@ -143,19 +189,127 @@ impl Reader<'_> {
             match line.name().value() {
                 "palette" => self.palette(line, &mut theme),
                 "shape" => self.shape(line, &mut theme),
-                "tabs" => {
-                    let style = first_text(line).unwrap_or_default();
-                    theme.tabs = Tabs::ALL.into_iter().find(|tabs| tabs.name() == style).or(theme.tabs);
-                    if theme.tabs.is_none_or(|tabs| tabs.name() != style) {
-                        let known = Tabs::ALL.map(Tabs::name).join(", ");
-                        self.problem(Self::at(line), format!("\"{style}\" is no way to draw tabs: use one of {known}."));
-                    }
-                }
+                "tabs" => theme.tabs = self.one_of(line, &Tabs::ALL.map(|of| (of.name(), of)), "way to draw tabs").or(theme.tabs),
+                "sidebar" => theme.sidebar = self.one_of(line, &Sidebar::ALL.map(|of| (of.name(), of)), "sidebar").or(theme.sidebar),
                 "glass" => theme.glass = first_text(line).map(str::to_owned),
+                _ if self.behind(line, &mut theme.behind) => {}
                 _ => self.not_known(line, "in a theme"),
             }
         }
         Some(theme)
+    }
+
+    /// What a line's text names, of those there are. None, and reported as no
+    /// `what`, for another.
+    fn one_of<T: Copy>(&mut self, node: &KdlNode, known: &[(&str, T)], what: &str) -> Option<T> {
+        let name = first_text(node).unwrap_or_default();
+        let found = known.iter().find(|(known, _)| *known == name).map(|(_, of)| *of);
+        if found.is_none() {
+            let known: Vec<_> = known.iter().map(|(name, _)| *name).collect();
+            self.problem(Self::at(node), format!("\"{name}\" is no {what}: use one of {}.", known.join(", ")));
+        }
+        found
+    }
+
+    /// The numbers of a line by `known`, each with the most it may be.
+    fn numbers<const N: usize>(&mut self, node: &KdlNode, known: [(&str, f32); N]) -> [Option<f32>; N] {
+        let mut found = [None; N];
+        for entry in node.entries() {
+            let Some(name) = entry.name().map(|name| name.value()) else { continue };
+            let Some(n) = known.iter().position(|(known, _)| *known == name) else {
+                self.problem(entry.span().offset(), format!("This version has no \"{name}\" in a {}.", node.name().value()));
+                continue;
+            };
+            let most = known[n].1;
+            found[n] = number(entry.value()).filter(|value| (0.0..=most).contains(value));
+            if found[n].is_none() {
+                self.problem(entry.span().offset(), format!("\"{name}\" is a number from 0 to {most}."));
+            }
+        }
+        found
+    }
+
+    /// Reads a line about what is behind things. False for another.
+    fn behind(&mut self, node: &KdlNode, behind: &mut Behind) -> bool {
+        match node.name().value() {
+            "background" => behind.background = self.background(node).or(behind.background.take()),
+            "part" => self.part(node, behind),
+            _ => return false,
+        }
+        true
+    }
+
+    fn background(&mut self, node: &KdlNode) -> Option<Background> {
+        let texts: Vec<&str> = node.entries().iter().filter_map(|entry| entry.value().as_string()).collect();
+        let name = texts.get(1).copied().unwrap_or_default();
+        match self.one_of(node, &["wash", "picture", "moving"].map(|kind| (kind, kind)), "background")? {
+            "wash" => {
+                let lines = node.children().map(KdlDocument::nodes).unwrap_or_default();
+                let glows: Vec<Glow> = lines.iter().filter_map(|line| self.glow(line)).collect();
+                if glows.is_empty() {
+                    self.problem(Self::at(node), "A wash needs a glow.".to_owned());
+                }
+                (!glows.is_empty()).then_some(Background::Wash(glows))
+            }
+            "picture" => {
+                // Nothing of a theme's reaches outside the folder it is in.
+                let beside = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':']);
+                if !beside {
+                    self.problem(Self::at(node), "A picture is the name of a file beside the theme's.".to_owned());
+                }
+                beside.then(|| Background::Picture(name.to_owned()))
+            }
+            _ => {
+                let found = Moving::ALL.into_iter().find(|moving| moving.name() == name);
+                if found.is_none() {
+                    let known = Moving::ALL.map(Moving::name).join(", ");
+                    self.problem(Self::at(node), format!("\"{name}\" is no moving background: use one of {known}."));
+                }
+                found.map(Background::Moving)
+            }
+        }
+    }
+
+    fn glow(&mut self, node: &KdlNode) -> Option<Glow> {
+        if node.name().value() != "glow" {
+            self.not_known(node, "in a wash");
+            return None;
+        }
+        let Some(color) = first_text(node).and_then(color::parse) else {
+            self.problem(Self::at(node), "\"glow\" needs a color, as \"#rrggbb\" or \"#rrggbbaa\".".to_owned());
+            return None;
+        };
+        let [x, y, size] = self.numbers(node, GLOW);
+        Some(Glow { color: color::linear(color), x: x.unwrap_or(0.5), y: y.unwrap_or(0.5), size: size.unwrap_or(0.5) })
+    }
+
+    fn part(&mut self, node: &KdlNode, behind: &mut Behind) {
+        let Some(part) = self.one_of(node, &Part::ALL.map(|of| (of.name(), of)), "part") else { return };
+        let texts: Vec<&str> = node.entries().iter().filter_map(|entry| entry.value().as_string()).collect();
+        let lines = node.children().map(KdlDocument::nodes).unwrap_or_default();
+        let fill = match texts.get(1).copied().unwrap_or_default() {
+            "solid" => Fill::Solid,
+            "through" => {
+                let [tint, blur] = self.numbers(node, THROUGH);
+                Fill::Through { tint: tint.unwrap_or(0.0), blur: blur.unwrap_or(0.0) }
+            }
+            "own" => {
+                let mut own = Behind::default();
+                for line in lines {
+                    if line.name().value() != "background" {
+                        self.not_known(line, "in a part");
+                        continue;
+                    }
+                    self.behind(line, &mut own);
+                }
+                let Some(background) = own.background else {
+                    return self.problem(Self::at(node), format!("A \"{}\" of its own needs a background.", part.name()));
+                };
+                Fill::Own(background)
+            }
+            other => return self.problem(Self::at(node), format!("A part is solid, through or own, not \"{other}\".")),
+        };
+        behind.parts[part as usize] = Some(fill);
     }
 
     fn palette(&mut self, node: &KdlNode, theme: &mut Theme) {
@@ -165,7 +319,11 @@ impl Reader<'_> {
             _ => return self.problem(Self::at(node), "A palette is \"dark\" or \"light\".".to_owned()),
         };
         let (mut panel, mut text, mut accent, mut colors) = (None, None, None, Vec::new());
+        let mut behind = Behind::default();
         for line in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+            if self.behind(line, &mut behind) {
+                continue;
+            }
             let name = line.name().value();
             let texts: Vec<&str> = line.entries().iter().filter_map(|entry| entry.value().as_string()).collect();
             let value = texts.last().and_then(|text| color::parse(text));
@@ -197,7 +355,7 @@ impl Reader<'_> {
             _ => return self.problem(Self::at(node), "A palette needs a panel, a text and an accent color.".to_owned()),
         };
         theme.palettes.retain(|(of, _)| *of != side);
-        theme.palettes.push((side, Palette { start, colors }));
+        theme.palettes.push((side, Palette { start, colors, behind }));
     }
 
     fn shape(&mut self, node: &KdlNode, theme: &mut Theme) {

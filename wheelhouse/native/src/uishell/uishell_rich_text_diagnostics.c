@@ -2796,8 +2796,9 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
     if(box->transparency != 0) { dr_push_transparency(box->transparency); }
     if(box->flags & UI_BoxFlag_DrawBackground)
     {
-      R_Rect2DInst *inst = dr_rect(box->rect, box->background_color, 0, 0, 1.f);
-      for EachIndex(c, Corner_COUNT) { inst->corner_radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
+      F32 radii[Corner_COUNT] = {0};
+      for EachIndex(c, Corner_COUNT) { radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
+      uishell_fill_draw(box->fill, box->rect, box->background_color, 0, radii, 0, 1.f);
     }
     if(box->flags & UI_BoxFlag_DrawText)
     {

@@ -89,7 +89,7 @@ struct vertexInput_0
 };
 
 
-#line 10 "rect.slang"
+#line 12 "rect.slang"
 struct RectUniforms_0
 {
     float2 viewport_size_1;
@@ -108,7 +108,7 @@ struct KernelContext_0
 };
 
 
-#line 38
+#line 40
 struct V2P_0
 {
     float4 position_1;
@@ -123,39 +123,39 @@ struct V2P_0
 };
 
 
-#line 38
+#line 40
 [[vertex]] vs_main_Result_0 vs_main(vertexInput_0 _S3 [[stage_in]], uint vid_1 [[vertex_id]], RectUniforms_0 constant* u_1 [[buffer(0)]])
 {
 
-#line 38
+#line 40
     thread KernelContext_0 kernelContext_0;
 
-#line 38
+#line 40
     (&kernelContext_0)->u_0 = u_1;
 
-#line 54
+#line 56
     float2 pct_0 = corner_pct_0(vid_1);
     float _S4 = pct_0.x;
 
-#line 55
+#line 57
     float shear_0;
 
-#line 55
+#line 57
     if(_S4 > 0.5f)
     {
 
-#line 55
+#line 57
         shear_0 = _S3.style_0.w;
 
-#line 55
+#line 57
     }
     else
     {
 
-#line 55
+#line 57
         shear_0 = 0.0f;
 
-#line 55
+#line 57
     }
     float _S5 = pct_0.y;
 
@@ -169,34 +169,34 @@ struct V2P_0
 
     thread float2 texcoord_2 = float2(mix(_S3.src_rect_0.x, _S3.src_rect_0.z, _S4), mix(_S3.src_rect_0.y, _S3.src_rect_0.w, _S5)) / (&kernelContext_0)->u_0->texture_size_0;
 
-#line 66
+#line 68
     bool _S7;
     if(((&kernelContext_0)->u_0->sample_is_surface_0) > 0.5f)
     {
 
-#line 67
+#line 69
         _S7 = ((&kernelContext_0)->u_0->surface_flip_y_0) > 0.5f;
 
-#line 67
+#line 69
     }
     else
     {
 
-#line 67
+#line 69
         _S7 = false;
 
-#line 67
+#line 69
     }
 
-#line 67
+#line 69
     if(_S7)
     {
         texcoord_2.y = 1.0f - texcoord_2.y;
 
-#line 67
+#line 69
     }
 
-#line 72
+#line 74
     thread V2P_0 out_0;
     (&out_0)->position_1 = ndc_from_points_0(xformed_0, (&kernelContext_0)->u_0->viewport_size_1);
     (&out_0)->texcoord_1 = texcoord_2;
@@ -209,37 +209,37 @@ struct V2P_0
     (&out_0)->omit_texture_1 = _S3.style_0.z;
     V2P_0 _S8 = out_0;
 
-#line 82
+#line 84
     thread vs_main_Result_0 _S9;
 
-#line 82
+#line 84
     (&_S9)->position_0 = _S8.position_1;
 
-#line 82
+#line 84
     (&_S9)->texcoord_0 = _S8.texcoord_1;
 
-#line 82
+#line 84
     (&_S9)->sdf_sample_pos_0 = _S8.sdf_sample_pos_1;
 
-#line 82
+#line 84
     (&_S9)->tint_0 = _S8.tint_1;
 
-#line 82
+#line 84
     (&_S9)->corner_radius_0 = _S8.corner_radius_1;
 
-#line 82
+#line 84
     (&_S9)->rect_half_size_0 = _S8.rect_half_size_1;
 
-#line 82
+#line 84
     (&_S9)->border_thickness_0 = _S8.border_thickness_1;
 
-#line 82
+#line 84
     (&_S9)->softness_0 = _S8.softness_1;
 
-#line 82
+#line 84
     (&_S9)->omit_texture_0 = _S8.omit_texture_1;
 
-#line 82
+#line 84
     return _S9;
 }
 

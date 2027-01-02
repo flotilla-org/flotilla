@@ -215,6 +215,7 @@ WM_Key_COUNT,
 #define wm_reduce_motion WM_HOOK_NAME(reduce_motion)
 #define wm_reduce_transparency WM_HOOK_NAME(reduce_transparency)
 #define wm_increase_contrast WM_HOOK_NAME(increase_contrast)
+#define wm_on_battery WM_HOOK_NAME(on_battery)
 #define WM_HookDecls \
 internal B32 wm_init(CmdLine *cmdln);\
 internal WM_SystemInfo * wm_get_system_info(void);\
@@ -275,6 +276,7 @@ internal B32 wm_quit_finished(void);\
 internal B32 wm_reduce_motion(void);\
 internal B32 wm_reduce_transparency(void);\
 internal B32 wm_increase_contrast(void);\
+internal B32 wm_on_battery(void);\
 /* WM_HookDecls */
 #define WM_HookFields \
 WM_SystemInfo * (*get_system_info)(void);\
@@ -335,6 +337,7 @@ B32 (*quit_finished)(void);\
 B32 (*reduce_motion)(void);\
 B32 (*reduce_transparency)(void);\
 B32 (*increase_contrast)(void);\
+B32 (*on_battery)(void);\
 /* WM_HookFields */
 #define WM_HookTableInit(prefix) \
 wm_##prefix##_get_system_info,\
@@ -395,6 +398,7 @@ wm_##prefix##_quit_finished,\
 wm_##prefix##_reduce_motion,\
 wm_##prefix##_reduce_transparency,\
 wm_##prefix##_increase_contrast,\
+wm_##prefix##_on_battery,\
 /* WM_HookTableInit */
 #endif
 C_LINKAGE_BEGIN

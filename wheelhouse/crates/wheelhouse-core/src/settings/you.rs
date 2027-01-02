@@ -13,6 +13,8 @@ use crate::FastHashMap;
 const HEADER: &str = "// What you've changed in Wheelhouse. Anything not here has its default.\n";
 const SHORTCUTS: &str = "shortcuts";
 const THEME_COLOR: &str = "theme_color";
+/// What `background` and `background_moves` were, as one setting.
+const WELCOME_BACKGROUND: &str = "welcome_background";
 /// Past this many a file isn't a hand-edited one with slips in it.
 const MOST_MISTAKES: usize = 64;
 
@@ -75,6 +77,26 @@ pub struct Old<'a> {
     pub shortcuts: &'a [(&'a str, Chord)],
 }
 
+/// What the older `welcome_background` says in the settings there are now.
+pub fn from_welcome_background(value: &str) -> impl Iterator<Item = (&'static str, &str)> {
+    let (still, kind) = value.strip_prefix("still:").map_or((false, value), |kind| (true, kind));
+    let known = find("user", "background").is_some_and(|setting| !kind.is_empty() && setting.choices.iter().any(|(name, _)| *name == kind));
+    let still = (known && still).then_some(("background_moves", "0"));
+    known.then_some(("background", kind)).into_iter().chain(still)
+}
+
+/// Takes the older line's place with what it says, unless the person has
+/// changed the newer one. The file has it at the next save.
+fn carry_over(doc: &mut KdlDocument) {
+    let old = doc.nodes().iter().position(|node| node.name().value() == WELCOME_BACKGROUND);
+    let Some(at) = old else { return };
+    let value = doc.nodes()[at].entries().first().and_then(|entry| entry.value().as_string()).unwrap_or_default().to_owned();
+    remove(doc, at);
+    if doc.get("background").is_none() {
+        from_welcome_background(&value).for_each(|(name, value)| set(doc, name, Some(value)));
+    }
+}
+
 impl You {
     pub fn new(platform: Platform) -> Self {
         Self::with_defaults(platform, DEFAULTS)
@@ -109,6 +131,7 @@ impl You {
         self.stored = text.map(str::to_owned);
         let (doc, mut problems, text) = read(text.unwrap_or(HEADER));
         self.doc = doc;
+        carry_over(&mut self.doc);
         self.derive(&mut problems, &text);
         problems.sort_by_key(|problem| problem.line);
         self.problems = problems;
@@ -236,6 +259,10 @@ impl You {
     /// What differs from the defaults in the old settings. A default shortcut
     /// they lack comes back: they can't say whether it was removed or is newer.
     pub(super) fn import(&mut self, old: &Old, is_default: impl Fn(&str, &str) -> bool) {
+        let welcome = old.settings.iter().filter(|(name, _)| *name == WELCOME_BACKGROUND);
+        for (name, value) in welcome.flat_map(|(_, value)| from_welcome_background(value)) {
+            self.set(name, Some(value));
+        }
         for (name, value) in old.settings {
             let value = match find("user", name) {
                 Some(setting) if setting.part == Part::You => canonical(setting, value),

@@ -3,12 +3,16 @@
 //!
 //! A theme says how things look, never what they mean, and holds no rules for
 //! drawing. A client asks [`Themes::resolve`] by name and draws what it gets.
+mod background;
 mod color;
 mod file;
 
+pub use background::{Background, Fill, Glow, Moving, Part, READABLE, Seen, Sidebar, contrast, tint};
 pub use color::{Linear, Rgba, linear, luminance, parse, rgba};
 pub use file::Problem;
-use file::{Palette, Theme};
+use file::{Behind, Palette, Theme};
+
+use std::array;
 
 /// The themes that come with the crate. The first is the default: it answers
 /// what another leaves out.
@@ -103,6 +107,11 @@ pub struct Resolved {
     pub shape: Shape,
     /// How floating surfaces are drawn; empty for the client's own choice.
     pub glass: String,
+    pub sidebar: Sidebar,
+    /// What is behind the window; None for the ground alone.
+    pub background: Option<Background>,
+    /// What each part is made of, by Part::ALL's order.
+    pub parts: [Fill; Part::ALL.len()],
 }
 
 /// A theme's side, as a list names it.
@@ -215,8 +224,7 @@ impl Themes {
         pick.expect("the default theme has two sides")
     }
 
-    /// A theme, then those it is based on, then the default; and whether it
-    /// is based on itself.
+    /// A theme, then those it is based on; and whether it is based on itself.
     fn line<'a>(&'a self, theme: &'a Theme) -> (Vec<&'a Theme>, bool) {
         let mut line = vec![theme];
         let mut round = false;
@@ -227,11 +235,17 @@ impl Themes {
             }
             line.push(base);
         }
+        (line, round)
+    }
+
+    /// The same, and then the default theme, which answers what they don't.
+    fn full_line<'a>(&'a self, theme: &'a Theme) -> Vec<&'a Theme> {
+        let (mut line, _) = self.line(theme);
         let default = self.default_theme();
         if !line.iter().any(|seen| std::ptr::eq(*seen, default)) {
             line.push(default);
         }
-        (line, round)
+        line
     }
 
     fn based_on(&self, theme: &Theme) -> Option<&Theme> {
@@ -246,7 +260,7 @@ impl Themes {
     /// A theme's sides, each with its label: its own palettes, else those of
     /// what it is based on.
     fn sides<'a>(&'a self, theme: &'a Theme) -> Vec<(String, Side, &'a Palette)> {
-        let from = self.line(theme).0.into_iter().find(|theme| !theme.palettes.is_empty());
+        let from = self.full_line(theme).into_iter().find(|theme| !theme.palettes.is_empty());
         let palettes = from.map(|theme| theme.palettes.as_slice()).unwrap_or_default();
         let label = |side: Side| if palettes.len() == 1 { theme.name.clone() } else { format!("{} ({})", theme.name, side.label()) };
         palettes.iter().map(|(side, palette)| (label(*side), *side, palette)).collect()
@@ -299,9 +313,21 @@ impl Themes {
             found.push(Color { tags: "ground menu_bar background".to_owned(), linear: ground });
         }
 
-        let (line, _) = self.line(theme);
+        let line = self.full_line(theme);
         let glass = line.iter().find_map(|theme| theme.glass.clone()).unwrap_or_default();
-        Some(Resolved { colors: found, shape: file::shape(&line), glass })
+        // Not the default's where it isn't named: a theme written before there
+        // were backgrounds keeps its look.
+        let (named, _) = self.line(theme);
+        let behind: Vec<&Behind> = named.iter().flat_map(|theme| theme.behind(side)).collect();
+        let part = |n: usize| behind.iter().find_map(|behind| behind.parts[n].clone()).unwrap_or_default();
+        Some(Resolved {
+            colors: found,
+            shape: file::shape(&line),
+            glass,
+            sidebar: named.iter().find_map(|theme| theme.sidebar).unwrap_or_default(),
+            background: behind.iter().find_map(|behind| behind.background.clone()),
+            parts: array::from_fn(part),
+        })
     }
 
     /// Whether a new theme can be called `name`: no theme is, nor the file it
@@ -357,6 +383,7 @@ impl Themes {
         if !resolved.glass.is_empty() {
             text.push_str(&format!("    glass {}\n", file::quoted(&resolved.glass)));
         }
+        text.push_str(&file::behind_lines(resolved.sidebar, resolved.background.as_ref(), &resolved.parts));
         text.push_str("}\n");
         Some(text)
     }
@@ -375,6 +402,14 @@ impl Themes {
             });
             file.problems.iter().cloned().chain(bases).map(|problem| (file.name.as_str(), problem))
         })
+    }
+}
+
+impl Theme {
+    /// What it says is behind things on `side`: its palette's first.
+    fn behind(&self, side: Side) -> impl Iterator<Item = &Behind> {
+        let palette = self.palettes.iter().find(|(of, _)| *of == side).map(|(_, palette)| &palette.behind);
+        palette.into_iter().chain([&self.behind])
     }
 }
 

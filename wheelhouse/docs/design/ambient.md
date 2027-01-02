@@ -1,9 +1,10 @@
 # Local Mac dashboard image lease
 
-The optional receiver draws in Getting Started and the empty root panel.
-The dashboard stays plain by default. On Mac, choose a built-in background in Settings → Welcome Background.
-See the [miniature gallery and checks](miniatures.md). A launcher can
-override that preference for one run or supply an external image grant.
+On a Mac, a trusted launcher can send the picture drawn behind the window, in
+place of a [built-in one](miniatures.md).
+`uishell_ambient.c` receives it and `uishell_background.c` draws it. The
+built-in ones are drawn on every platform; a launcher's grant goes before the
+person's setting for one run.
 See [theme and backend direction](theme-backgrounds.md) for proposed extensions. The lease experiment
 requires a trusted local launcher. Wheelhouse does not launch the publisher.
 

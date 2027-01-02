@@ -508,6 +508,13 @@ w32_wm_popup_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
   return result;
 }
 
+internal B32
+w32_wm_battery_read(void)
+{
+  SYSTEM_POWER_STATUS status = {0};
+  return GetSystemPowerStatus(&status) && status.ACLineStatus == 0;
+}
+
 internal void
 w32_wm_popups_hide_floating(void)
 {
@@ -751,6 +758,17 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
       }break;
       
+      // Every top-level window hears it; only the first finds it changed.
+      case WM_POWERBROADCAST:
+      {
+        if(wParam == PBT_APMPOWERSTATUSCHANGE && w32_wm_state->power_watched)
+        {
+          B32 now = w32_wm_battery_read();
+          if(now != w32_wm_state->on_battery) { w32_wm_state->on_battery = now; wm_send_wakeup_event(); }
+        }
+        result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+      }break;
+
       case WM_WTSSESSION_CHANGE:
       {
         switch(wParam)
@@ -2244,4 +2262,15 @@ wm_increase_contrast(void)
 {
   HIGHCONTRASTW high_contrast = {sizeof(high_contrast)};
   return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high_contrast), &high_contrast, 0) && (high_contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+internal B32
+wm_on_battery(void)
+{
+  if(!w32_wm_state->power_watched)
+  {
+    w32_wm_state->power_watched = 1;
+    w32_wm_state->on_battery = w32_wm_battery_read();
+  }
+  return w32_wm_state->on_battery;
 }

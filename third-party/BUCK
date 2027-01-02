@@ -13743,7 +13743,11 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "10",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["png"],
+    features = [
+        "jpeg",
+        "png",
+        "webp",
+    ],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
@@ -13755,9 +13759,12 @@ third_party.rust_library(
     deps = [
         ":bytemuck-1",
         ":byteorder-lite-0.1",
+        ":image-webp-0.2",
         ":moxcms-0.8",
         ":num-traits-0.2",
         ":png-0.18",
+        ":zune-core-0.5",
+        ":zune-jpeg-0.5",
     ],
 )
 
@@ -13803,6 +13810,7 @@ third_party.rust_library(
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23171,6 +23179,7 @@ third_party.rust_library(
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -40674,6 +40683,99 @@ third_party.rust_library(
         ":futures-core-0.3",
         ":futures-io-0.3",
     ],
+)
+
+http_archive(
+    name = "zune-core-0.5.6.crate",
+    sha256 = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a",
+    size_bytes = 32987,
+    strip_prefix = "zune-core-0.5.6",
+    urls = ["https://static.crates.io/crates/zune-core/0.5.6/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "zune-core-0.5",
+    srcs = [":zune-core-0.5.6.crate"],
+    crate = "zune_core",
+    crate_root = "zune-core-0.5.6.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "zune_core",
+        "CARGO_CRATE_NAME": "zune_core",
+        "CARGO_MANIFEST_DIR": "zune-core-0.5.6.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Core utilities for image processing in the zune family of crates",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "zune-core",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/etemesi254/zune-image",
+        "CARGO_PKG_RUST_VERSION": "1.75.0",
+        "CARGO_PKG_VERSION": "0.5.6",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "5",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
+    name = "zune-jpeg-0.5.19.crate",
+    sha256 = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15",
+    size_bytes = 231830,
+    strip_prefix = "zune-jpeg-0.5.19",
+    urls = ["https://static.crates.io/crates/zune-jpeg/0.5.19/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "zune-jpeg-0.5",
+    srcs = [":zune-jpeg-0.5.19.crate"],
+    crate = "zune_jpeg",
+    crate_root = "zune-jpeg-0.5.19.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "zune_jpeg",
+        "CARGO_CRATE_NAME": "zune_jpeg",
+        "CARGO_MANIFEST_DIR": "zune-jpeg-0.5.19.crate",
+        "CARGO_PKG_AUTHORS": "caleb <etemesicaleb@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "A fast, correct and safe jpeg decoder",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "zune-jpeg",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg",
+        "CARGO_PKG_RUST_VERSION": "1.77.1",
+        "CARGO_PKG_VERSION": "0.5.19",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "5",
+        "CARGO_PKG_VERSION_PATCH": "19",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "neon",
+        "scaled",
+        "std",
+        "x86",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":zune-core-0.5"],
 )
 
 http_archive(

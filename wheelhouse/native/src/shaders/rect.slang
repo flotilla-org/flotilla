@@ -4,6 +4,8 @@
 // - Corner radius, border and softness scale with the transform, as the rect
 //   does, so scaled content looks the same, only larger.
 // - Group opacity multiplies coverage once (alpha), never colour too.
+// - Omitting part of the texture puts that share of the tint over it, as one
+//   layer: an edge or a fade of the two together leaves no seam.
 // - Zero softness gives a hard edge; smoothstep never sees an empty range.
 import common;
 
@@ -86,7 +88,7 @@ V2P vs_main(uint vid : SV_VertexID, Instance inst)
 float4 fs_main(V2P in) : SV_Target
 {
   float4 albedo = 1.0;
-  if(in.omit_texture < 0.5)
+  if(in.omit_texture < 1.0)
   {
     float4 s = t_color.Sample(s_color, in.texcoord);
     float4 raw = u.texture_sample_channel_map[0] * s.x + u.texture_sample_channel_map[1] * s.y +
@@ -126,6 +128,10 @@ float4 fs_main(V2P in) : SV_Target
   }
 
   float4 result = albedo * in.tint;
+  if(in.omit_texture > 0.0 && in.omit_texture < 1.0)
+  {
+    result.rgb = lerp(albedo.rgb, in.tint.rgb, in.omit_texture);
+  }
   result.a *= u.opacity * corner_t * border_t;
   return result;
 }

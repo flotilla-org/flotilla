@@ -8,6 +8,8 @@
 
 #include <X11/keysym.h>
 #include <X11/keysymdef.h>
+#include <linux/netlink.h>
+#include <sys/socket.h>
 
 ////////////////////////////////
 //~ rjf: EWMH _NET_WM_MOVERESIZE directions
@@ -26,5 +28,8 @@ internal WM_Key lnx_wm_key_from_keysym(U32 keysym, B32 *right_sided);
 internal int lnx_wm_moveresize_code_from_border(Rng2F32 window_rect, F32 edge, F32 title_bar_thickness, B32 maximized, B32 in_client_area, Vec2F32 pos);
 internal WM_Cursor lnx_wm_cursor_from_moveresize_code(int code, WM_Cursor otherwise);
 internal void lnx_wm_open_in_browser(String8 url);
+// A battery discharges and no mains supplies power. `wake` is called, from
+// another thread, when that changes; the first call's is kept.
+internal B32 lnx_wm_on_battery(VoidProc *wake);
 
 #endif // LINUX_WM_SHARED_H

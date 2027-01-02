@@ -219,6 +219,7 @@ WM_HookTable:
   {reduce_motion                                `B32` `void` ` `}
   {reduce_transparency                          `B32` `void` ` `}
   {increase_contrast                            `B32` `void` ` `}
+  {on_battery                                   `B32` `void` ` `}
 }
 
 ////////////////////////////////
