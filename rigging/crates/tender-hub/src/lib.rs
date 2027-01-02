@@ -26,5 +26,5 @@ pub use joins::{Act, Why, unkept};
 pub use log::{Event, Role, Short};
 pub use message::{JOINED, LIMIT, MAX_DATA, NotUnderstood, cost};
 pub use place::{MAX_EACH, MAX_GREETING, Place, Standing};
-pub use settings::{Settings, Vouched};
+pub use settings::{Settings, Vouched, secret};
 pub use talk::{Answer, Ask, HEARD, Hello, MAX_KEYS, MAX_WATCHED, Refused, Row, STILL_THERE, Tell};

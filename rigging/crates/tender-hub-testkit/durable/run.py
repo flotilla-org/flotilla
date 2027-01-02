@@ -22,11 +22,16 @@ def main():
     for name in ("--workerd", "--package", "--cases"):
         parser.add_argument(name, required=True, type=pathlib.Path)
     args = parser.parse_args()
+    cases = str(args.cases.resolve())
+    secret, homes = subprocess.run([cases, "settings"], check=True, capture_output=True, text=True).stdout.splitlines()
+    variables = {"HUB_SECRET": secret, "FIRST_HOMES": homes}
     with tempfile.TemporaryDirectory() as directory:
-        config = lay_out(pathlib.Path(directory), args.package, HERE / "entry.mjs", "hub", "Place")
+        config = lay_out(pathlib.Path(directory), args.package, HERE / "entry.mjs", "hub", "Place", variables)
         with open(pathlib.Path(directory) / "log", "w+") as log:
-            with Runtime(args.workerd.resolve(), config, log) as runtime:
-                failed = subprocess.run([str(args.cases.resolve()), runtime.address]).returncode
+            failed = 0
+            for part in ("first", "again"):
+                with Runtime(args.workerd.resolve(), config, log) as runtime:
+                    failed = failed or subprocess.run([cases, part, runtime.address]).returncode
             if failed:
                 log.seek(0)
                 print("\nworkerd said:\n" + log.read()[-8000:])

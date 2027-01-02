@@ -10,7 +10,9 @@ repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
 futures-util = {workspace = true, features = ["sink"]}
 tender-hub = {workspace = true}
-tokio = {workspace = true, features = ["macros", "net", "rt"]}
+tender-protocol = {workspace = true}
+tender-types = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "macros", "net", "rt"]}
 tokio-tungstenite = {workspace = true, features = ["handshake"]}
 
 [[bin]]

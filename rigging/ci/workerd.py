@@ -6,11 +6,12 @@ import subprocess
 import urllib.request
 
 
-def configuration(package, storage, module, object_class):
+def configuration(package, storage, module, object_class, variables):
     """workerd's configuration, for a file beside `package`. The first module is the main one."""
     scripts = ["entry.mjs", f"{module}.js"] + sorted(p.relative_to(package).as_posix() for p in package.glob("snippets/**/*.js"))
     files = [(name, "esModule") for name in scripts] + [(f"{module}_bg.wasm", "wasm")]
     modules = ", ".join(f"(name = {json.dumps(name)}, {kind} = embed {json.dumps(f'{package.name}/{name}')})" for name, kind in files)
+    texts = "".join(f", (name = {json.dumps(name)}, text = {json.dumps(text)})" for name, text in variables.items())
     return f"""using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -24,18 +25,18 @@ const tested :Workerd.Worker = (
   compatibilityDate = "2026-09-26",
   durableObjectNamespaces = [(className = "{object_class}", uniqueKey = "{module}", enableSql = true)],
   durableObjectStorage = (localDisk = "storage"),
-  bindings = [(name = "{object_class.upper()}", durableObjectNamespace = "{object_class}")],
+  bindings = [(name = "{object_class.upper()}", durableObjectNamespace = "{object_class}"){texts}],
 );
 """
 
 
-def lay_out(directory, package, entry, module, object_class):
+def lay_out(directory, package, entry, module, object_class, variables={}):
     """Puts what workerd needs in `directory`, as it embeds only what is there, and gives its configuration."""
     (directory / "storage").mkdir()
     shutil.copytree(package, directory / "package")
     shutil.copy(entry, directory / "package" / "entry.mjs")
     config = directory / "config.capnp"
-    config.write_text(configuration(directory / "package", directory / "storage", module, object_class))
+    config.write_text(configuration(directory / "package", directory / "storage", module, object_class, variables))
     return config
 
 
