@@ -115,6 +115,13 @@ between groups and an empty group left out:
 - **The row says how it went:** Sending… in its status's place, and a refusal
   with its reason on lines under the row, until its × or the next run. A
   refusal whose row is gone is a notice.
+- **A finished crew that something holds open** (sidebar-rules.md, 15) has the
+  ways out in place of Remove from sidebar, which wouldn't ask: among the
+  openings, Go to the terminal something runs in ("Go to htop"), and last,
+  Close “coder” anyway… for each held workspace. That one asks where the menu
+  was, and says what closing stops: a program Wheelhouse runs itself ends, and
+  one in a Cleat daemon's session goes on. The row of the held workspace's own
+  subject offers the same.
 - The server's verbs are read when a menu first opens, never for a row or a
   frame. Until they are there the menu says it is waiting, or why the fleet
   can't be reached.

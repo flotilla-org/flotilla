@@ -36,6 +36,10 @@ struct UIShell_SidebarNode
   // How the finished crew it stands for ended, in the row's words.
   WheelhouseText outcome;
   WheelhouseText why;
+  // What keeps that crew open, and, for the group of them, what Close all does
+  // in its button's words; empty where there is nothing to say.
+  WheelhouseText held;
+  WheelhouseText close_all;
   // What its close control offers (WHEELHOUSE_CLOSE_*), as the core says.
   uint32_t close;
   uint32_t collapsed;
@@ -83,6 +87,7 @@ struct UIShell_SidebarIntent
   String8 key;
   WheelhouseEntity entity;
   String8 name;
+  WheelhouseWorkspaceId workspace;
 };
 #include "uishell/uishell_row_menu.h"
 
@@ -265,12 +270,17 @@ struct UIShell_CatalogCard
   WheelhouseCardInfo info;
 };
 
-typedef struct UIShell_OwnTerminal
+typedef struct UIShell_OwnTerminal UIShell_OwnTerminal;
+struct UIShell_OwnTerminal
 {
+  UIShell_OwnTerminal *next;
   RD_ViewAddress view;
+  UIShell_WorkspaceId workspace;
+  String8 slot;
   B32 runs;
-}
-UIShell_OwnTerminal;
+  String8 runs_name;
+  B32 stops;
+};
 
 struct UIShell_SidebarState
 {
@@ -537,8 +547,7 @@ struct UIShell_SidebarState
   // The person's own terminals, and whether each ran when the core was last
   // told which workspaces something still runs in.
   Arena *own_terminals_arena;
-  UIShell_OwnTerminal *own_terminals;
-  U64 own_terminal_count;
+  UIShell_OwnTerminal *first_own_terminal, *last_own_terminal;
   // Workspace arrangements and Slots in the core (uishell_workspace_store.c):
   // each workspace's arrangement as last committed or followed; the config
   // gen, arrangement version, content revision and revision count last
@@ -872,7 +881,7 @@ uishell_sidebar_release(UIShell_SidebarState *state)
     if(state->reorder_arena) { arena_release(state->reorder_arena); state->reorder_arena = 0; }
     if(state->observed_arena) { arena_release(state->observed_arena); state->observed_arena = 0; }
     if(state->own_terminals_arena) { arena_release(state->own_terminals_arena); state->own_terminals_arena = 0; }
-    state->own_terminals = 0; state->own_terminal_count = 0;
+    state->first_own_terminal = state->last_own_terminal = 0;
     if(state->home_arena) { arena_release(state->home_arena); state->home_arena = 0; }
     if(state->group_claim_arena) { arena_release(state->group_claim_arena); state->group_claim_arena = 0; }
     if(state->groups_claim_arena) { arena_release(state->groups_claim_arena); state->groups_claim_arena = 0; }
@@ -1057,7 +1066,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .acting = v.acting, .refusal = v.refusal, .outcome = v.outcome, .why = v.why, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .acting = v.acting, .refusal = v.refusal, .outcome = v.outcome, .why = v.why, .held = v.held, .close_all = v.close_all, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -1267,46 +1276,61 @@ uishell_sidebar_workdirs(Arena *arena, UIShell_ControlledSplit *split)
 internal String8 uishell_store_setting(CFG_Node *node, String8 key);
 internal B32 uishell_store_user_key_valid(String8 key);
 
-// A terminal whose program isn't known to have exited counts as running.
-internal B32
-uishell_sidebar_terminal_runs(RD_ViewAddress view)
+// Reads what runs in a terminal of the person's. One whose program isn't known
+// to have exited, or to be a shell waiting at its prompt, counts as running.
+internal void
+uishell_sidebar_own_terminal_read(Arena *arena, UIShell_OwnTerminal *own)
 {
-  UIShell_TerminalViewState *tv = rd_view_state_from_view__existing(view)->user_data;
-  U32 program = tv ? uishell_terminal_program_state(tv, 0) : CLEAT_PROGRAM_UNKNOWN;
-  return program != CLEAT_PROGRAM_EXITED && program != CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN;
+  UIShell_TerminalViewState *tv = rd_view_state_from_view__existing(own->view)->user_data;
+  cleat_session *session = tv ? uishell_terminal_session(tv) : 0;
+  U32 program = session ? cleat_session_program_state(session, 0) : CLEAT_PROGRAM_UNKNOWN;
+  own->runs = program != CLEAT_PROGRAM_EXITED && program != CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN && !cleat_session_at_prompt(session);
+  own->runs_name = str8_zero();
+  // A program this process hosts ends with its last View; a daemon's goes on.
+  own->stops = !session || tv->shared->attachment->route.in_process;
+  U8 name[256];
+  size_t size = 0;
+  if(own->runs && session && cleat_session_running(session, name, sizeof(name), &size)) { own->runs_name = push_str8_copy(arena, str8(name, size)); }
 }
 
-// Tells the core which workspaces a terminal of the person's own (a "u:"
-// slot) still runs in.
+// Tells the core which terminals of the person's own (a "u:" slot) something
+// runs in.
 internal void
 uishell_sidebar_observe_running(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
 {
   Temp scratch = scratch_begin(0, 0);
-  WheelhouseWorkspaceId *running = push_array(scratch.arena, WheelhouseWorkspaceId, split->inventory.count);
-  U64 count = 0;
   if(!state->own_terminals_arena) { state->own_terminals_arena = arena_alloc(); }
-  arena_clear(state->own_terminals_arena);
-  state->own_terminals = 0; state->own_terminal_count = 0;
+  Arena *arena = state->own_terminals_arena;
+  arena_clear(arena);
+  state->first_own_terminal = state->last_own_terminal = 0;
+  U64 count = 0;
   for(UIShell_MaterializedWorkspace *w = split->inventory.first; w; w = w->next)
   {
     RD_Arrangement *arrangement = rd_arrangement_live(w->mount.owner);
-    B32 runs = 0;
     for(RD_ArrangementPanel *p = arrangement->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(arrangement->root, p))
     {
       for(RD_ArrangementTab *tab = p->first_tab; tab; tab = tab->next)
       {
         CFG_Node *view = rd_cfg_from_view(tab->view);
-        if(!str8_match(view->string, str8_lit("terminal"), 0) ||
-           !uishell_store_user_key_valid(uishell_store_setting(view, str8_lit("slot")))) { continue; }
-        UIShell_OwnTerminal *own = push_array(state->own_terminals_arena, UIShell_OwnTerminal, 1);
-        if(!state->own_terminals) { state->own_terminals = own; }
-        state->own_terminal_count += 1;
+        String8 slot = uishell_store_setting(view, str8_lit("slot"));
+        if(!str8_match(view->string, str8_lit("terminal"), 0) || !uishell_store_user_key_valid(slot)) { continue; }
+        UIShell_OwnTerminal *own = push_array(arena, UIShell_OwnTerminal, 1);
         own->view = tab->view;
-        own->runs = uishell_sidebar_terminal_runs(tab->view);
-        runs |= own->runs;
+        own->workspace = w->workspace_id;
+        own->slot = push_str8_copy(arena, slot);
+        uishell_sidebar_own_terminal_read(arena, own);
+        SLLQueuePush(state->first_own_terminal, state->last_own_terminal, own);
+        count += own->runs;
       }
     }
-    if(runs) { running[count++] = uishell_sidebar_workspace(w->workspace_id); }
+  }
+  WheelhouseRunningInput *running = push_array(scratch.arena, WheelhouseRunningInput, count);
+  U64 at = 0;
+  for(UIShell_OwnTerminal *own = state->first_own_terminal; own; own = own->next)
+  {
+    if(!own->runs) { continue; }
+    running[at++] = (WheelhouseRunningInput){.workspace = uishell_sidebar_workspace(own->workspace), .slot = uishell_sidebar_text(own->slot),
+                                             .name = uishell_sidebar_text(own->runs_name), .stops = own->stops};
   }
   char *error = 0;
   B32 ok = wheelhouse_observe_running(state->core, running, count, &error);
@@ -1319,13 +1343,19 @@ uishell_sidebar_observe_running(UIShell_SidebarState *state, UIShell_ControlledS
 internal void
 uishell_sidebar_follow_own_terminals(UIShell_SidebarState *state, RD_WindowState *ws)
 {
-  B32 changed = 0;
-  for(U64 i = 0; !changed && i < state->own_terminal_count; i++)
-  { changed = state->own_terminals[i].runs != uishell_sidebar_terminal_runs(state->own_terminals[i].view); }
-  if(!changed) { return; }
   Temp scratch = scratch_begin(0, 0);
-  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
-  uishell_sidebar_observe_running(state, &split);
+  B32 changed = 0;
+  for(UIShell_OwnTerminal *own = state->first_own_terminal; !changed && own; own = own->next)
+  {
+    UIShell_OwnTerminal now = {.view = own->view};
+    uishell_sidebar_own_terminal_read(scratch.arena, &now);
+    changed = now.runs != own->runs || (now.runs && (now.stops != own->stops || !str8_match(now.runs_name, own->runs_name, 0)));
+  }
+  if(changed)
+  {
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
+    uishell_sidebar_observe_running(state, &split);
+  }
   scratch_end(scratch);
 }
 
@@ -1867,10 +1897,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     state->initialized = 1;
     char *error = 0;
     // A host requires exactly the ABI it was built against.
-    if(wheelhouse_abi_version() != 30)
+    if(wheelhouse_abi_version() != 31)
     {
       Temp scratch = scratch_begin(0, 0);
-      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 30 is required; this library has ABI %u",
+      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 31 is required; this library has ABI %u",
         (U32)wheelhouse_abi_version()));
       scratch_end(scratch);
       return state;
@@ -2794,7 +2824,7 @@ uishell_sidebar_request_close(UIShell_SidebarState *state, UIShell_SidebarIntent
 {
   if(state->close_arena == 0) { state->close_arena = arena_alloc(); }
   arena_clear(state->close_arena);
-  state->close_request = (UIShell_SidebarIntent){.some = 1, .kind = intent.kind, .key = push_str8_copy(state->close_arena, intent.key),
+  state->close_request = (UIShell_SidebarIntent){.some = 1, .kind = intent.kind, .workspace = intent.workspace, .key = push_str8_copy(state->close_arena, intent.key),
                                                  .entity = uishell_sidebar_card_entity_copy(state->close_arena, intent.entity)};
   rd_request_frame();
 }
@@ -2805,7 +2835,7 @@ uishell_sidebar_close_requested(UIShell_SidebarState *state, RD_WindowState *ws)
   UIShell_SidebarIntent request = state->close_request;
   if(!request.some) { return; }
   state->close_request = (UIShell_SidebarIntent){0};
-  WheelhouseIntent intent = {.kind = request.kind, .key = uishell_sidebar_text(request.key), .entity = request.entity};
+  WheelhouseIntent intent = {.kind = request.kind, .key = uishell_sidebar_text(request.key), .entity = request.entity, .workspace_id = request.workspace};
   if(!uishell_workspace_lifecycle_apply(cfg_node_from_id(ws->cfg_id), &intent)) { uishell_sidebar_say(state, uishell_workspace_lifecycle_refusal); }
 }
 
@@ -3532,7 +3562,8 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
   WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_ROW, 0, state->placement_window);
   node->id.view.key = uishell_placement_copy(state->placement_region);
   node->id.row = uishell_placement_copy(key);
-  node->name = uishell_placement_copy(r->text);
+  // With what holds it open, which it says on lines of its own.
+  node->name = n->held.len ? uishell_placement_copy(push_str8f(ui_build_arena(), "%S / %S", r->text, uishell_sidebar_string(n->held))) : uishell_placement_copy(r->text);
   WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 1);
   props->has_role = 1;
   props->role = n->role;
@@ -3552,7 +3583,6 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
   uishell_placement_annotate(r->row, node, r->selected ? UI_AnnotationFlag_Selected : 0);
 }
 
-#define UIShell_SidebarCloseAll "Close all"
 // While one of its owner's verbs runs on a row.
 #define UIShell_SidebarActing "Sending…"
 
@@ -3572,7 +3602,7 @@ uishell_sidebar_status_width(UIShell_SidebarNode node, B32 header)
   if(header) { return 0; }
   F32 em = ui_top_font_size();
   String8 kind = uishell_sidebar_string(node.entity.kind);
-  String8 words = str8_match(kind, str8_lit(".finished"), 0) ? str8_lit(UIShell_SidebarCloseAll) :
+  String8 words = str8_match(kind, str8_lit(".finished"), 0) ? uishell_sidebar_string(node.close_all) :
                   node.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit(UIShell_SidebarActing) : uishell_sidebar_string(node.outcome);
   if(words.size) { return ceil_f32(fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, words).x + em*0.6f); }
   return em*(uishell_sidebar_has_badge(node) ? 10.f : 1.2f);
@@ -3659,8 +3689,8 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     {
       UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
     }
-    else if(finished) UI_TagF("weak")
-    { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), UIShell_SidebarCloseAll "###close_all_%S", r->key)); }
+    else if(finished && r->node.close_all.len) UI_TagF("weak")
+    { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), "%S###close_all_%S", uishell_sidebar_string(r->node.close_all), r->key)); }
     // One that failed and can still be run again isn't faded as an ended one is.
     else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? uishell_meaning_color(str8_lit("bad")) : r->selected ? r->text_color : uishell_quiet_color())
     UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
@@ -4071,12 +4101,12 @@ uishell_sidebar_nav_reveal(UI_Box *body, UI_Box *nav_hot, UI_Box *slot, B32 was,
 
 // What is said under a row of the last of its owner's verbs run on it: why it
 // was refused, until the person has read it, or, for what has no status slot
-// (`slotless`), that it runs.
+// (`slotless`), that it runs. Then what keeps a finished crew open.
 internal String8
 uishell_sidebar_said(UIShell_SidebarNode node, B32 slotless)
 {
   return node.refusal.len ? uishell_sidebar_string(node.refusal) :
-         slotless && node.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit(UIShell_SidebarActing) : str8_zero();
+         slotless && node.acting == WHEELHOUSE_ACTING_PENDING ? str8_lit(UIShell_SidebarActing) : uishell_sidebar_string(node.held);
 }
 
 internal F32

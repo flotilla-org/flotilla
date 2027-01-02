@@ -409,7 +409,7 @@ impl Sidebar {
     /// The menu of a row standing for `entity`, whose owner offers `verbs`.
     /// Built when asked, as the menu opens.
     pub fn row_menu<V>(&self, entity: &EntityRef, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
-        row_menu(self.offers(entity), verbs)
+        row_menu(self.offers(entity), &self.holds_on(entity), verbs)
     }
 
     /// The intent that opens `entity` from the sidebar row at `key`

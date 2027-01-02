@@ -148,6 +148,8 @@ fn from_daemon() -> Vec<DaemonMessage> {
         rows: 24,
         epoch: Some(3),
         protocol: VERSION,
+        at_prompt: true,
+        running: Some("make".into()),
     };
     let daemon = DirectoryDaemon {
         generation: None,
@@ -175,7 +177,7 @@ fn from_daemon() -> Vec<DaemonMessage> {
         size_vote: SizeVote::Lapsed,
         limited: true,
     };
-    let older = DirectoryEntry { epoch: None, protocol: 16, session_id: "b".into(), ..entry.clone() };
+    let older = DirectoryEntry { epoch: None, protocol: 16, at_prompt: false, running: None, session_id: "b".into(), ..entry.clone() };
     let channel = 3;
     vec![
         DaemonMessage::Directory(DirectorySnapshot { daemon: Some(daemon), sessions: vec![entry.clone(), older] }),

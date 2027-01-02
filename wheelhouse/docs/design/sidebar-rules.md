@@ -183,8 +183,7 @@ illustrative. They show the shape, not the final grammar.
     - Its workspace closes 4 hours after it was last shown, or after the
       crew finished if that is later (`CLOSE_FINISHED_AFTER_MS`,
       `lifecycle.rs`). The time is kept in the workspace's record. It doesn't
-      close while it is shown, while it or its crew is pinned, or while a
-      terminal the person opened in it still runs.
+      close while it is shown, or while something holds it (below).
     - A crew that failed can be run again while its fleet lists it, so it
       hasn't finished: it stays in the list. Its row says Failed, and why,
       in its fleet's words (#997). Once its fleet drops it, it has finished
@@ -197,8 +196,28 @@ illustrative. They show the shape, not the final grammar.
     - Crews of one project with the same name, such as the attempts at a
       standing role, are told apart by the number of their launch:
       "governor #5973".
-    - Close all closes the group's workspaces, the one shown included. It
-      leaves open those pinned or with such a terminal, and says which.
+    - A workspace on a crew's path is **held** while something runs in a
+      terminal the person opened in it, while it or its crew is pinned, while
+      what the person started in it didn't start, or where it belongs to
+      something under the crew that hasn't finished (wheelhouse#1017). A
+      shell waiting at its prompt with nothing running under it holds
+      nothing. Cleat tells that apart; where it can't, or is too old to say,
+      the shell counts as running.
+    - A held crew's row says so before anything is clicked, on lines under
+      it: what holds it, and in which workspace ("htop is running in
+      “coder”"). The lines stay until that is no longer true.
+    - Close all closes every crew of the group whose row says nothing holds
+      it, with all its workspaces, the one shown included. A crew with one
+      held workspace is left whole. The button says how many it closes when
+      that isn't all of them ("Close 2 of 3"), and isn't there when it would
+      close none. One function in the core (`holds`, `sidebar/finished.rs`)
+      decides the lines, the button, what it closes and the row's menu.
+    - The row's menu has the ways out of each hold: go to the terminal, or
+      close the workspace anyway, which asks first
+      ([A row's menu](sidebar-headers.md#a-rows-menu)).
+    - A crew whose own workspace isn't open, but one under it is, has a row
+      only as that one's parent. The row is dimmed, as any such parent's is
+      (6), and goes when that workspace closes.
 
 ### Later, not yet
 

@@ -21,7 +21,7 @@ use stream::{apply_list, list_ops};
 pub use stream::{ListOp, SubscriptionId, UnknownSubscription};
 
 use crate::lifecycle::{CloseKind, Outcome};
-use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section, VerbRun};
+use crate::presentation::{Closes, Content, PlacementNode, PresentationState, Role, Section, VerbRun};
 use crate::sidebar::{ActivationError, Snapshot};
 use crate::template_config::{SectionTable, TemplateVariableDefinition};
 use crate::{DisplayVariableValue, EntityRef, PlacementKey, PlacementLoopKey};
@@ -105,6 +105,13 @@ pub struct NodeContent {
     /// Why the crew it presents failed, on one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What keeps the finished crew it presents open, in which workspace, if
+    /// Close all can't close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// What Close all would close of the group of finished crews it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closes: Option<Closes>,
     /// What its close control offers: none, or detach, destroy or remove
     /// the pin (lifecycle::close_kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +224,8 @@ impl NodeContent {
             verb_run: node.verb_run.clone(),
             outcome: node.outcome,
             why: node.why.clone(),
+            held: node.held.clone(),
+            closes: node.closes,
             close: node.close,
             role: node.role,
             depth: node.depth,
@@ -246,6 +255,8 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.verb_run == b.verb_run
         && a.outcome == b.outcome
         && a.why == b.why
+        && a.held == b.held
+        && a.closes == b.closes
         && a.close == b.close
         && a.role == b.role
         && a.depth == b.depth
