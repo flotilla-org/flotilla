@@ -9,7 +9,8 @@
 //!
 //! A program with no Tender beside it, in a browser or on a phone, reaches one
 //! machine with [`Machine`]: it has a key of its own, and lends a [`Dialer`] for
-//! the streams and a [`Platform`] for the clock and random numbers.
+//! the streams and a [`Platform`] for the clock and random numbers. [`hub`] reaches
+//! machines that can't be dialed themselves.
 //!
 //! A service that publishes uses `TenderControl`, the control API: who this
 //! instance is, what it publishes, and who is behind a connection Tender made
@@ -17,6 +18,7 @@
 
 #[cfg(all(test, target_arch = "wasm32"))]
 mod browser_test;
+pub mod hub;
 mod machine;
 mod publications;
 pub use machine::{Dialed, Dialer, Machine, Platform};

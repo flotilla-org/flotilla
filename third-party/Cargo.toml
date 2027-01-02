@@ -48,6 +48,7 @@ path = "lib.rs"
 "foldhash" = {version = "=0.2.0"}
 "fontique" = {version = "=0.12.0", features = ["fontconfig-dlopen"]}
 "futures" = {version = "=0.3.34"}
+"futures-channel" = {version = "=0.3.34", features = ["sink"]}
 "futures-core" = {version = "=0.3.34"}
 "futures-util" = {version = "=0.3.34", features = ["channel", "io", "sink", "std"]}
 "gethostname" = {version = "=1.1.0"}
@@ -195,7 +196,6 @@ path = "lib.rs"
 "digest" = {version = "=0.10.7", features = ["mac", "oid", "std"]}
 "ed25519" = {version = "=2.2.3", default-features = false, features = ["alloc", "pkcs8", "std"]}
 "form_urlencoded" = {version = "=1.2.3"}
-"futures-channel" = {version = "=0.3.34", features = ["sink"]}
 "futures-executor" = {version = "=0.3.34"}
 "futures-io" = {version = "=0.3.34"}
 "futures-sink" = {version = "=0.3.34"}

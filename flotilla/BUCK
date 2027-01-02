@@ -30338,6 +30338,7 @@ genrule(
         "//rigging:rigging-verbs-srcs",
         "//rigging:rigging-watch-srcs",
         "//rigging:tender-client-srcs",
+        "//rigging:tender-hub-srcs",
         "//rigging:tender-protocol-srcs",
         "//rigging:tender-types-srcs",
         "//:Cargo.lock",
