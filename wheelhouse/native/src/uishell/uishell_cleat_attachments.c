@@ -114,7 +114,6 @@ struct UIShell_CleatViewRef
   B32 closing;   // gives up its role, and gets none
   B32 settled;   // on_screen, as of when it last stayed the same for a while
   U32 requested_role;
-  U64 role_requested_us; // now_time_us
   U16 cols, rows;
   F32 cell_width_px, cell_height_px;
 };
@@ -138,8 +137,7 @@ global UIShell_CleatAttachment *uishell_cleat_attachments = 0;
 global Arena *uishell_cleat_ref_arena = 0;
 global UIShell_CleatViewRef *uishell_cleat_free_refs = 0;
 global U64 uishell_cleat_touch_seq = 0;
-// The clock that what is on screen settles by, for a test to run. What waits on
-// a daemon goes by now_time_us.
+// The clock the times here are on, for a test to run.
 global U64 (*uishell_cleat_clock)(void) = now_time_us;
 // How long the Views on screen must stay the same before they size their
 // terminals: longer than a tab is on screen as someone steps through several.
@@ -411,8 +409,6 @@ internal void
 uishell_cleat_view_request_role(UIShell_CleatViewRef *ref, U32 role, B32 take)
 {
   cleat_view_set_role(ref->view, role, take);
-  // Only a View that didn't drive waits on the grant to.
-  if(!uishell_cleat_role_drives(ref->requested_role)) { ref->role_requested_us = now_time_us(); }
   ref->requested_role = role;
 }
 
@@ -529,7 +525,6 @@ uishell_cleat_view_open(UIShell_CleatViewRef *ref)
   };
   ref->view = cleat_session_open_view(attachment->session, &desc);
   ref->requested_role = role;
-  ref->role_requested_us = now_time_us();
 }
 
 internal void
@@ -698,7 +693,6 @@ uishell_cleat_view_take_control(UIShell_CleatViewRef *ref)
   {
     cleat_view_take_control(ref->view);
     ref->requested_role = CLEAT_ROLE_CONTROLLER;
-    ref->role_requested_us = now_time_us();
   }
 }
 

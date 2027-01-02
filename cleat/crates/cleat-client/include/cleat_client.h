@@ -812,6 +812,9 @@ bool cleat_view_limited(const cleat_view *view);
 /* Whether the view has exclusive control. A role request without take gives it
  * up. Additive export; no ABI version change. */
 bool cleat_view_exclusive(const cleat_view *view);
+/* Whether the view drives, or has asked to and has not been refused: its input
+ * is sent. Additive export; no ABI version change. */
+bool cleat_view_drives(const cleat_view *view);
 bool cleat_view_set_role(cleat_view *view, uint32_t role, bool take);
 bool cleat_view_take_control(cleat_view *view);
 /* The view's window: a controller view votes with it on the grid size. */

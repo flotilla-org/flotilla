@@ -690,6 +690,12 @@ impl Client {
         self.view(channel, view)?.granted_role
     }
 
+    /// Whether what is typed in the view is sent: it drives, or has asked to
+    /// and has not been refused.
+    pub fn drives(&self, channel: u32, view: u32) -> bool {
+        self.view(channel, view).is_some_and(|view| view.granted_role == Some(ChannelRole::Controller) || view.asked_to_drive)
+    }
+
     pub fn role_state(&self, channel: u32, view: u32) -> Option<&RoleState> {
         self.view(channel, view)?.role_state.as_ref()
     }
@@ -785,8 +791,7 @@ impl Client {
         if !any_role && matches!(self.program(channel), Program::Exited(_)) {
             return Err("the session's program has exited; input was not sent".into());
         }
-        let drives = |view: &View| view.granted_role == Some(ChannelRole::Controller) || view.asked_to_drive;
-        if !any_role && !self.view(channel, view).is_some_and(drives) {
+        if !any_role && !self.drives(channel, view) {
             return Err("session is not driving; input was not sent".into());
         }
         let types = match &event {
