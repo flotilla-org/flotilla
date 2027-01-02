@@ -123,11 +123,6 @@ def release_opt_level(level):
     Cargo.toml). It comes after the toolchain's, so it wins."""
     return ["-Copt-level={}".format(level)] if read_config("flotilla", "release", "") == "true" else []
 
-def release_lto():
-    """The flag for a program a release optimizes as one with every crate below it, which makes
-    it smaller (drydock's agent by a quarter) and takes longer to build."""
-    return ["-Clto=fat"] if read_config("flotilla", "release", "") == "true" else []
-
 def sharded_rust_test(name, shards, rustc_flags, run_env, env = {}, target_compatible_with = [], **kwargs):
     """A `rust_test` run as `shards` tests side by side, for one that would
     take too long alone: its binary is built once, as `<name>-binary`, and

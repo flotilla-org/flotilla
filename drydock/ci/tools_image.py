@@ -8,7 +8,6 @@ index (--assemble). Requires Python 3.11+ and Docker Buildx. The output referenc
 never user launch config.
 """
 import argparse
-import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +15,6 @@ import platform as host
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,8 +23,6 @@ PLATFORMS = ["linux/amd64", "linux/arm64"]
 HOST_PLATFORM = "linux/" + {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(host.machine(), host.machine())
 # The static programs (drydock/targets.bzl).
 PROGRAMS = ["drydock-agent", "drydock-init"]
-# The same build of the agent as hosts send it, and its symbols, by the names they are published under.
-SENT = {"drydock-agent": "drydock-agent-packed", "drydock-agent.symbols": "drydock-agent-static-symbols"}
 
 
 def image_name(registry):
@@ -90,60 +86,26 @@ def export(revision, context, root=ROOT):
 OUTPUT = ROOT / "target/tools-image"
 
 
-def build_target(tree, target, out):
-    """Buck2's release build of one of drydock's targets, from `tree`, at `out`."""
+def build_program(tree, name, out):
+    """Buck2's static release build of one of drydock's programs, from `tree`, at `out`."""
     subprocess.run(["buck2/fetch-tools.sh"], cwd=tree, check=True)
     subprocess.run([".tools/bin/buck2", "build", "--materializations", "all", "-c", "flotilla.release=true", "-c", "flotilla.incremental=false",
-                    f"//drydock:{target}", "--out", str(out)], cwd=tree, check=True)
+                    f"//drydock:{name}-static", "--out", str(out)], cwd=tree, check=True)
+    # Every vessel holds these: debug information adds 4 MB to each copy of the agent (#5791).
+    if ".debug_" in subprocess.check_output(["readelf", "--section-headers", "--wide", str(out)], text=True):
+        raise RuntimeError(f"{name} carries debug information")
 
 
-def build_program(tree, name, out):
-    """One of drydock's static programs, without symbols: every vessel holds these."""
-    build_target(tree, f"{name}-static", out)
-    sections = subprocess.check_output(["readelf", "--section-headers", "--wide", str(out)], text=True)
-    if any(section in sections for section in (".debug_info", ".debug_line", ".symtab")):
-        raise RuntimeError(f"{name} carries symbols")
-
-
-def build_programs(tree, context, sent):
-    """The image's programs into `context`, and the agent as it is sent into `sent`."""
+def build_programs(tree, context):
     context.mkdir()
-    sent.mkdir()
     try:
         for name in PROGRAMS:
             build_program(tree, name, context / name)
             (context / name).chmod(0o755)
-        for name, target in SENT.items():
-            build_target(tree, target, sent / name)
-            (sent / name).chmod(0o755 if target.endswith("-packed") else 0o644)
-        # What a packed agent's last 80 bytes say it becomes (rigging/crates/rigging-packed/src/format.rs).
-        becomes = (sent / "drydock-agent").read_bytes()[-64:-32].hex()
-        if becomes != hashlib.sha256((context / "drydock-agent").read_bytes()).hexdigest():
-            raise RuntimeError(f"the packed agent becomes {becomes}, which is not the image's agent")
     finally:
         # The tree is temporary: its daemon would outlive it.
         if (tree / ".tools/bin/buck2").exists():
             subprocess.run([".tools/bin/buck2", "kill"], cwd=tree, check=False)
-
-
-def keep_sent(sent, output, platform):
-    """Leave the packed agent and its symbols beside the image's address, named as a release names them."""
-    name = "drydock-agent-" + platform.replace("/", "-")
-    shutil.copy(sent / "drydock-agent", output / name)
-    with open(sent / "drydock-agent.symbols", "rb") as symbols, gzip.GzipFile(output / f"{name}.symbols.gz", "wb", mtime=0) as packed:
-        shutil.copyfileobj(symbols, packed)
-
-
-def publish_sent(sent, name, agent, platform):
-    """Publish the packed agent and its symbols under the SHA-256 of the agent in the image, which is
-    the fingerprint a running one gives: what the release that ships it, and who reads its crash, have."""
-    fingerprint = hashlib.sha256(agent.read_bytes()).hexdigest()
-    tag = f"{name}:agent-{fingerprint}"
-    try:
-        # A release may ship the one that is there, so it stays, though a newer packer made this one.
-        subprocess.run(["docker", "buildx", "imagetools", "inspect", tag], stdout=subprocess.DEVNULL, check=True)
-    except subprocess.CalledProcessError:
-        subprocess.run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--push", "--tag", tag, str(sent)], check=True)
 
 
 def build_command(context, name, metadata, archive, publish, platform):
@@ -229,16 +191,8 @@ def main():
         tree, context = Path(tmp) / "tree", Path(tmp) / "image"
         tree.mkdir()
         prefix = export(revision, tree)
-        sent = Path(tmp) / "sent"
-        build_programs(tree, context, sent)
+        build_programs(tree, context)
         shutil.copy(tree / prefix / "ci/tools-image/Dockerfile", context)
-        shutil.copy(tree / prefix / "ci/tools-image/agent.Dockerfile", sent / "Dockerfile")
-        keep_sent(sent, output, platform)
-        for path in [context / "drydock-agent", sent / "drydock-agent", output / f"drydock-agent-{platform.replace('/', '-')}.symbols.gz"]:
-            print(f"{platform} {path.parent.name}/{path.name}: {path.stat().st_size} bytes", file=sys.stderr)
-        # Before the image, so that whoever finds the image finds these.
-        if args.publish:
-            publish_sent(sent, name, context / "drydock-agent", platform)
         metadata = output / "metadata.json"
         subprocess.run(build_command(context, name, metadata, output / "tools.oci.tar", args.publish, platform), check=True)
         reference = digest_reference(name, json.loads(metadata.read_text()))

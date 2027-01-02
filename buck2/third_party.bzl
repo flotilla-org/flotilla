@@ -9,7 +9,7 @@ macOS-only crates instead of failing on them.
 
 load("@prelude//rust:cargo_package.bzl", "cargo", "get_reindeer_platforms")
 load("@prelude//utils:selects.bzl", "selects")
-load("//buck2:defs.bzl", "dev_opt_level", "release_opt_level", _buildscript_run = "buildscript_run")
+load("//buck2:defs.bzl", "dev_opt_level", _buildscript_run = "buildscript_run")
 load("//third-party:opt_levels.bzl", "OPT_LEVELS")
 
 def _compatible(platform):
@@ -21,13 +21,7 @@ def _compatible(platform):
         lambda plat: [] if plat == None or plat in platform else ["prelude//:none"],
     )
 
-# The static programs are built for size (RELEASE_MUSL_RUSTC_FLAGS in toolchains/BUCK), but for
-# the crates that do work on every byte of a file: those are small, and slower that way.
-STATIC_SPEED = ["crc32fast", "memchr", "miniz_oxide", "sha2"]
-
 def _opt_level(kwargs):
-    if kwargs.get("env", {}).get("CARGO_PKG_NAME") in STATIC_SPEED:
-        kwargs["rustc_flags"] = kwargs.get("rustc_flags", []) + select({"DEFAULT": [], "prelude//abi:musl": release_opt_level(3)})
     # The dev profile's per-package opt-level (third-party/opt_levels.bzl).
     level = OPT_LEVELS.get(kwargs.get("env", {}).get("CARGO_PKG_NAME"))
     if level != None:

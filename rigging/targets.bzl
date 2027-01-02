@@ -1,6 +1,5 @@
 """Rigging's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
-load("@prelude//:rules.bzl", "rust_binary")
 load("@toolchains//wasm-bindgen:defs.bzl", "wasm32", "wasm_bindgen_package")
 load("//buck2/script_test:defs.bzl", "script_test")
 
@@ -59,26 +58,4 @@ def targets():
         name = "muster-wasm32",
         actual = ":muster[static]",
         platform = "toolchains//wasm32:wasm32",
-    )
-
-    # The program in front of every packed one (crates/rigging-packed), for the host's CPU.
-    # No Cargo target: it has no standard library, so it builds only where a panic aborts.
-    musl = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64")
-    rust_binary(
-        name = "rigging-unpacker-program",
-        default_target_platform = musl if native.host_info().os.is_linux else None,
-        srcs = ["crates/rigging-packed/unpacker/main.rs", "crates/rigging-packed/src/format.rs"],
-        crate = "rigging_unpacker",
-        crate_root = "crates/rigging-packed/unpacker/main.rs",
-        edition = "2024",
-        rustc_flags = ["-Copt-level=s", "-Cpanic=abort", "-Cstrip=symbols", "-Cdebuginfo=0", "-Cdebug-assertions=off", "-Coverflow-checks=off"],
-        deps = ["//third-party:libc", "//third-party:lzma-rust2"],
-        target_compatible_with = ["prelude//os:linux", "prelude//abi:musl"],
-    )
-    native.configured_alias(
-        name = "rigging-unpacker",
-        actual = ":rigging-unpacker-program",
-        platform = musl,
-        target_compatible_with = ["prelude//os:linux"],
-        visibility = ["PUBLIC"],
     )

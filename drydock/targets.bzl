@@ -62,16 +62,12 @@ OPENAPI_WHEELS = [
     ("https://files.pythonhosted.org/packages/6c/03/9f47ac82e023f7ef6f9372acb80e7213f8b3493769530bd09ec0dba1b2ac/pyyaml-6.0.5-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", "33a42822785818bfb7622680a044ac602ff6552c4fd42b126d6ffeee0829e041"),
 ]
 
-RELEASE = read_config("flotilla", "release", "") == "true"
-
 def _wheel(url):
     return url.rpartition("/")[2]
 
 # The programs that run where no C library is known to be: the agent, put into
 # images we do not control, Alpine among them; a Firecracker guest's PID 1; the
 # initramfs builder; and the probe that checks an agent in an image. For the host's CPU (toolchains/musl/BUCK).
-# A release strips each of its symbols. The agent's are kept as drydock-agent-static-symbols: GDB and
-# addr2line read a crash of the one with the other, whose build ID is the same (crates/drydock-agent/README.md).
 STATIC_PROGRAMS = {
     "drydock-agent-static": ":drydock-agent-bin-drydock-agent",
     "drydock-init-static": ":drydock-init-bin-drydock-init",
@@ -79,46 +75,14 @@ STATIC_PROGRAMS = {
     "tools-probe-static": ":drydock-agent-example-tools_probe",
 }
 
-def _packed(name, program):
-    """`program` packed (rigging/crates/rigging-packed): one small file to send, which becomes
-    the program, without its symbols, where it is first run."""
-    genrule(
-        name = name,
-        out = name,
-        cmd = "strip -o $TMP/program $(location {}) && $(exe //rigging:rigging-packed-bin-rigging-pack) $(location //rigging:rigging-unpacker) $TMP/program $OUT".format(program),
-        executable = True,
-        target_compatible_with = ["prelude//os:linux"],
-        visibility = ["PUBLIC"],
-    )
-
 def targets():
     for name, program in STATIC_PROGRAMS.items():
         native.configured_alias(
-            name = name + "-linked",
+            name = name,
             actual = program,
             platform = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64"),
             target_compatible_with = ["prelude//os:linux"],
         )
-        # A debug build keeps its symbols where they are.
-        genrule(
-            name = name,
-            out = name,
-            cmd = ("strip -o $OUT $(location :{}-linked)" if RELEASE else "cp $(location :{}-linked) $OUT").format(name),
-            executable = True,
-            target_compatible_with = ["prelude//os:linux"],
-            visibility = ["PUBLIC"],
-        )
-    genrule(
-        name = "drydock-agent-static-symbols",
-        out = "drydock-agent-static-symbols",
-        cmd = "objcopy --only-keep-debug $(location :drydock-agent-static-linked) $OUT",
-        target_compatible_with = ["prelude//os:linux"],
-        visibility = ["PUBLIC"],
-    )
-
-    # The agent as hosts send it to vessels, and the same of the agent these tests build.
-    _packed("drydock-agent-packed", ":drydock-agent-static")
-    _packed("drydock-agent-packed-test", ":drydock-agent-bin-drydock-agent")
 
     # The tree files the host's commands read: its sources and openapi.json,
     # which scripts/generate.mjs reads from drydock/.

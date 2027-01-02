@@ -21,12 +21,6 @@ import release_agent
 ROOT = Path(__file__).parent
 KEY = "c" * 64
 AGENT = b"\x7fELF the agent"
-SYMBOLS = b"\x7fELF its symbols"
-
-
-def packed(agent):
-    """`agent` packed, as far as anything here reads it: its digest at the end, in the 80-byte trailer."""
-    return b"\x7fELF unpacker" + bytes(16) + hashlib.sha256(agent).digest() + bytes(16) + b"\0rigging-packed1"
 
 
 def digest(content):
@@ -107,17 +101,6 @@ class Registry:
             self.tags[tag] = index
         return f"{self.repository}@{index}"
 
-    def publish_sent(self, agent=AGENT, holds=None):
-        """The packed agent and its symbols, as the publish workflow names them."""
-        layer = io.BytesIO()
-        with tarfile.open(fileobj=layer, mode="w") as archive:
-            for name, content in (("drydock-agent", packed(holds or agent)), ("drydock-agent.symbols", SYMBOLS)):
-                member = tarfile.TarInfo(name)
-                member.size = len(content)
-                archive.addfile(member, io.BytesIO(content))
-        blob = self.put(gzip.compress(layer.getvalue()))
-        self.tags["agent-" + hashlib.sha256(agent).hexdigest()] = self.put(json.dumps({"layers": [{"digest": blob}]}).encode())
-
 
 class ReleaseAgentTests(unittest.TestCase):
     def setUp(self):
@@ -164,16 +147,6 @@ class ReleaseAgentTests(unittest.TestCase):
         for commit in (self.on_main, self.off_main):
             with self.subTest(commit=commit):
                 self.assertEqual(self.run_tool(commit), (0, image, AGENT))
-
-    def test_the_agent_ships_packed_with_its_symbols_beside_the_bundle(self):
-        image = self.registry.publish(tag=f"inputs-{KEY}")
-        self.registry.publish_sent()
-        self.assertEqual(self.run_tool(self.on_main), (0, image, packed(AGENT)))
-        self.assertEqual((self.scratch / "output/drydock-agent.symbols").read_bytes(), SYMBOLS)
-        # One packed from another build is never shipped for it.
-        self.registry.publish_sent(holds=b"\x7fELF another")
-        (self.scratch / "output/drydock-agent").unlink()
-        self.assertEqual(self.run_tool(self.on_main), (1, "", None))
 
     def test_without_an_image_main_is_refused_and_any_other_commit_builds_its_own(self):
         self.assertEqual(self.run_tool(self.on_main), (1, "", None))
@@ -227,11 +200,8 @@ class ReleaseAgentTests(unittest.TestCase):
         promote = importlib.util.module_from_spec(importlib.util.spec_from_loader("lab_fleet_promote", loader))
         loader.exec_module(promote)
         image = self.registry.publish()
-        sent = self.registry.publish(agent=b"\x7fELF sent packed")
-        self.registry.publish_sent(agent=b"\x7fELF sent packed")
         gone = f"{self.registry.repository}@sha256:{'0' * 64}"
-        for reference, agent, promoted in ((image, AGENT, True), (sent, packed(b"\x7fELF sent packed"), True),
-                                           (sent, packed(AGENT), False), (image, b"another build", False), (gone, AGENT, False), (None, AGENT, True)):
+        for reference, agent, promoted in ((image, AGENT, True), (image, b"another build", False), (gone, AGENT, False), (None, AGENT, True)):
             catalog = {"platforms": {validation.GUEST_TARGET: {"files": [
                 {"path": "bin/drydock-agent", "sha256": hashlib.sha256(agent).hexdigest()}]}}}
             if reference:

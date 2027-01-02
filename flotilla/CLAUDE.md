@@ -205,7 +205,6 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `rigging-alloc` (in `rigging/`) | flotillad's global allocator, counting per thread; `flotilla_tracing::allocations` gives the counts to spans, and every named scope in `flotilla_schema::reads` is an operation of its own. `rigging_alloc::held` is what each part holds in memory (`flotilla memory`): a type that keeps data beyond one operation says so there |
 | `rigging-tls` (in `rigging/`) | TLS provider selection and reqwest builders |
 | `rigging-pinned-file` (in `rigging/`) | A large file sent under its SHA-256 (a vessel's agent build): read once for its length and digests, then in small pieces from any place, failing if the file has changed |
-| `rigging-packed` (in `rigging/`) | A vessel's agent build as it is sent: packed behind a small program that puts the agent in its own place where it is first run |
 | `rigging-process` (in `rigging/`) | Command supervision, invocation macros, the one implementation behind runner wrappers (`CommandRewrite`), whole-file replacement (`write_atomic`, `write_atomic_async`), environment variables, filesystem/space probes, scan cache and binary/version detection |
 | `rigging-http-serve` (in `rigging/`) | Axum serving over Unix sockets, accepted connections and loopback TCP: typed caller identity, the token file, and the Host/Origin/cookie-Origin TCP policy around consumer authentication |
 | `rigging-http-client` (in `rigging/`) | Injectable HTTP execution and the reqwest implementation |

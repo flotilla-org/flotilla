@@ -100,8 +100,6 @@ jobs:
         if: env.PUBLISH == 'true'
         run: >-
           python3 ci/tools_image.py --revision "$GITHUB_SHA" --registry "$DRYDOCK_TOOLS_REGISTRY" --publish --platform "linux/${{ matrix.arch }}"
-      - name: The agent as it is sent, in minimal containers on ${{ matrix.arch }}
-        run: python3 ci/test_packed_agent.py "target/tools-image/drydock-agent-linux-${{ matrix.arch }}"
       - name: Stock Ubuntu runtime acceptance on ${{ matrix.arch }}
         if: env.PUBLISH == 'true'
         run: python3 ci/test_tools_runtime.py --arch "${{ matrix.arch }}" "$(cat target/tools-image/platform-${{ matrix.arch }}.txt)"
@@ -109,10 +107,7 @@ jobs:
         if: env.PUBLISH == 'true'
         with:
           name: tools-platform-${{ matrix.arch }}
-          path: |
-            drydock/target/tools-image/platform-${{ matrix.arch }}.txt
-            drydock/target/tools-image/drydock-agent-linux-${{ matrix.arch }}
-            drydock/target/tools-image/drydock-agent-linux-${{ matrix.arch }}.symbols.gz
+          path: drydock/target/tools-image/platform-${{ matrix.arch }}.txt
           if-no-files-found: error
   publish:
     name: 'drydock: publish'
@@ -160,22 +155,20 @@ jobs:
           for arch in amd64 arm64; do
             docker --config "$anonymous" pull "$(cat "target/tools-platform/platform-$arch.txt")"
           done
-      # The host pushes the agent build matching each guest's hello platform, so the release carries
-      # each platform's, packed, beside drydockd as drydock-agent-linux-<arch>. It must be the agent in
-      # the published image, which a vessel may start with: the digest it ends with says which it is.
-      - name: Take each platform's packed agent, of the agent in its published image
+      # The host pushes the agent build matching each guest's hello platform,
+      # so the release carries the exact agent from each published platform
+      # image, installed beside drydockd as drydock-agent-linux-<arch>.
+      - name: Extract each platform's agent from its published image
         run: |
           mkdir -p target/release
           for arch in amd64 arm64; do
             container=$(docker create --platform "linux/$arch" "$(cat "target/tools-platform/platform-$arch.txt")" /opt/drydock/drydock-agent)
-            docker cp "$container:/opt/drydock/drydock-agent" "target/agent-$arch"
+            docker cp "$container:/opt/drydock/drydock-agent" "target/release/drydock-agent-linux-$arch"
             docker rm "$container"
-            packed="target/tools-platform/drydock-agent-linux-$arch"
-            test "$(tail -c 64 "$packed" | head -c 32 | od -An -v -tx1 | tr -d ' \n')" = "$(sha256sum "target/agent-$arch" | cut -d ' ' -f 1)"
-            install -m 0755 "$packed" "target/release/drydock-agent-linux-$arch"
           done
           file target/release/drydock-agent-linux-amd64 | grep -q 'ELF 64-bit LSB.*x86-64'
           file target/release/drydock-agent-linux-arm64 | grep -q 'ELF 64-bit LSB.*ARM aarch64'
+          chmod 0755 target/release/drydock-agent-linux-amd64 target/release/drydock-agent-linux-arm64
       - name: Stamp matching tools into drydock build
         run: echo "DRYDOCK_TOOLS_IMAGE=$(cat target/tools-image/tools-image.txt)" >> "$GITHUB_ENV"
       - name: Test stamped prepare and launch
@@ -199,7 +192,6 @@ jobs:
             drydock/target/release/drydock-host
             drydock/target/release/drydock-agent-linux-amd64
             drydock/target/release/drydock-agent-linux-arm64
-            drydock/target/tools-platform/drydock-agent-linux-*.symbols.gz
       # Last, so a release only ever finds an image that passed everything above.
       - name: Name the image by its inputs
         env:

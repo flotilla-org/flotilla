@@ -417,9 +417,6 @@ impl Client {
     /// `executable` the current agent build for it; the caller chose both
     /// from the prepared form, never from the guest. Returns only a
     /// compatible, confirmed client; callers push configuration afterwards.
-    /// `executable` may be a packed program (`rigging-packed`): the agent
-    /// activates it under its own digest, and the hello awaited is that of the
-    /// agent it puts in its place.
     /// Initial transport/hello errors return immediately; only post-upgrade
     /// reconnects retry. The caller must arrange initial provider readiness.
     ///
@@ -447,7 +444,7 @@ impl Client {
             let mut path = frozen::UpgradePath::connect(open().await?).await?;
             observed.hello(&path.hello);
             path.check_platform(platform)?;
-            let expected = &build.fingerprint;
+            let expected = &build.sha256;
             // Only the build this host wants is confirmed. Another candidate
             // on probation is replaced below by activating the wanted one,
             // and was never installed.
@@ -460,7 +457,7 @@ impl Client {
             path.put(executable, &build).await?;
             // Activation acknowledgement is advisory: re-exec can close the
             // stream before the response arrives. Only the next hello decides.
-            match path.activate(&build.sha256, UPGRADE_DRAIN.min(timeout / 2)).await {
+            match path.activate(expected, UPGRADE_DRAIN.min(timeout / 2)).await {
                 Ok(activated) if !activated.running.is_empty() => {
                     let running: Vec<_> = activated.running.iter().map(|p| format!("{} ({})", p.id, p.program)).collect();
                     tracing::warn!(running = %running.join(", "), "agent processes outlived the upgrade drain and lost their handles");
@@ -982,7 +979,7 @@ impl Client {
     /// That legacy path can go once no published tools image bakes such an
     /// agent.
     async fn put_upgrade(&self, executable: Executable<'_>) -> io::Result<String> {
-        let Build { sha256, length, .. } = executable.build().await?;
+        let Build { sha256, length } = executable.build().await?;
         if !self.hello.features.iter().any(|feature| feature == "uploads") {
             let headers = [("content-type", "application/octet-stream".to_owned())];
             let response = executable.send_from(0, true, |body| self.link.send("PUT", "/upgrade", &headers, body)).await?;

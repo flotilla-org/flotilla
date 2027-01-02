@@ -329,10 +329,7 @@ for _ in {1..50}; do
 done
 [[ -n "$orphan_confirmation_log" ]] || fail 'detached watchdog did not retain a completed rollback audit log'
 
-# The launcher an installer wrote for the vessel agent before it shipped packed (#6186).
-printf '#!/usr/bin/env bash\n# managed by fleet-install\nexec true\n' >"$test_root/home/.local/bin/drydock-agent"
 POST_INSTALL_LOG="$test_root/post-install.log" DAEMON_RUNNING=1 STOP_FAIL=0 run_installer "$generation_two" >"$test_root/upgrade.out"
-test ! -e "$test_root/home/.local/bin/drydock-agent" || fail 'an upgrade left the packed vessel agent on PATH'
 grep -Fq "handing off activation to generation $generation_two installer" "$test_root/upgrade.out" \
   || fail 'upgrade did not adopt the incoming generation installer'
 grep -Fq "generation $generation_two confirmed healthy" "$test_root/upgrade.out" \

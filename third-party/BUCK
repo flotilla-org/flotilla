@@ -15999,55 +15999,6 @@ third_party.rust_library(
     deps = [":hashbrown-0.17"],
 )
 
-alias(
-    name = "lzma-rust2",
-    actual = ":lzma-rust2-0.27",
-    visibility = ["PUBLIC"],
-)
-
-http_archive(
-    name = "lzma-rust2-0.27.0.crate",
-    sha256 = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f",
-    size_bytes = 250290,
-    strip_prefix = "lzma-rust2-0.27.0",
-    urls = ["https://static.crates.io/crates/lzma-rust2/0.27.0/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "lzma-rust2-0.27",
-    srcs = [":lzma-rust2-0.27.0.crate"],
-    crate = "lzma_rust2",
-    crate_root = "lzma-rust2-0.27.0.crate/src/lib.rs",
-    edition = "2024",
-    env = {
-        "CARGO_BIN_NAME": "lzma_rust2",
-        "CARGO_CRATE_NAME": "lzma_rust2",
-        "CARGO_MANIFEST_DIR": "lzma-rust2-0.27.0.crate",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "LZMA / LZMA2 / LZIP / XZ compression ported from 'tukaani xz for java'",
-        "CARGO_PKG_HOMEPAGE": "https://github.com/hasenbanck/lzma-rust2/",
-        "CARGO_PKG_NAME": "lzma-rust2",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/hasenbanck/lzma-rust2/",
-        "CARGO_PKG_RUST_VERSION": "1.85",
-        "CARGO_PKG_VERSION": "0.27.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "27",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    features = ["encoder"],
-    platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "wasm32": dict(),
-        "windows-msvc": dict(),
-    },
-    visibility = [],
-)
-
 http_archive(
     name = "macro_rules_attribute-0.2.3.crate",
     sha256 = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c",

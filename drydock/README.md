@@ -34,8 +34,7 @@ recorded platform; the agent's hello platform is only checked against it. Instal
 `drydock-agent-<os>-<arch>`, for example `drydock-agent-linux-amd64` and
 `drydock-agent-linux-arm64`, or point `DRYDOCK_AGENT_BIN_LINUX_AMD64` and
 `DRYDOCK_AGENT_BIN_LINUX_ARM64` at them. The tools-image release artifact carries
-both, [packed](../rigging/crates/rigging-packed/README.md): only ever send such a file, as one that is run
-becomes the agent, which drydockd then finds changed. The plain `drydock-agent` serves only
+both, extracted from the published images. The plain `drydock-agent` serves only
 guests of the host's own platform, so a macOS host needs the Linux builds. A
 platform with no build is refused at launch before anything is provisioned. A
 hello reporting a different platform is refused naming both, and nothing is

@@ -303,15 +303,6 @@ pub fn reset_peak() {
 pub fn agent_binary() -> Vec<u8> {
     std::fs::read(env!("CARGO_BIN_EXE_drydock-agent")).unwrap()
 }
-/// The same agent as it is sent: stripped, and packed to become that where it first runs.
-#[cfg(target_os = "linux")]
-pub fn packed_agent() -> Vec<u8> {
-    std::fs::read(std::env::var_os("DRYDOCK_TEST_PACKED_AGENT_BIN").expect("DRYDOCK_TEST_PACKED_AGENT_BIN names it")).unwrap()
-}
-/// The fingerprint of the agent a packed one becomes.
-pub fn becomes(packed: &[u8]) -> String {
-    rigging_packed::Packed::of_end(packed).expect("a packed program").sha256().to_owned()
-}
 /// Write `binary` as an executable at `path`.
 pub fn install(path: &Path, binary: &[u8]) -> PathBuf {
     std::fs::write(path, binary).unwrap();

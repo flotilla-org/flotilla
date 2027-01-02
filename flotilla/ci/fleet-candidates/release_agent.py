@@ -11,9 +11,8 @@ and commits with the same agent share one.
   FLEET_TOOLS_IMAGE names an image for such a commit; main refuses it.
 - A commit from before images had keys builds its own agent.
 
-Writes OUTPUT/drydock-agent, packed as hosts send it, and OUTPUT/drydock-agent.symbols, and prints
-the image's address; or prints nothing when the candidate builds its own agent. An image from before
-agents were packed (#6186) gives its agent as it is, without symbols.
+Writes OUTPUT/drydock-agent and prints the image's address, or prints nothing when the
+candidate builds its own agent.
 """
 import argparse
 import os
@@ -72,14 +71,11 @@ def main():
             print("no published tools image: this candidate builds its own agent", file=sys.stderr)
             return 0
         agent = validation.pull_tools_agent(reference)
-        packed, symbols = validation.pull_sent_agent(reference, agent) or (agent, None)
     except (subprocess.CalledProcessError, OSError, ValueError) as error:
         print(f"release_agent: {error}", file=sys.stderr)
         return 1
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "drydock-agent").write_bytes(packed)
-    if symbols is not None:
-        (args.output / "drydock-agent.symbols").write_bytes(symbols)
+    (args.output / "drydock-agent").write_bytes(agent)
     print(f"agent taken from {reference}", file=sys.stderr)
     print(reference)
     return 0

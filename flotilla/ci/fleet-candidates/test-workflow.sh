@@ -60,8 +60,6 @@ test "$(grep -Ec '^ +name: fleet-candidate-(linux-x86_64-gnu2\.36|darwin-aarch64
 test "$(grep -Ec '^ +name: flotillad-symbols-linux-x86_64-gnu2\.36$' "$workflow")" -eq 1
 # shellcheck disable=SC2016
 grep -Fq 'gzip -c "$target_dir/release/flotillad" >"$symbols_root/flotillad.gz"' "$builder"
-# shellcheck disable=SC2016
-grep -Fq 'gzip -c "$drydock_agent_root/drydock-agent.symbols" >"$symbols_root/drydock-agent.symbols.gz"' "$builder"
 if grep -Fq 'repository: ${{ forgejo.repository_owner }}/' "$workflow"; then
   echo 'fleet candidate workflow cannot use its repository-scoped token for private sibling repositories' >&2
   exit 1

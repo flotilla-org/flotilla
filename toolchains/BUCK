@@ -89,16 +89,9 @@ RELEASE_RUSTC_FLAGS = [
     "-Cdebuginfo=" + ("line-tables-only" if read_config("flotilla", "line_tables", "") == "true" else "0"),
 ] if read_config("flotilla", "release", "") == "true" else []
 
-# The static programs go into vessels, some over a slow link, so a release builds them small: for size,
-# a crate at a time, and with relocations packed (#6186 has what each is worth; third_party.bzl names the
-# crates kept fast). Their line tables go into the symbols published beside them (drydock/targets.bzl),
-# never into what ships.
-RELEASE_MUSL_RUSTC_FLAGS = [
-    "-Copt-level=s",
-    "-Ccodegen-units=1",
-    "-Cdebuginfo=line-tables-only",
-    "-Clink-arg=-Wl,-z,pack-relative-relocs",
-] if RELEASE_RUSTC_FLAGS else []
+# The static programs go into vessels, which keep a copy or two of them each, so a release links them
+# without debug information, as Cargo's did. "debuginfo=0" is not enough: the standard library brings its own.
+RELEASE_MUSL_RUSTC_FLAGS = ["-Cstrip=debuginfo"] if RELEASE_RUSTC_FLAGS else []
 
 system_rust_toolchain(
     name = "rust",
@@ -114,7 +107,7 @@ system_rust_toolchain(
             "-Coverflow-checks=on",
         ],
         "prelude//os:iphoneos": ["-L$(location toolchains//ios:rust-std)/lib/rustlib/aarch64-apple-ios-sim/lib"],
-    }) + RELEASE_RUSTC_FLAGS + select({
+    }) + select({
         "DEFAULT": [],
         "prelude//abi:musl": select({
             "prelude//cpu:" + cpu: [
@@ -124,7 +117,7 @@ system_rust_toolchain(
             ] + RELEASE_MUSL_RUSTC_FLAGS
             for cpu in ["arm64", "x86_64"]
         }),
-    }),
+    }) + RELEASE_RUSTC_FLAGS,
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,
     # The compiler is rustup's, no input of an action. Its version is part of

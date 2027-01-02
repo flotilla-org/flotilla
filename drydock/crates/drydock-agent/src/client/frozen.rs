@@ -105,7 +105,7 @@ impl UpgradePath {
     /// Upload `executable` as a blob unless the agent holds it, continuing
     /// any upload of it an earlier attempt left.
     pub(super) async fn put(&mut self, executable: Executable<'_>, build: &Build) -> io::Result<()> {
-        let Build { sha256, length, .. } = build;
+        let Build { sha256, length } = build;
         let Some(Upload { method, uri, headers, offset }) = Upload::rest(sha256, *length, self.state(sha256).await?)? else {
             return Ok(());
         };

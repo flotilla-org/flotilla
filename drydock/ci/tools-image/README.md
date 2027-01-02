@@ -84,17 +84,11 @@ builder image tag.
 `revision.txt` records the source. Archive these beside the resulting drydock
 binaries.
 
-The image holds the agent as it runs, without symbols. The same build also makes the agent as hosts
-send it, packed ([`rigging-packed`](../../../rigging/crates/rigging-packed/README.md)), and its symbols.
-Both are published as one more image, `agent-<sha256 of the agent>`, which is never run: a fleet
-candidate takes them from there, and so can anyone with a crash to read
-([how](../../crates/drydock-agent/README.md#reading-a-crash)). `ci/test_packed_agent.py` runs the packed
-agent in minimal containers on both architectures, on pull requests too.
-
-The publish job also puts each platform's packed agent into the release artifact as
-`drydock-agent-linux-amd64` and `drydock-agent-linux-arm64`, beside `drydockd`, with their symbols. A host upgrades an older vessel
+The publish job also copies `/opt/drydock/drydock-agent` out of each platform
+image into the release artifact as `drydock-agent-linux-amd64` and
+`drydock-agent-linux-arm64`, beside `drydockd`. A host upgrades an older vessel
 agent to the build for the platform recorded when the vessel was prepared, so it
-needs one per guest platform; each unpacks to the agent in this release's tools index, byte for byte. The operator must configure registry visibility to public. CI must
+needs one per guest platform; those are byte-identical to the agents in this release's tools index. The operator must configure registry visibility to public. CI must
 verify an anonymous pull with an empty Docker credential configuration before
 acceptance; the image's existence does not imply public visibility.
 

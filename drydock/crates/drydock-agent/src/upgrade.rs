@@ -60,25 +60,6 @@ pub fn startup(current: &Path) -> io::Result<PathBuf> {
     }
     Ok(state.installed)
 }
-/// Remove what a packed candidate (`rigging-packed`) that was killed partway had written beside itself.
-fn remove_unpacking(candidate: &Path) {
-    let written = sidecar(candidate, "unpacking-");
-    let (Some(directory), Some(prefix)) = (written.parent(), written.file_name()) else { return };
-    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        if entry.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-/// What the candidate turns into once it is run, if it is a packed program.
-fn packed(candidate: &Path) -> io::Result<Option<rigging_packed::Packed>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(candidate)?;
-    let mut end = vec![];
-    file.seek(SeekFrom::Start(file.metadata()?.len().saturating_sub(rigging_packed::TRAILER as u64)))?;
-    file.read_to_end(&mut end)?;
-    Ok(rigging_packed::Packed::of_end(&end))
-}
 /// Restore a candidate rejected by exec, or one which nobody confirmed.
 pub fn rollback(installed: &Path) -> io::Result<bool> {
     let Some(state) = read(installed)? else {
@@ -96,9 +77,8 @@ pub fn rollback(installed: &Path) -> io::Result<bool> {
         std::fs::remove_file(previous)?;
     }
     if state.candidate.exists() {
-        std::fs::remove_file(&state.candidate)?;
+        std::fs::remove_file(state.candidate)?;
     }
-    remove_unpacking(&state.candidate);
     std::fs::remove_file(marker(installed))?;
     sync_directory(installed.parent().unwrap())?;
     Ok(true)
@@ -151,17 +131,6 @@ pub(crate) async fn activate(installed: &Path, store: &crate::store::Store, sha2
         let _ = std::fs::remove_file(&path);
         return Err(AgentError::new(OP, path.display(), ErrorKind::InvalidInput, "empty agent executable"));
     }
-    // A packed program (`rigging-packed`) puts the agent beside itself after the re-exec, where a full disk
-    // ends this process, and a vessel with no supervisor stays without an agent. Refused here it goes on.
-    let at_candidate = |e| AgentError::io(OP, path.display(), e);
-    if let Some(agent) = packed(&path).map_err(at_candidate)? {
-        let free = rustix::fs::statvfs(&path).map_err(|e| at_candidate(e.into()))?;
-        if free.f_bavail.saturating_mul(free.f_frsize) < agent.length() {
-            let _ = std::fs::remove_file(&path);
-            let message = format!("no room to unpack the agent, which takes {} bytes", agent.length());
-            return Err(AgentError::new(OP, path.display(), ErrorKind::StorageFull, message));
-        }
-    }
     // Keep the installed path stable over successive upgrades.
     let previous = sidecar(installed, "prev");
     let parent = installed.parent().unwrap_or(Path::new("."));
@@ -181,26 +150,6 @@ pub(crate) async fn activate(installed: &Path, store: &crate::store::Store, sha2
 #[cfg(test)]
 mod tests {
     use super::*;
-    // A packed agent that would not fit is refused while the one running still can: nothing of it is left,
-    // and nothing says an upgrade began. Its length is made larger than any disk.
-    #[tokio::test]
-    async fn a_packed_agent_with_no_room_is_refused_before_the_re_exec() {
-        use sha2::{Digest, Sha256};
-        let dir = tempfile::tempdir().unwrap();
-        let installed = dir.path().join("agent");
-        std::fs::write(&installed, b"old").unwrap();
-        let mut huge = vec![0; rigging_packed::TRAILER];
-        huge[8..16].copy_from_slice(&(u64::MAX / 2).to_le_bytes());
-        huge[64..].copy_from_slice(b"\0rigging-packed1");
-        let sha256 = format!("{:x}", Sha256::digest(&huge));
-        let blob = dir.path().join("store/blobs");
-        std::fs::create_dir_all(&blob).unwrap();
-        let store = crate::store::Store::new(dir.path().join("store"));
-        std::fs::write(store.blob(&sha256).unwrap(), &huge).unwrap();
-        let error = activate(&installed, &store, &sha256).await.unwrap_err();
-        assert_eq!(error.kind, ErrorKind::StorageFull, "{error}");
-        assert!(!sidecar(&installed, "upgrade").exists() && !marker(&installed).exists() && !sidecar(&installed, "prev").exists());
-    }
     // Crash ordering over the real filesystem. Confirmation renames the
     // candidate onto the installed path, then removes the marker; a start
     // between the two must keep the confirmed image, not roll it back. A
@@ -216,8 +165,6 @@ mod tests {
             std::fs::write(&installed, b"old").unwrap();
             std::fs::write(sidecar(&installed, "prev"), b"old").unwrap();
             std::fs::write(&candidate, b"new").unwrap();
-            let unpacking = sidecar(&candidate, "unpacking-1f");
-            std::fs::write(&unpacking, b"ne").unwrap();
             let bytes = serde_json::to_vec(&Probation { installed: installed.clone(), candidate: candidate.clone() }).unwrap();
             std::fs::write(marker(&installed), bytes).unwrap();
             if confirmed {
@@ -231,7 +178,6 @@ mod tests {
             assert!(!marker(&installed).exists());
             assert!(!candidate.exists());
             assert!(!sidecar(&installed, "prev").exists() || confirmed);
-            assert!(!unpacking.exists() || confirmed);
         }
     }
 }
