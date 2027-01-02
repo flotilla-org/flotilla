@@ -18,6 +18,8 @@ use axum::{
     routing::{get, post},
 };
 use drydock_protocol::*;
+use drydock_provider::{Content, Pieces, Source};
+use rigging_pinned_file::PinnedFile;
 use rigging_process::helper::Helper;
 use serde::Deserialize;
 use std::{
@@ -197,15 +199,26 @@ impl Drop for AbortOnDrop {
 /// embedder never upgrade a vessel's agent to two different builds.
 #[async_trait::async_trait]
 pub trait AgentBuilds: Send + Sync {
-    async fn build(&self, platform: &Platform) -> Result<Vec<u8>, String>;
+    async fn build(&self, platform: &Platform) -> Result<PinnedFile, String>;
+}
+/// An agent build, sent from its file.
+struct Build(PinnedFile);
+#[async_trait::async_trait]
+impl Source for Build {
+    async fn read(&self, start: u64, _: u64) -> std::io::Result<Pieces> {
+        Ok(Box::pin(self.0.read_from(start).await?))
+    }
+}
+async fn content(build: &PinnedFile) -> Result<Content, Error> {
+    let length = build.contents().await.map_err(|error| Error::InvalidRequest(error.to_string()))?.length();
+    Ok(Content::read_from(Arc::new(Build(build.clone())), length))
 }
 /// The installed companion beside this executable, or its override variable.
 pub struct InstalledBuilds;
 #[async_trait::async_trait]
 impl AgentBuilds for InstalledBuilds {
-    async fn build(&self, platform: &Platform) -> Result<Vec<u8>, String> {
-        let path = drydock_client::agent_build::agent_build(platform)?;
-        tokio::fs::read(&path).await.map_err(|error| format!("{}: {error}", path.display()))
+    async fn build(&self, platform: &Platform) -> Result<PinnedFile, String> {
+        drydock_client::agent_build::agent_build(platform).map(PinnedFile::new)
     }
 }
 /// Serves a child's socket: for each connection, the parent opens a stream to
@@ -887,7 +900,7 @@ impl Daemon {
         if let Some(build) = agent_build {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
             let left = |error| ProvisionError::made(error, provider, &environment.id);
-            self.bootstrap(&client, provider, &provisioned, build.clone()).await.map_err(left)?;
+            self.bootstrap(&client, provider, &provisioned, &build).await.map_err(left)?;
             self.agent_ready(provider, environment, &platform, &build).await.map_err(left)?;
         }
         Ok(provisioned.into_inner())
@@ -940,7 +953,7 @@ impl Daemon {
         api: &dyn ProviderApi,
         provider: &str,
         provisioned: &crate::api::Provisioned<Environment>,
-        build: bytes::Bytes,
+        build: &PinnedFile,
     ) -> Result<Option<Secret>, Error> {
         let (environment, fresh) = match provisioned {
             crate::api::Provisioned::Created(environment) => (environment, true),
@@ -958,10 +971,10 @@ impl Daemon {
             .iter()
             .find(|d| d.provider == provider)
             .and_then(|d| d.capabilities.agent_tcp_port);
-        launch::upload_agent(api, provider, &environment.id, build, fresh, tcp_port).await.map(Some)
+        launch::upload_agent(api, provider, &environment.id, content(build).await?, fresh, tcp_port).await.map(Some)
     }
     /// The agent build for a vessel's platform (see [`vessel_platform`]).
-    async fn build_for(&self, environment: &Environment, platform: Option<&Platform>) -> Result<bytes::Bytes, Error> {
+    async fn build_for(&self, environment: &Environment, platform: Option<&Platform>) -> Result<PinnedFile, Error> {
         let host = self.host(&environment.provider)?;
         let status = host.handle.status.borrow().clone();
         let declared = status.providers.iter().find(|d| d.provider == environment.provider).map(|d| &d.capabilities.platforms[..]);
@@ -972,7 +985,7 @@ impl Daemon {
     }
     /// Wait for the vessel agent's current hello, pushing `build` (the agent for
     /// the prepared `platform`) to an older one.
-    async fn agent_ready(&self, provider: &str, environment: &Environment, platform: &Platform, build: &[u8]) -> Result<(), Error> {
+    async fn agent_ready(&self, provider: &str, environment: &Environment, platform: &Platform, build: &PinnedFile) -> Result<(), Error> {
         self.agent(provider, environment, platform, build, Duration::from_secs(60)).await.map(drop)
     }
     async fn agent(
@@ -980,12 +993,12 @@ impl Daemon {
         provider: &str,
         environment: &Environment,
         platform: &Platform,
-        build: &[u8],
+        build: &PinnedFile,
         timeout: Duration,
     ) -> Result<drydock_agent::Client, Error> {
         let identity = self.key_for(environment)?;
         let client = &self.runtime(provider)?;
-        let vessel = crate::agent::Vessel { provider, environment: &environment.id, identity: &identity, platform, build };
+        let vessel = crate::agent::Vessel { provider, environment: &environment.id, identity: &identity, platform, build: build.into() };
         let reach = crate::agent::AgentReach::new().with_timeout(timeout);
         #[cfg(unix)]
         let reach = reach.with_dialer(self.dialer.clone());
@@ -1004,12 +1017,12 @@ impl Daemon {
         let build = self.agent_build(&platform).await?;
         self.agent(provider, &environment, &platform, &build, timeout).await
     }
-    async fn agent_build(&self, platform: &Platform) -> Result<bytes::Bytes, Error> {
-        self.builds
-            .build(platform)
-            .await
-            .map(bytes::Bytes::from)
-            .map_err(|reason| Error::Protocol(ProtocolError::Refused { reason: format!("no vessel agent build for {platform}: {reason}") }))
+    async fn agent_build(&self, platform: &Platform) -> Result<PinnedFile, Error> {
+        let none = |reason| Error::Protocol(ProtocolError::Refused { reason: format!("no vessel agent build for {platform}: {reason}") });
+        let build = self.builds.build(platform).await.map_err(none)?;
+        // An unreadable one is refused before anything is made for it.
+        build.contents().await.map_err(|error| none(error.to_string()))?;
+        Ok(build)
     }
 
     /// A provision that names no public key, for a provider whose vessels run
@@ -1171,7 +1184,7 @@ impl ProviderApi for Daemon {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
             let begun = async {
                 let build = self.build_for(environment, Some(&request.prepared.platform)).await?;
-                self.bootstrap(&self.runtime(p)?, p, &provisioned, build).await
+                self.bootstrap(&self.runtime(p)?, p, &provisioned, &build).await
             };
             if let Err(error) = begun.await {
                 let ran = matches!(environment.state, Observation::Running);
@@ -1228,7 +1241,7 @@ impl ProviderApi for Daemon {
             result = async {
                 let environment = runtime.inspect(p, id).await?;
                 let build = self.build_for(&environment, None).await?;
-                self.bootstrap(&runtime, p, &crate::api::Provisioned::Existing(environment), build).await.map(drop)
+                self.bootstrap(&runtime, p, &crate::api::Provisioned::Existing(environment), &build).await.map(drop)
             }
             .await;
         }
@@ -1261,8 +1274,8 @@ impl ProviderApi for Daemon {
     async fn exec(&self, p: &str, id: &str, command: &ExecRequest) -> Result<rigging_stream::ByteStream, Error> {
         environment(self.runtime(p)?.exec(p, id, command).await)
     }
-    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, bytes: bytes::Bytes) -> Result<(), Error> {
-        environment(self.runtime(p)?.put_file(p, id, file, bytes).await)
+    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, content: Content) -> Result<(), Error> {
+        environment(self.runtime(p)?.put_file(p, id, file, content).await)
     }
     async fn attach(&self, p: &str, id: &str, mount: &Mount) -> Result<crate::api::Provisioned<Mount>, Error> {
         environment(self.invalidating(p, self.runtime(p)?.attach(p, id, mount).await).await)

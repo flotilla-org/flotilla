@@ -2144,6 +2144,7 @@ dependencies = [
  "rigging-http-client",
  "rigging-http-serve",
  "rigging-paths",
+ "rigging-pinned-file",
  "rigging-process",
  "rigging-relay-protocol",
  "rigging-replay-testkit",
@@ -2360,6 +2361,7 @@ dependencies = [
  "http",
  "reqwest 0.13.5",
  "rigging-http-client",
+ "tokio",
  "url",
 ]
 
@@ -2446,6 +2448,7 @@ dependencies = [
  "drydock-protocol",
  "futures-util",
  "http",
+ "http-body",
  "rigging-part-wasm",
  "rigging-stream",
  "serde",
@@ -2463,10 +2466,12 @@ dependencies = [
  "chrono",
  "drydock-protocol",
  "drydock-provider",
+ "http",
  "rigging-stream",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -7717,7 +7722,7 @@ version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
 dependencies = [
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -10691,7 +10696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -12365,6 +12370,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]
@@ -12743,7 +12749,7 @@ dependencies = [
  "postcard",
  "pulley-interpreter",
  "rayon",
- "rustix 1.1.6",
+ "rustix",
  "semver",
  "serde",
  "serde_derive",
@@ -12857,7 +12863,7 @@ checksum = "2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69"
 dependencies = [
  "cc",
  "libc",
- "rustix 1.1.6",
+ "rustix",
  "wasmtime-environ",
  "wasmtime-internal-versioned-export-macros",
  "windows-sys 0.61.2",
@@ -12933,7 +12939,7 @@ dependencies = [
  "futures",
  "libc",
  "rand 0.10.5",
- "rustix 1.1.6",
+ "rustix",
  "rustix-linux-procfs",
  "tokio",
  "tracing",

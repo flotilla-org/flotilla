@@ -29,7 +29,7 @@ macro_rules! no_stream {
         }
     )*};
 }
-no_stream!((), bool, u16, String, Option<u16>, Option<u64>, Option<String>, Option<Vec<u8>>, Vec<u8>, Vec<(String, Vec<u8>)>);
+no_stream!((), bool, u16, u64, String, Option<u16>, Option<u64>, Option<String>, Option<crate::Crossing>, Vec<u8>, Vec<(String, Vec<u8>)>);
 impl<T: Cross, F: Cross> Cross for Result<T, F> {
     type As<B: Send + 'static> = Result<T::As<B>, F::As<B>>;
     fn out<B: Send + 'static, E>(self, stream: &mut impl FnMut(Reader) -> Result<B, E>) -> Result<Self::As<B>, E> {

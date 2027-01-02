@@ -912,7 +912,7 @@ mod semantics_layer {
     }
     #[async_trait::async_trait]
     impl GuestFiles for Configured {
-        async fn put(&self, _: &str, _: GuestFile, _: bytes::Bytes, _: &Credentials) -> Result<()> {
+        async fn put(&self, _: &str, _: GuestFile, _: module::Content, _: &Credentials) -> Result<()> {
             self.1.call("put")
         }
     }
@@ -988,7 +988,7 @@ mod semantics_layer {
             ProviderApi::reach(host, "a", "e").await.map(drop),
             ProviderApi::relay(host, "a", "e").await.map(drop),
             ProviderApi::exec(host, "a", "e", &exec).await.map(drop),
-            ProviderApi::put_file(host, "a", "e", &file, bytes::Bytes::new()).await,
+            ProviderApi::put_file(host, "a", "e", &file, module::Content::default()).await,
             ProviderApi::export(host, "a", "e").await.map(drop),
             ProviderApi::suspend(host, "a", "e").await.map(drop),
             ProviderApi::resume(host, "a", "e", &token).await,

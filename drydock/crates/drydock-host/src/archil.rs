@@ -609,7 +609,7 @@ impl Archil {
         id: &str,
         script: &str,
         env: BTreeMap<String, String>,
-        stdin: Option<Bytes>,
+        stdin: Option<Content>,
         within: Duration,
         c: &Credentials,
     ) -> Result<GuestOutput> {
@@ -661,7 +661,7 @@ trap - EXIT HUP INT TERM"#;
 
 #[async_trait]
 impl GuestFiles for Archil {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let path = std::path::Path::new(&file.path);
         if !path.is_absolute() {
             return Err(refused(format!("{} is not an absolute path", file.path)));
@@ -676,7 +676,7 @@ impl GuestFiles for Archil {
             ("ARCHIL_FILE_MODE".to_owned(), format!("{:o}", file.mode)),
         ]);
         let within = Duration::from_secs(self.settings.upload_seconds);
-        self.command(id, UPLOAD, env, Some(bytes), within, c).await?.success(ARCHIL).map(drop)
+        self.command(id, UPLOAD, env, Some(content), within, c).await?.success(ARCHIL).map(drop)
     }
 }
 
@@ -689,9 +689,8 @@ impl GuestFiles for Archil {
 /// `_process_core.py` and `_process_connection.py`; `disk` on npm is the same
 /// line for line). One process per connection, on channel 1.
 mod wire {
-    use super::{ARCHIL, ByteStream, EXPLANATION_CHARS, GuestOutput, ProtocolError, Result, cut};
+    use super::{ARCHIL, ByteStream, Content, EXPLANATION_CHARS, GuestOutput, ProtocolError, Result, cut};
     use crate::kit::relay::until_dropped;
-    use bytes::Bytes;
     use drydock_transport::websocket::{WebSocket, tungstenite::Message};
     use futures::{SinkExt, StreamExt};
     use prost::Message as _;
@@ -968,12 +967,18 @@ mod wire {
         }
         /// The process to its exit, `stdin`, if any, written and then closed,
         /// each chunk once Archil has granted credit for it.
-        pub async fn run(mut self, stdin: Option<Bytes>) -> Result<GuestOutput> {
+        pub async fn run(mut self, stdin: Option<Content>) -> Result<GuestOutput> {
             let mut output = GuestOutput::default();
             // A command given no input still sees its end, not a stdin open forever.
             {
-                let stdin = stdin.unwrap_or_default();
-                for chunk in stdin.chunks(MAX_DATA) {
+                let mut stdin = stdin.unwrap_or_default().reader();
+                loop {
+                    let mut chunk = Vec::with_capacity(MAX_DATA);
+                    let read = (&mut stdin).take(MAX_DATA as u64).read_to_end(&mut chunk).await;
+                    read.map_err(|error| ProtocolError::unavailable(format!("the command's input could not be read: {error}"), None))?;
+                    if chunk.is_empty() {
+                        break;
+                    }
                     while self.credit < cost(chunk.len()) {
                         if let Some(exit) = self.read(&mut output).await? {
                             // It exited without reading all its input.
@@ -981,7 +986,7 @@ mod wire {
                         }
                     }
                     self.credit -= cost(chunk.len());
-                    self.socket.send(frame(Client::Stdin(chunk.to_vec()))).await.map_err(transport)?;
+                    self.socket.send(frame(Client::Stdin(chunk))).await.map_err(transport)?;
                 }
                 self.socket.send(frame(Client::CloseStdin(Empty {}))).await.map_err(transport)?;
             }

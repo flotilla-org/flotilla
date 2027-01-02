@@ -20,13 +20,6 @@ impl drydock::launch::ImageResolver for Digests {
 }
 /// The agent build put in a vessel that takes one: no vessel here can run it.
 pub const BUILD: &[u8] = b"agent";
-struct Build;
-#[async_trait::async_trait]
-impl drydock::daemon::AgentBuilds for Build {
-    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
-        Ok(BUILD.into())
-    }
-}
 /// drydockd on a socket, over a host that outlives it, as vendors do.
 pub struct Drydock {
     pub config: String,
@@ -66,7 +59,11 @@ impl Drydock {
         let run = self.dir.path().join("run");
         let connection = HostConnection::ExternalUnix { path: self.host.clone() };
         let option = HostOption { optional: false, name: "rust".into(), connection };
-        let seams = Seams { tender: self.tender.clone(), builds: Arc::new(Build), ..Seams::new(Arc::new(Digests)) };
+        let seams = Seams {
+            tender: self.tender.clone(),
+            builds: Arc::new(drydock::agent::stand_in::Build::of(BUILD)),
+            ..Seams::new(Arc::new(Digests))
+        };
         let config = Config::parse(&self.config).unwrap();
         let daemon = Daemon::start_with_seams(config, &run, run.join("keys"), vec![option], seams).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();

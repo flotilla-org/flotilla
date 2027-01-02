@@ -21,7 +21,7 @@ pub use drydock_provider::Module;
 pub use frames::carry;
 use futures::future::BoxFuture;
 pub use provided::Provided;
-pub use reached::{Reached, crossed};
+pub use reached::{Crossing, Reached, crossed};
 #[doc(hidden)]
 pub use rigging_part;
 pub use rigging_part::{Gone, Reader};

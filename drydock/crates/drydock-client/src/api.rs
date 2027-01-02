@@ -16,6 +16,7 @@ use drydock_protocol::{
     service::{Service, ServiceInfo},
     *,
 };
+use drydock_provider::Content;
 pub use drydock_provider::Provisioned;
 use rigging_stream::ByteStream;
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ pub trait ProviderApi: Send + Sync {
         Err(ProtocolError::not_found("unknown route").into())
     }
     /// Write one file into a guest, through the provider's files port.
-    async fn put_file(&self, provider: &str, id: &str, file: &GuestFile, bytes: bytes::Bytes) -> Result<(), Error>;
+    async fn put_file(&self, provider: &str, id: &str, file: &GuestFile, content: Content) -> Result<(), Error>;
     /// Mint push access to the provider's own registry.
     async fn push_access(&self, provider: &str) -> Result<PushAccess, Error>;
     /// Host only: what one of the vendor's event deliveries says, read by the
@@ -313,12 +314,12 @@ impl ProviderApi for Client {
     async fn stream(&self, provider: &str, endpoint: &Carried) -> Result<ByteStream, Error> {
         self.open_stream(provider, endpoint).await
     }
-    async fn put_file(&self, provider: &str, id: &str, file: &GuestFile, bytes: bytes::Bytes) -> Result<(), Error> {
+    async fn put_file(&self, provider: &str, id: &str, file: &GuestFile, content: Content) -> Result<(), Error> {
         let request = self
             .request(Method::PUT, &["v1", "providers", provider, "environments", id, "files"])?
             .query(file)
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes);
+            .body(reqwest::Body::wrap(content.body()));
         self.execute_within::<()>(self.wait_for(provider, Operation::Files).await?, request).await?;
         Ok(())
     }
@@ -948,9 +949,9 @@ async fn detach(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>, ApiQ
 #[schema(value_type = String, format = Binary)]
 #[allow(dead_code)]
 struct FileBytes(Vec<u8>);
-/// The largest file the files route takes, held whole while it is passed
-/// on: an agent build (about 12 MB) with room to grow, and no more.
-pub const GUEST_FILE_LIMIT: usize = 64 << 20;
+/// The largest file the files route takes, kept on disk while it is passed
+/// on: an agent build with room to grow, and no more.
+pub const GUEST_FILE_LIMIT: u64 = 64 << 20;
 #[utoipa::path(put, tag = "host", path = "/v1/providers/{provider}/environments/{id}/files",
 params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id"),
 ("path" = String, Query, description = "Absolute guest path; parents are made and an existing file replaced"),
@@ -964,10 +965,7 @@ async fn put_file(
     ApiQuery(file): ApiQuery<GuestFile>,
     body: Body,
 ) -> ApiResult<StatusCode> {
-    let bytes = axum::body::to_bytes(body, GUEST_FILE_LIMIT)
-        .await
-        .map_err(|_| Error::InvalidRequest(format!("file body unreadable or over {GUEST_FILE_LIMIT} bytes")))?;
-    api.put_file(&p, &id, &file, bytes).await?;
+    api.put_file(&p, &id, &file, crate::spool::whole(body, GUEST_FILE_LIMIT).await?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post, tag = "host", path = "/v1/providers/{provider}/push-access",

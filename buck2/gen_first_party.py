@@ -253,7 +253,11 @@ TEST_RUN_ENV = {
     # so the shared action cache must bring it here (cache.sh, materializations).
     "cleat": {"CLEAT_GHOSTTY_PREFIX": "$(location //cleat/ghostty:ghostty-vt-install)"},
     "cleat--no-vt": {},
-    "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
+    "drydock": DRYDOCK_AGENT | {
+        "DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)",
+        "DRYDOCK_TEST_PART": "$(location :drydock-part-reference[cdylib])",
+        "DRYDOCK_TEST_PART_WASM": "$(location :drydock-part-reference-wasm)",
+    },
     "drydock-agent": PACKED_AGENT,
     "drydock-host": DRYDOCK_AGENT | {
         "DRYDOCK_TEST_PART": "$(location :drydock-part-reference[cdylib])",

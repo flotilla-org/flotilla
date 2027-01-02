@@ -58,7 +58,7 @@ const FEED: Duration = Duration::from_secs(3600 + 60);
 /// The most an exec's output holds: Sprites keeps at most 10 MiB.
 const OUTPUT_BYTES: u64 = 10 << 20;
 /// The largest file Sprites writes.
-const FILE_BYTES: usize = 16 << 20;
+const FILE_BYTES: u64 = 16 << 20;
 /// The tag holding the instance's name, as a Sprite label.
 const OWNER: &str = OWNER_TAG;
 
@@ -938,8 +938,8 @@ impl Exec for Sprites {
 /// One write; Sprites makes the parents, and the owner is always root.
 #[async_trait]
 impl GuestFiles for Sprites {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
-        if bytes.len() > FILE_BYTES {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
+        if content.length() > FILE_BYTES {
             return Err(refused("Sprites writes files of at most 16 MiB"));
         }
         let mut url = self.sprite_url(id, &["fs", "write"])?;
@@ -948,7 +948,7 @@ impl GuestFiles for Sprites {
             .append_pair("mode", &format!("{:04o}", file.mode))
             .append_pair("mkdirParents", "true");
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        self.api.call_within::<Value>(Method::PUT, url, Body::Bytes(bytes, "application/octet-stream"), c, deadline).await.map(drop)
+        self.api.call_within::<Value>(Method::PUT, url, Body::file(content), c, deadline).await.map(drop)
     }
 }
 

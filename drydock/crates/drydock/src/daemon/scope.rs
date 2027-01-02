@@ -164,8 +164,8 @@ impl ProviderApi for Scoped {
     async fn exec(&self, p: &str, id: &str, command: &ExecRequest) -> Result<rigging_stream::ByteStream, Error> {
         self.environment(p, id).await?.exec(p, id, command).await
     }
-    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, bytes: bytes::Bytes) -> Result<(), Error> {
-        self.environment(p, id).await?.put_file(p, id, file, bytes).await
+    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, content: Content) -> Result<(), Error> {
+        self.environment(p, id).await?.put_file(p, id, file, content).await
     }
     async fn attach(&self, p: &str, id: &str, mount: &Mount) -> Result<Provisioned<Mount>, Error> {
         self.environment(p, id).await?.attach(p, id, mount).await

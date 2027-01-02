@@ -707,11 +707,11 @@ impl PushAccessOperation for Daytona {
 /// mode: an upload carries none.
 #[async_trait]
 impl GuestFiles for Daytona {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let mut url = self.toolbox(id, &["files", "upload-v2"])?;
         url.query_pairs_mut().append_pair("path", &file.path);
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        self.api.call_within::<IgnoredAny>(Method::POST, url, Body::Bytes(bytes, "application/octet-stream"), c, deadline).await?;
+        self.api.call_within::<IgnoredAny>(Method::POST, url, Body::file(content), c, deadline).await?;
         let mut url = self.toolbox(id, &["files", "permissions"])?;
         url.query_pairs_mut().append_pair("path", &file.path).append_pair("mode", &format!("{:04o}", file.mode));
         self.post(url, c).await

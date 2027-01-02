@@ -135,7 +135,7 @@ struct Preview {
 #[serde(rename_all = "camelCase")]
 struct Upload {
     upload_id: Text,
-    chunk_bytes: usize,
+    chunk_bytes: u64,
 }
 #[derive(Deserialize, Default)]
 struct ErrorBody {
@@ -641,28 +641,20 @@ impl Exec for Runtime {
 // https://withruntime.com/docs/api
 #[async_trait]
 impl GuestFiles for Runtime {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let path = std::path::Path::new(&file.path);
         let (Some(folder), Some(name)) = (path.parent().and_then(|p| p.to_str()), path.file_name()) else {
             return Err(refused(format!("{} names no file", file.path)));
         };
-        let internal = |e: std::io::Error| ProtocolError::Internal { reason: "the upload's archive".into(), provider_error: e.to_string() };
-        let mut header = tar::Header::new_ustar();
-        header.set_path(name).map_err(internal)?;
-        header.set_size(bytes.len() as u64);
-        header.set_mode(file.mode);
-        header.set_cksum();
-        let mut archive = tar::Builder::new(Vec::new());
-        archive.append(&header, &bytes[..]).map_err(internal)?;
-        let archive = archive.into_inner().map_err(internal)?;
+        let archive = kit::tar::of_file(tar::Header::new_ustar(), name, file.mode, content)?;
         let begin = json!({"path": folder, "user": "root"});
         let upload: Upload =
             self.api.call(Method::POST, self.sandbox_url(id, None, &["files", "archive", "uploads"])?, Body::json(&begin)?, c).await?;
-        let chunk_bytes = upload.chunk_bytes.clamp(1, MIB as usize);
-        for (index, chunk) in archive.chunks(chunk_bytes).enumerate() {
+        let chunk_bytes = upload.chunk_bytes.clamp(1, MIB);
+        for offset in (0..archive.length()).step_by(chunk_bytes as usize) {
             let mut url = self.sandbox_url(id, None, &["files", "archive", "uploads", &upload.upload_id])?;
-            url.query_pairs_mut().append_pair("offset", &(index * chunk_bytes).to_string());
-            let body = Body::Bytes(Bytes::copy_from_slice(chunk), "application/octet-stream");
+            url.query_pairs_mut().append_pair("offset", &offset.to_string());
+            let body = Body::file(archive.slice(offset..offset + chunk_bytes));
             self.api.call::<IgnoredAny>(Method::PUT, url, body, c).await?;
         }
         let commit = format!("{}:commit", &*upload.upload_id);
@@ -727,7 +719,7 @@ mod tests {
             if request.url().host_str() == Some("registry.test") {
                 return self.registry.fetch(request).await;
             }
-            let body = request.body().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+            let body = request.body().and_then(|b| serde_json::from_slice(b.bytes()?).ok()).unwrap_or_default();
             let url = request.url();
             let target = url.query().map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
             self.asked.lock().unwrap().push((request.method().to_string(), target, body));

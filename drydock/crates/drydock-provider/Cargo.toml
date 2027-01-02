@@ -11,6 +11,7 @@ async-trait = {workspace = true}
 bytes = {workspace = true}
 futures-util = {workspace = true, features = ["sink"]}
 http.workspace = true
+http-body = {workspace = true}
 rigging-stream.workspace = true
 serde.workspace = true
 serde.features = ["derive"]
@@ -21,3 +22,6 @@ url = {workspace = true}
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 rigging-part-wasm = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["macros", "rt"]}

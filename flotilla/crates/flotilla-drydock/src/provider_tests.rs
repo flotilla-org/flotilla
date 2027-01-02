@@ -7,7 +7,7 @@ use ::drydock::{
     api::ProviderApi,
     client::Client,
     conformance,
-    daemon::{AgentBuilds, Daemon, HostOption, Seams},
+    daemon::{Daemon, HostOption, Seams},
 };
 use async_trait::async_trait;
 use drydock_protocol as wire;
@@ -38,15 +38,6 @@ const LAB_HOSTNAME: &str = "forgejo.lab.flotilla.work";
 
 /// The agent build the stand-in vessel runs, and drydock pushes.
 const BUILD: &[u8] = b"flotilla drydock test agent";
-
-/// Drydock's agent build seam.
-struct Build;
-#[async_trait]
-impl AgentBuilds for Build {
-    async fn build(&self, _: &wire::Platform) -> Result<Vec<u8>, String> {
-        Ok(BUILD.to_vec())
-    }
-}
 
 /// Tag-free images: prepare already names digests.
 struct Digests;
@@ -163,7 +154,7 @@ impl HostFixture {
         let run = self.root.join("run");
         let seams = Seams {
             dialer: self.dialer.clone(),
-            builds: Arc::new(Build),
+            builds: Arc::new(::drydock::agent::stand_in::Build::of(BUILD)),
             guest: ::drydock::exposures::GuestLayout {
                 hosts: self.root.join("hosts"),
                 sockets: self.root.join("guest"),

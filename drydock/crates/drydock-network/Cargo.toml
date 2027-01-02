@@ -15,3 +15,6 @@ futures = {workspace = true}
 http.workspace = true
 reqwest = {workspace = true}
 url = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["io-util", "macros", "net", "rt"]}

@@ -7,20 +7,27 @@ interface types {
     type body = tuple<stream<u8>, future<result<_, string>>>;
     /// A header's bytes need not be text.
     type headers = list<tuple<string, list<u8>>>;
+    /// A request's content, in order: bytes, and then some of the file of a `put` that has not
+    /// answered yet (its number, where to start and how many bytes), which drydock-host reads as it
+    /// sends the request.
+    type content = list<tuple<list<u8>, option<tuple<u64, u64, u64>>>>;
 }
 
 /// What drydock-host offers a provider. WASI has the clocks, and standard error is the log.
 interface program {
-    use types.{body, headers};
+    use types.{body, content, headers};
     /// An HTTP request and its whole answer: the status, headers and content.
-    fetch: async func(method: string, url: string, headers: headers, content: option<list<u8>>, timeout-ms: option<u64>)
+    fetch: async func(method: string, url: string, headers: headers, content: option<content>, timeout-ms: option<u64>)
         -> result<tuple<u16, headers, list<u8>>, string>;
     /// The same, answered at the head.
-    open: async func(method: string, url: string, headers: headers, content: option<list<u8>>, timeout-ms: option<u64>)
+    open: async func(method: string, url: string, headers: headers, content: option<content>, timeout-ms: option<u64>)
         -> result<tuple<u16, headers, body>, string>;
     /// A WebSocket's messages each way, framed as in drydock-part's frames.rs. A refusal has the
     /// HTTP status and the start of the answer; any other failure has no status.
     websocket: async func(url: string, headers: headers, outgoing: body) -> result<body, tuple<option<u16>, string>>;
+    /// Some of the file of a `put` that has not answered yet, for a protocol that `content` cannot
+    /// say: the file's number, where to start and how many bytes.
+    read: async func(file: u64, start: u64, length: u64) -> result<body, string>;
 }
 
 /// One configured provider: drydock-provider's traits. `call` numbers the call, for `cancel`. A
@@ -42,7 +49,9 @@ interface part {
     reach: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
     relay: async func(call: u64, id: string, input: body, credential: option<string>) -> result<body, json>;
     exec: async func(call: u64, id: string, request: json, input: body, credential: option<string>) -> result<body, json>;
-    put: async func(call: u64, id: string, file: json, content: list<u8>, credential: option<string>) -> result<_, json>;
+    /// The file's content stays with drydock-host, which has it as the number `content` until this
+    /// answers.
+    put: async func(call: u64, id: string, file: json, content: u64, length: u64, credential: option<string>) -> result<_, json>;
     suspend: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
     resume: async func(call: u64, id: string, token: json, credential: option<string>) -> result<_, json>;
     pause: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;

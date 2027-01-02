@@ -45,14 +45,6 @@ impl drydock::launch::ImageResolver for Digests {
     }
 }
 
-struct Build;
-#[async_trait::async_trait]
-impl drydock::daemon::AgentBuilds for Build {
-    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
-        Ok(BUILD.to_vec())
-    }
-}
-
 struct Harness {
     // Under /tmp, so socket paths stay within SUN_LEN.
     dir: tempfile::TempDir,
@@ -94,7 +86,7 @@ impl Harness {
         let run = dir.path().join("run");
         let seams = Seams {
             dialer: gateway.clone(),
-            builds: Arc::new(Build),
+            builds: Arc::new(drydock::agent::stand_in::Build::of(BUILD)),
             guest: GuestLayout {
                 hosts: dir.path().join("hosts"),
                 sockets: dir.path().join("guest"),

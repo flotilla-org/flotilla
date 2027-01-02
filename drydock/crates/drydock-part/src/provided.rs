@@ -1,5 +1,6 @@
 use crate::{
     Answer, Holds, Part, Program, Reached,
+    reached::held,
     records::{self, Facts, Start},
 };
 use drydock_protocol::{ProtocolError, Secret};
@@ -206,8 +207,9 @@ impl Part for Arc<Provided> {
     fn exec(&self, id: Id, request: String, input: Reader, c: Credential) -> Stream {
         self.stream(Some(input), |p| async move { port(p.operations().exec)?.exec(&id, record(&request)?, &credentials(c)).await })
     }
-    fn put(&self, id: Id, file: String, content: Vec<u8>, c: Credential) -> Done {
-        self.answer(|p| async move { port(p.operations().files)?.put(&id, record(&file)?, content.into(), &credentials(c)).await })
+    fn put(&self, id: Id, file: String, content: u64, length: u64, c: Credential) -> Done {
+        let content = held(self.program.clone(), content, length);
+        self.answer(|p| async move { port(p.operations().files)?.put(&id, record(&file)?, content, &credentials(c)).await })
     }
     fn suspend(&self, id: Id, c: Credential) -> Answer<Json> {
         self.record(|p| async move { port(p.operations().suspend_resume)?.suspend(&id, &credentials(c)).await })
