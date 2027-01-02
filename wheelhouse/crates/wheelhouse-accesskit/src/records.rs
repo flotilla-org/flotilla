@@ -119,6 +119,7 @@ pub const TILE: u32 = 10;
 pub const TAB: u32 = 11;
 pub const MARK: u32 = 12;
 pub const STRIP_ENTRY: u32 = 13;
+pub const BUTTON: u32 = 14;
 
 pub const ACTIVE: u32 = 2;
 pub const FOCUSED: u32 = 4;
@@ -162,6 +163,7 @@ impl<'a> Parts<'a> {
             WINDOW | WORKSPACE | TILE => true,
             PANEL | TAB_STRIP => self.owned(),
             VIEW | TAB => self.owned() && !self.key.is_empty(),
+            BUTTON => self.owned() && !self.key.is_empty() && !self.row.is_empty(),
             ROW => !self.key.is_empty() && !self.row.is_empty(),
             SECTION | CARD | OVERLAY | MARK | STRIP_ENTRY => !self.key.is_empty(),
             _ => false,
@@ -195,6 +197,10 @@ impl<'a> Parts<'a> {
             TAB => {
                 view(out)?;
                 out.write_str("/tab")
+            }
+            BUTTON => {
+                view(out)?;
+                write!(out, "/button/{}", self.row)
             }
             SECTION => write!(out, "window/{id}/section/{}", self.key),
             ROW => write!(out, "window/{id}/section/{}/row/{}", self.key, self.row),

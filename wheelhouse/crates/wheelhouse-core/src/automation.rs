@@ -59,6 +59,8 @@ pub enum Kind {
     OverviewMark,
     /// An entry of a window's tool strip.
     StripEntry,
+    /// A button a View draws among its content.
+    Button,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

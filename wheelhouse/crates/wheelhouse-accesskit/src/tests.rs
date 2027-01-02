@@ -15,8 +15,8 @@ use wheelhouse_ingress::{AutomationIdParts, PlacementNode, PlacementProps};
 use super::*;
 use crate::fixture::{example, Row, Walk, Window};
 use crate::records::{
-    node_id, Props, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, STRIP_ENTRY, TAB, TAB_STRIP, TILE, VIEW,
-    WINDOW, WORKSPACE,
+    node_id, Props, BUTTON, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, STRIP_ENTRY, TAB, TAB_STRIP, TILE,
+    VIEW, WINDOW, WORKSPACE,
 };
 use rigging_alloc::allocations;
 
@@ -71,7 +71,7 @@ fn ids_are_the_endpoints(tc: TestCase) {
     let row = ["", "5:other1:x"][tc.draw(gs::integers::<usize>().max_value(1))];
     let number = tc.draw(gs::integers::<u64>());
     let previous = tc.draw(gs::booleans());
-    let kind = tc.draw(gs::integers::<u32>().min_value(WINDOW).max_value(STRIP_ENTRY));
+    let kind = tc.draw(gs::integers::<u32>().min_value(WINDOW).max_value(BUTTON));
     let parts = Parts { owner: owner_code, id: id.to_bytes(), key, previous, number, row, other: other.to_bytes() };
     let owner = match owner_code {
         OWNER_WORKSPACE => Some(ViewOwner::Workspace(id)),
@@ -89,6 +89,7 @@ fn ids_are_the_endpoints(tc: TestCase) {
         TAB_STRIP => panel.map(|p| format!("{p}/tabs")),
         VIEW => view,
         TAB => view.map(|v| format!("{v}/tab")),
+        BUTTON => view.filter(|_| !row.is_empty()).map(|v| format!("{v}/button/{row}")),
         SECTION => keyed(format!("window/{id}/section/{key}")),
         ROW => keyed(format!("window/{id}/section/{key}/row/{row}")).filter(|_| !row.is_empty()),
         CARD => keyed(format!("window/{id}/card/{key}")),

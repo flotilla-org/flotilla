@@ -26,7 +26,7 @@ PUBLIC_TEXT = {'entity.kind', 'entity.id', 'flotilla.project', 'flotilla.convoy'
                'flotilla.vessel', 'flotilla.role', 'flotilla.convoy.phase',
                'flotilla.role.phase', 'flotilla.role.state', 'status.phase',
                'status.state', 'flotilla.role.name', 'flotilla.role.presents_as',
-               'flotilla.forge', 'workspace.primary.target', 'workspace.primary.state',
+               'workspace.primary.target', 'workspace.primary.state',
                'flotilla.change_request.state', 'flotilla.change_request.readiness',
                'flotilla.change_request.checks', 'flotilla.change_request.mergeable',
                'flotilla.change_request.review_decision', 'flotilla.issue.state',
