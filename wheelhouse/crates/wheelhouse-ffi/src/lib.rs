@@ -436,7 +436,7 @@ pub unsafe extern "C" fn wheelhouse_provider_set_stale(
 }
 /// Say that what keeps `provider` stale is that there is no route to `host`,
 /// the one machine it is read through; or, with `host` empty, that it is
-/// something else. Fresh again, that is forgotten.
+/// something else, or it is fresh again.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_provider_set_unrouted(h: *mut WheelhouseCore, provider: Text, host: Text) {
     run(h, ptr::null_mut(), |h| {

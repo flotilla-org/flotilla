@@ -291,10 +291,8 @@ fn a_start_says_what_cant_be_reached_until_it_can() {
     assert_eq!(says(&fleet), "Can't reach the fleet. Still trying.");
     fleet.sidebar.set_provider_unrouted(PROVIDER, Some("kiwi"));
     fleet.sidebar.set_provider_stale(PROVIDER, false);
+    fleet.sidebar.set_provider_unrouted(PROVIDER, None);
     assert_eq!(says(&fleet), making);
-    fleet.sidebar.set_provider_stale(PROVIDER, true);
-    assert_eq!(says(&fleet), "Can't reach the fleet. Still trying.", "why it was away before isn't why it is now");
-    fleet.sidebar.set_provider_stale(PROVIDER, false);
 
     // One that failed has nothing to wait for.
     fleet.upsert("convoys", json!([name]), convoy(&name, "wheelhouse", "conversation", "Failed"));

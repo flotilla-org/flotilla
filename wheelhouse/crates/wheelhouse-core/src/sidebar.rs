@@ -770,9 +770,6 @@ impl Sidebar {
     /// later. Returns whether the provider's state changed.
     pub fn set_provider_stale(&mut self, provider: &str, stale: bool) -> bool {
         let changed = self.state.set_provider_stale(provider, stale);
-        if !stale {
-            self.unrouted.remove(provider);
-        }
         if changed {
             self.maintain(true);
             if !stale {

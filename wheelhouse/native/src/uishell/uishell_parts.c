@@ -646,7 +646,7 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
   UI_Box *holder = ui_box_from_key(p->focus);
   if(t->blur && !ui_box_is_nil(holder)) { holder->default_nav_focus_next_active_key = ui_key_zero(); }
   t->blur = 0;
-  B32 active = (holder->flags & UI_BoxFlag_FocusActive) && ui_key_match(holder->default_nav_focus_active_key, key) &&
+  B32 active = (holder->flags & UI_BoxFlag_FocusActive) && !(holder->flags & UI_BoxFlag_FocusActiveDisabled) && ui_key_match(holder->default_nav_focus_active_key, key) &&
                !ui_key_match(holder->default_nav_focus_next_active_key, ui_key_zero()) && !p->inactive;
   UIShell_TextLines lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
   if(active)

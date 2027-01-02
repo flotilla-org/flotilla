@@ -238,7 +238,7 @@ fn a_picker_opens_with_what_was_last_started_from_where_it_is() {
     };
     let group = Origin::Group("g1".into());
     memory.started(&here(), &start("build", "opus"));
-    memory.started(&group, &start("talk", "sonnet"));
+    memory.started(&group, &ConvoyStart { project: "fleet".into(), ..start("build", "astra") });
     let memory: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
 
     let mut form = Form::new(&here(), &memory);
@@ -246,19 +246,15 @@ fn a_picker_opens_with_what_was_last_started_from_where_it_is() {
     answer_with(&mut form, &memory);
     assert_eq!((picked(&form).as_str(), says(&form, "Model")), ("build", pair("opus", "from last time")));
 
-    // In a group the project is flotilla's to say, and with it what was last chosen there.
+    // In a group the project is flotilla's to say, and with it what was last chosen for that.
     let mut form = Form::new(&group, &memory);
     answer_with(&mut form, &memory);
-    assert_eq!((picked(&form).as_str(), row(&form, "Model").own), ("talk", false), "flotilla's project is another");
+    assert_eq!((picked(&form).as_str(), says(&form, "Model")), ("build", pair("astra", "from last time")));
     let mut elsewhere = Form::new(&Origin::Group("g2".into()), &memory);
     answer_with(&mut elsewhere, &memory);
     assert_eq!(picked(&elsewhere), "talk", "one that started nothing has the default");
 
     // What was last started is gone since: the default again.
-    memory_of_gone(&start);
-}
-
-fn memory_of_gone(start: &dyn Fn(&str, &str) -> ConvoyStart) {
     let mut memory = Memory::default();
     memory.started(&here(), &start("gone", "opus"));
     let mut form = Form::new(&here(), &memory);

@@ -562,7 +562,7 @@ impl Form {
     /// Goes to `workflow` in `project`, with the choices last made there: in this picker, else by
     /// the last start.
     fn go(&mut self, project: Option<String>, workflow: Option<String>, memory: &Memory) {
-        if let (Some(project), Some(workflow)) = (self.project_name(), self.workflow.clone()) {
+        if let (false, Some(project), Some(workflow)) = (self.unread, self.project_name(), self.workflow.clone()) {
             self.set_aside.insert((project, workflow), take(&mut self.chosen));
         }
         self.project = project;

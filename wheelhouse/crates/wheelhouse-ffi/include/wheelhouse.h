@@ -4713,7 +4713,7 @@ uint32_t wheelhouse_provider_set_stale(WheelhouseCore *h,
 
 // Say that what keeps `provider` stale is that there is no route to `host`,
 // the one machine it is read through; or, with `host` empty, that it is
-// something else. Fresh again, that is forgotten.
+// something else, or it is fresh again.
 void wheelhouse_provider_set_unrouted(WheelhouseCore *h,
                                       WheelhouseText provider,
                                       WheelhouseText host);
