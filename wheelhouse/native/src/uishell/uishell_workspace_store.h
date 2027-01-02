@@ -140,10 +140,14 @@ internal void uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8
 // The View of Slot `key` in a tab of `owner` or of one of its docks; nil
 // while it is in none.
 internal RD_ViewAddress uishell_store_placed_view(CFG_Node *owner, String8 key);
+internal RD_ViewAddress uishell_store_bring_slot(CFG_ID window, CFG_Node *owner, String8 slot);
 // What the tool strip of `owner` lists, as the core last built it: borrowed
 // until the next call. 0 for no workspace.
 internal const WheelhouseStrip *uishell_store_strip(CFG_Node *owner);
 internal B32 uishell_store_strip_shown(CFG_Node *workspace);
+internal B32 wh_view_places(WH_ViewContext *ctx, WH_ViewPlace *places, U64 count);
+internal String8 wh_view_place_asked(WH_ViewContext *ctx);
+internal void uishell_view_place_go(RD_ViewAddress view, String8 key);
 
 // The subject of workspace `owner`, copied into `arena`; zero for none.
 internal WheelhouseEntity uishell_store_subject(Arena *arena, CFG_Node *owner);

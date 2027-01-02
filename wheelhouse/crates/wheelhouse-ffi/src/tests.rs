@@ -348,6 +348,8 @@ template "issue/compact" slot="compact" node-kind="entity" {
             showing: 1,
             focused: 1,
             thread: ptr::null(),
+            places: ptr::null(),
+            place_count: 0,
         };
         let strip = &*wheelhouse_strip_get(h, id.into(), &view, 1, &mut error);
         let sections = slice(strip.sections, strip.section_count).unwrap();
