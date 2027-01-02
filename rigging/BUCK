@@ -7172,7 +7172,13 @@ rust_library(
     ],
     deps = [
         "//third-party:notify",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:rustix",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
@@ -7212,7 +7218,13 @@ rust_test(
     deps = [
         "//third-party:notify",
         "//third-party:tempfile",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:rustix",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("rigging-watch"),
@@ -7260,7 +7272,13 @@ rust_test(
         "//third-party:notify",
         "//third-party:tempfile",
         ":rigging-watch",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:rustix",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("rigging-watch"),

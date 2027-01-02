@@ -2,9 +2,9 @@
 
 use std::{io, path::Path};
 
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _, event::ModifyKind};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::Told;
+use crate::{Told, told};
 
 pub(crate) struct Watcher(RecommendedWatcher);
 
@@ -30,20 +30,5 @@ impl Watcher {
     pub(crate) fn unwatch(&mut self, path: &Path) {
         // Fails only where nothing watches it.
         drop(self.0.unwatch(path));
-    }
-}
-
-pub(crate) fn told(event: notify::Result<notify::Event>, tell: &impl Fn(Told)) {
-    let event = match event {
-        Ok(event) if !event.need_rescan() => event,
-        _ => return tell(Told::Missed),
-    };
-    let change = match event.kind {
-        EventKind::Access(_) => return,
-        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => Told::Content,
-        _ => Told::Name,
-    };
-    for path in event.paths {
-        tell(change(path));
     }
 }

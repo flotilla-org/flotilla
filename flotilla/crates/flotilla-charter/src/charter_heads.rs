@@ -257,7 +257,7 @@ impl Moves {
 }
 
 impl PathWatch {
-    /// Watches everything below `path`, and each directory above it for `path` coming, going or
+    /// Watches everything below `path`, and the directories above it for `path` coming, going or
     /// being replaced, whether or not it is there now. Blocking.
     fn of(path: PathBuf, moved: broadcast::Sender<Head>, unwatched: Arc<Notify>) -> Result<Self, String> {
         let outdated = Arc::new(AtomicBool::new(false));
@@ -276,7 +276,7 @@ impl PathWatch {
         });
         let watched = watcher.and_then(|mut watcher| {
             let mut nearest = true;
-            for above in path.ancestors().skip(1).filter(|above| above.is_dir()) {
+            for above in above(&path, std::env::home_dir().as_deref()) {
                 let above = watcher.watch(above);
                 // The nearest tells of the path itself; one further up may be closed to this user.
                 if std::mem::take(&mut nearest) {
@@ -291,6 +291,24 @@ impl PathWatch {
         let watcher = watched.map_err(|error| format!("watch {}: {error}", path.display()))?;
         Ok(Self { outdated, _watcher: watcher })
     }
+}
+
+/// The directories above `path` to watch for it coming, going or being replaced, nearest first.
+///
+/// The nearest there is tells of the next name on the way. One that holds a link on the way tells of
+/// the link pointed elsewhere. Any other is watched only for being renamed or removed itself, which
+/// `home` and the directories above it are not while this runs: the home directory is the busiest.
+fn above<'a>(path: &'a Path, home: Option<&Path>) -> Vec<&'a Path> {
+    let mut watched = Vec::new();
+    let mut below = path;
+    for directory in path.ancestors().skip(1) {
+        let holds_link = below.is_symlink();
+        below = directory;
+        if directory.is_dir() && (watched.is_empty() || holds_link || !home.is_some_and(|home| home.starts_with(directory))) {
+            watched.push(directory);
+        }
+    }
+    watched
 }
 
 /// Whether `told` may change what is read at `path`. Git's own record of a checkout below it does not.
@@ -401,6 +419,54 @@ mod tests {
             told(&mut moves).await;
             std::fs::remove_dir_all(parent.path().join("aside")).unwrap();
         }
+        watching.abort();
+    }
+
+    // The home directory is watched only where it is the nearest to the charter or holds a link to it.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_directory_is_watched_only_where_it_tells_of_the_charter() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let fleet = home.join("work/fleet");
+        std::fs::create_dir_all(&fleet).unwrap();
+        std::os::unix::fs::symlink(home.join("work"), home.join("linked")).unwrap();
+        let above = |path: PathBuf| above(&path, Some(&home)).into_iter().map(Path::to_owned).collect::<Vec<_>>();
+
+        assert_eq!(above(fleet.join("charter")), [fleet.clone(), home.join("work")]);
+        assert_eq!(above(home.join("charter")), std::slice::from_ref(&home));
+        assert_eq!(above(home.join("later/on/charter")), std::slice::from_ref(&home));
+        assert_eq!(above(home.join("linked/fleet")), [home.join("linked"), home.clone()]);
+        assert_eq!(above(root.join("other/charter"))[0], root);
+    }
+
+    // A directory above the charter's own is told of as it is renamed, and as a link to it is pointed elsewhere.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_charter_is_followed_through_a_directory_further_above_it() {
+        let root = tempfile::tempdir().unwrap();
+        for release in ["one", "two"] {
+            std::fs::create_dir_all(root.path().join(release).join("fleet/charter")).unwrap();
+        }
+        let current = root.path().join("current");
+        std::os::unix::fs::symlink(root.path().join("one"), &current).unwrap();
+        let heads = Arc::new(CharterHeads::default());
+        let mut moves = heads.moves(READER);
+        heads.read(READER, Head::Local(current.join("fleet/charter")));
+        let watching = Arc::clone(&heads);
+        let watching = tokio::spawn(async move { watching.watch_local(|_, error| panic!("{error}")).await });
+
+        quiet(&mut moves).await;
+        std::os::unix::fs::symlink(root.path().join("two"), root.path().join("next")).unwrap();
+        std::fs::rename(root.path().join("next"), &current).unwrap();
+        told(&mut moves).await;
+        quiet(&mut moves).await;
+        std::fs::write(current.join("fleet/charter/project.yaml"), "name: a\n").unwrap();
+        told(&mut moves).await;
+        quiet(&mut moves).await;
+        std::fs::rename(root.path().join("two"), root.path().join("aside")).unwrap();
+        told(&mut moves).await;
         watching.abort();
     }
 

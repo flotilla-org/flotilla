@@ -8,7 +8,10 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
 [dependencies]
-notify = {workspace = true, features = ["macos_kqueue"]}
+notify = {workspace = true, features = ["macos_fsevent"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = {workspace = true, features = ["event"]}
 
 [dev-dependencies]
 tempfile = {workspace = true}
