@@ -25,7 +25,7 @@ use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
 use flotilla_resources::{Clock, SystemClock};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rigging_watch::{Told, Watcher};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -437,27 +437,26 @@ impl CodexLoginRefresher {
     }
 
     /// Watches the file and its directory: a refresh replaces the file, while a login may write
-    /// it in place, which kqueue sees only through a watch on the file itself. While the
+    /// it in place, which a watch of the directory need not tell of. While the
     /// directory is missing, its nearest ancestor is watched for it. Each change ends what the
     /// old watch can see, so each is followed by a new one.
-    fn watch(&self, changes: &mpsc::UnboundedSender<()>) -> Option<RecommendedWatcher> {
+    fn watch(&self, changes: &mpsc::UnboundedSender<()>) -> Option<Watcher> {
         let nearest = || self.auth_path.ancestors().skip(1).find(|directory| directory.is_dir());
         let directory = nearest()?;
         let (file, changed) = (self.auth_path.clone(), changes.clone());
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            // An error may hide a change: read the file again. An access cannot change it, and
-            // inotify reports this refresher's own reads as opens, so acting on one would spin.
-            if event.map_or(true, |event| {
-                !matches!(event.kind, EventKind::Access(_))
-                    && event.paths.iter().filter_map(|path| path.file_name()).any(|name| file.iter().any(|part| part == name))
-            }) {
+        let watcher = Watcher::new(move |told| {
+            let concerned = match told {
+                Told::Name(path) | Told::Content(path) => path.file_name().is_some_and(|name| file.iter().any(|part| part == name)),
+                Told::Missed => true,
+            };
+            if concerned {
                 let _ = changed.send(());
             }
         });
         let watched = watcher.and_then(|mut watcher| {
-            watcher.watch(directory, RecursiveMode::NonRecursive)?;
+            watcher.watch(directory)?;
             if self.auth_path.is_file() {
-                watcher.watch(&self.auth_path, RecursiveMode::NonRecursive)?;
+                watcher.watch(&self.auth_path)?;
             }
             Ok(watcher)
         });

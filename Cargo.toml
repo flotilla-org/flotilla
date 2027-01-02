@@ -402,6 +402,8 @@ lazy_static = {version = "1", default-features = false}
 libc = "0.2"
 linux-raw-sys = {version = "0.12", default-features = false}
 log = {version = "0.4", default-features = false}
+# Without std, which the unpacker of packed programs (rigging-packed) has none of.
+lzma-rust2 = {version = "0.27", default-features = false, features = ["encoder"]}
 memchr = "2"
 minijinja = "2"
 miniz_oxide = "0.9"
@@ -468,6 +470,7 @@ rigging-http-client = {path = "rigging/crates/rigging-http-client", default-feat
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
 rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
 rigging-mcp = {path = "rigging/crates/rigging-mcp"}
+rigging-packed = {path = "rigging/crates/rigging-packed"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-pinned-file = {path = "rigging/crates/rigging-pinned-file"}
 rigging-process = {path = "rigging/crates/rigging-process"}
@@ -487,6 +490,7 @@ rigging-verbs = {path = "rigging/crates/rigging-verbs"}
 rigging-verbs-codegen = {path = "rigging/crates/rigging-verbs-codegen"}
 rigging-verbs-derive = {path = "rigging/crates/rigging-verbs-derive"}
 rigging-verbs-serve = {path = "rigging/crates/rigging-verbs-serve"}
+rigging-watch = {path = "rigging/crates/rigging-watch"}
 ring = "0.17"
 rstest = "0.23"
 rusqlite = {version = "0.37", default-features = false}
@@ -593,6 +597,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.fdeflate]
+opt-level = 3
+
+# Packing a program for a test takes a minute without.
+[profile.dev.package.lzma-rust2]
 opt-level = 3
 
 [profile.dev.package.miniz_oxide]
