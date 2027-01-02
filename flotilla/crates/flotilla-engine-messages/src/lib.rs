@@ -171,10 +171,10 @@ pub struct Sessions {
     /// when the home opens, then by each create and end. Who ends sessions reads this, not the
     /// whole kind.
     live: Mutex<LiveSessions>,
-    /// How many connections each session flotilla did not start has open now (#5323), by name: it
-    /// is attached while it has one. Held across each lookup, attach, detach and end of such a
+    /// The connections of each session flotilla did not start (#5323): it is attached while it has
+    /// one open. Held across each lookup, attach, detach and end of such a
     /// session, so a conversation coming back finds its session or makes one, never two.
-    connections: Mutex<BTreeMap<String, usize>>,
+    connections: Mutex<outside::Connections>,
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
     _observed_held: rigging_alloc::held::Claim,
 }
