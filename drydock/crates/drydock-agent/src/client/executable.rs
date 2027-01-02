@@ -4,6 +4,7 @@ use bytes::Bytes;
 use futures_util::Stream;
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::BodyExt;
+use rigging_packed::Packed;
 use rigging_pinned_file::{Pieces, PinnedFile};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,8 +36,18 @@ impl<'a> From<&'a [u8]> for Executable<'a> {
 
 /// What names a build to the agent.
 pub(super) struct Build {
+    /// Of the file that is sent: what an agent is asked to take and activate, and checks.
     pub(super) sha256: String,
     pub(super) length: u64,
+    /// What the agent says it is once it runs, which is its own file's SHA-256. The same, unless the
+    /// file sent is a packed program: that one puts the agent in its own place, and so never says hello.
+    pub(super) fingerprint: String,
+}
+impl Build {
+    fn new(sha256: String, length: u64, end: &[u8]) -> Self {
+        let fingerprint = Packed::of_end(end).map_or_else(|| sha256.clone(), |agent| agent.sha256().to_owned());
+        Self { sha256, length, fingerprint }
+    }
 }
 
 impl Executable<'_> {
@@ -44,9 +55,9 @@ impl Executable<'_> {
         Ok(match self {
             Self::File(file) => {
                 let contents = file.contents().await?;
-                Build { sha256: contents.sha256().to_owned(), length: contents.length() }
+                Build::new(contents.sha256().to_owned(), contents.length(), contents.end())
             }
-            Self::Bytes(bytes) => Build { sha256: format!("{:x}", Sha256::digest(bytes)), length: bytes.len() as u64 },
+            Self::Bytes(bytes) => Build::new(format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64, bytes),
         })
     }
     /// Sends the bytes from `start` on as the body of the request `send` makes. `sized` states the

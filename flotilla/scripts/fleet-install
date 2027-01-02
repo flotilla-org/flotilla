@@ -919,9 +919,12 @@ refresh_fearnought_launcher() {
 
 ensure_launchers_and_path() {
   local name
-  for name in flotilla-vessel drydock-agent; do
-    [[ ! -x "$FLEET_ROOT/current/bin/$name" ]] || write_launcher "$name"
-  done
+  [[ ! -x "$FLEET_ROOT/current/bin/flotilla-vessel" ]] || write_launcher flotilla-vessel
+  # The vessel agent ships packed: run where it lies, it would become the agent, and no longer be the
+  # file flotillad pins and sends. So none on PATH, nor the one an installer from before that wrote.
+  name="$FLEET_BIN_DIR/drydock-agent"
+  ! grep -Fq '# managed by fleet-install' "$name" 2>/dev/null || rm -f -- "$name" \
+    || printf 'fleet-install: could not remove %s; do not run it\n' "$name" >&2
   # The incoming generation is not current yet, so the launcher cannot wait for its `bin/tender`.
   for name in flotilla flotillad cleat tender; do
     write_launcher "$name"

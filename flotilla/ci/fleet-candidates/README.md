@@ -51,7 +51,9 @@ Each artifact contains a tar archive, adjacent SHA-256 and JSON metadata, and
 the fleet installer plus its canonical generation validator inside the archive.
 The Linux run also uploads `flotillad-symbols-linux-x86_64-gnu2.36`, kept 30 days: the whole
 `flotillad` (gzipped) of which the bundle ships a copy without line tables, for
-`flotilla allocations stop --symbols` (`docs/configuration.md`, "Which code allocates").
+`flotilla allocations stop --symbols` (`docs/configuration.md`, "Which code allocates"). Beside it
+is `drydock-agent.symbols.gz`, the symbols of the vessel agent the bundle ships, for
+[reading a crash](../../../drydock/crates/drydock-agent/README.md#reading-a-crash).
 On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
 activates the first generation itself; every activation writes
 `~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer
@@ -751,14 +753,20 @@ one warning with the reason and uses the address compiled in. `release_agent.py`
 | not on main (a staging batch, a branch) | used | builds its own agent; the catalog has no `tools_image` and hosts use the address compiled into the release |
 | from before images were named by their inputs | - | builds its own agent, as it did then |
 
+The release ships the agent packed, as hosts send it, whichever way it got it. The publish workflow
+packs the image's agent from the same build and publishes it with its symbols as
+`agent-<sha256 of the agent>`; an image from before that gives its agent as it is, without symbols.
+Nothing may run `bin/drydock-agent` where it lies: it would become the agent, and no longer be the
+file the manifest names.
+
 `FLEET_TOOLS_IMAGE=registry/name@sha256:...` names an image for a commit that is not
 on main, for example to try this on the staging lane before the image is published.
 The release then ships that image's agent, whatever the commit's own agent sources
 are, so use one published from the same sources. A commit on main refuses it.
 
 Promotion pulls the image again before it publishes anything. It refuses the release
-when the image can't be pulled without a login, or when the agent in it isn't the one
-the release ships. So the build's worker and the promoting host both need to reach
+when the image can't be pulled without a login, or when the agent in it, packed or not,
+isn't the one the release ships. So the build's worker and the promoting host both need to reach
 `ghcr.io` and the host it serves layers from, `pkg-containers.githubusercontent.com`.
 
 Later doors check every member against the embedded copy, which the archive

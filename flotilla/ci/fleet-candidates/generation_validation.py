@@ -1799,27 +1799,63 @@ def resolve_tools_image(repository, tag):
     return None if content is None else f"{repository}@sha256:{hashlib.sha256(content).hexdigest()}"
 
 
+def tools_image_registry(reference):
+    match = TOOLS_IMAGE_PATTERN.fullmatch(reference)
+    if match is None:
+        raise ValidationError(f"tools image must be registry/name@sha256:<64 hex digits>: {reference}")
+    return AnonymousRegistry(match["registry"], match["name"]), match["digest"]
+
+
+def single_layer(registry, manifest):
+    """The files of an image that has one layer, as an open archive."""
+    layer, = manifest["layers"]
+    content = gunzip_bounded(registry.pinned("blobs", layer["digest"]), MAX_TOOLS_LAYER_BYTES)
+    return tarfile.open(fileobj=io.BytesIO(content), mode="r:")
+
+
 def pull_tools_agent(reference):
     """The linux/amd64 agent in the tools image at `reference`, pulled without a login.
 
     Refuses an image that is not the two-platform index the publish workflow makes.
     """
-    match = TOOLS_IMAGE_PATTERN.fullmatch(reference)
-    if match is None:
-        raise ValidationError(f"tools image must be registry/name@sha256:<64 hex digits>: {reference}")
-    registry = AnonymousRegistry(match["registry"], match["name"])
+    registry, digest = tools_image_registry(reference)
     try:
-        index = json.loads(registry.pinned("manifests", match["digest"]))
+        index = json.loads(registry.pinned("manifests", digest))
         platforms = {f"{entry['platform']['os']}/{entry['platform']['architecture']}": entry["digest"] for entry in index["manifests"]}
         manifests = {platform: json.loads(registry.pinned("manifests", platforms[platform])) for platform in TOOLS_IMAGE_PLATFORMS}
-        layer, = manifests[GUEST_TARGET]["layers"]
-        content = gunzip_bounded(registry.pinned("blobs", layer["digest"]), MAX_TOOLS_LAYER_BYTES)
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as archive:
+        with single_layer(registry, manifests[GUEST_TARGET]) as archive:
             return archive.extractfile(TOOLS_IMAGE_AGENT).read()
     except (KeyError, TypeError, ValueError, AttributeError, tarfile.TarError) as error:
         if isinstance(error, ValidationError):
             raise
         raise ValidationError(f"{reference} is not a drydock tools image: {error!r}") from error
+
+
+def pull_sent_agent(reference, agent):
+    """`agent`, the one in the tools image at `reference`, as hosts send it, and its symbols.
+
+    The publish workflow makes both from the same build, and names them by the agent's digest
+    (drydock/ci/tools_image.py). None for an image from before agents were packed (#6186)."""
+    registry, _ = tools_image_registry(reference)
+    fingerprint = hashlib.sha256(agent).hexdigest()
+    manifest = registry.get(f"manifests/agent-{fingerprint}")
+    if manifest is None:
+        return None
+    try:
+        with single_layer(registry, json.loads(manifest)) as archive:
+            packed, symbols = (archive.extractfile(name).read() for name in ("drydock-agent", "drydock-agent.symbols"))
+    except (KeyError, TypeError, ValueError, AttributeError, tarfile.TarError) as error:
+        if isinstance(error, ValidationError):
+            raise
+        raise ValidationError(f"{registry.root} agent-{fingerprint} is not a packed agent and its symbols: {error!r}") from error
+    if packed_sha256(packed) != fingerprint:
+        raise ValidationError(f"the packed agent in {registry.root} agent-{fingerprint} is of another agent")
+    return packed, symbols
+
+
+def packed_sha256(packed):
+    """The SHA-256 of the program in a packed one, which its last 80 bytes give (rigging/crates/rigging-packed)."""
+    return packed[-64:-32].hex() if packed[-16:] == b"\0rigging-packed1" else None
 
 
 def require_tools_image(catalog):
@@ -1829,11 +1865,14 @@ def require_tools_image(catalog):
     reference = catalog.get("tools_image")
     if reference is None:
         return None
-    agent = next(member["file"] for layer in guest_composition(catalog) for member in layer["members"] if member["role"] == "agent")
-    shipped = next(item["sha256"] for item in catalog["platforms"][GUEST_TARGET]["files"] if item["path"] == agent)
-    pulled = hashlib.sha256(pull_tools_agent(reference)).hexdigest()
-    if pulled != shipped:
-        raise ValidationError(f"the agent in {reference} has sha256 {pulled}, but the release ships {shipped}")
+    path = next(member["file"] for layer in guest_composition(catalog) for member in layer["members"] if member["role"] == "agent")
+    shipped = next(item["sha256"] for item in catalog["platforms"][GUEST_TARGET]["files"] if item["path"] == path)
+    agent = pull_tools_agent(reference)
+    # A release ships it packed. One from before that, or whose image is, ships it as it is.
+    sent = pull_sent_agent(reference, agent)
+    pulled = [hashlib.sha256(build).hexdigest() for build in (agent, *(sent[:1] if sent else ()))]
+    if shipped not in pulled:
+        raise ValidationError(f"the agent in {reference} has sha256 {' or packed '.join(pulled)}, but the release ships {shipped}")
     return reference
 
 

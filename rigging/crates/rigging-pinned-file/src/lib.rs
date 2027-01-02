@@ -26,6 +26,9 @@ use tokio::{
 /// The most bytes a read holds at once, and how much of the file each kept digest covers.
 pub const PIECE: usize = 64 << 10;
 
+/// How much of a file's end is kept: a format that describes itself there can be told without another read.
+pub const END: usize = 128;
+
 /// A file as it was when it was first read. Clones share that reading.
 #[derive(Clone)]
 pub struct PinnedFile(Arc<Inner>);
@@ -41,6 +44,7 @@ pub struct Contents {
     sha256: String,
     /// The SHA-256 of each [`PIECE`] in turn; the last may be shorter.
     pieces: Box<[[u8; 32]]>,
+    end: Box<[u8]>,
 }
 
 impl Contents {
@@ -53,8 +57,13 @@ impl Contents {
         &self.sha256
     }
 
+    /// The file's last [`END`] bytes, or all of a shorter one.
+    pub fn end(&self) -> &[u8] {
+        &self.end
+    }
+
     fn of(mut file: File) -> io::Result<Self> {
-        let (mut length, mut whole, mut pieces) = (0, Sha256::new(), Vec::new());
+        let (mut length, mut whole, mut pieces, mut end) = (0, Sha256::new(), Vec::new(), Vec::new());
         let mut piece = Vec::with_capacity(PIECE);
         loop {
             piece.clear();
@@ -63,9 +72,11 @@ impl Contents {
                 length += read as u64;
                 whole.update(&piece);
                 pieces.push(Sha256::digest(&piece).into());
+                end.extend_from_slice(&piece[read.saturating_sub(END)..]);
+                end.drain(..end.len().saturating_sub(END));
             }
             if read < PIECE {
-                return Ok(Self { length, sha256: format!("{:x}", whole.finalize()), pieces: pieces.into() });
+                return Ok(Self { length, sha256: format!("{:x}", whole.finalize()), pieces: pieces.into(), end: end.into() });
             }
         }
     }

@@ -333,7 +333,8 @@ fi
   if [[ "$platform" == linux-* ]]; then
     outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel
       libghostty-vt.so.0='//cleat/ghostty:ghostty-vt-install[shared]')
-    [[ -n "$tools_image" ]] || outputs+=(drydock-agent=//drydock:drydock-agent-bin-drydock-agent)
+    [[ -n "$tools_image" ]] || outputs+=(drydock-agent=//drydock:drydock-agent-packed
+      drydock-agent.symbols=//drydock:drydock-agent-static-symbols)
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
@@ -387,9 +388,10 @@ write_typescript_host_wrapper "$bundle/bin/drydock-host-typescript"
 chmod 0755 "$bundle/bin/drydock-host-typescript"
 if [[ "$platform" == linux-* ]]; then
   install -m 0755 "$target_dir/release/flotilla-vessel" "$bundle/bin/flotilla-vessel"
-  drydock_agent_binary="$target_dir/release/drydock-agent"
-  [[ -z "$tools_image" ]] || drydock_agent_binary="$release_agent/drydock-agent"
-  install -m 0755 "$drydock_agent_binary" "$bundle/bin/drydock-agent"
+  # Packed, as hosts send it to vessels: nothing here may run it, as it would become the agent.
+  drydock_agent_root="$target_dir/release"
+  [[ -z "$tools_image" ]] || drydock_agent_root="$release_agent"
+  install -m 0755 "$drydock_agent_root/drydock-agent" "$bundle/bin/drydock-agent"
 fi
 for sibling in ${siblings[@]+"${siblings[@]}"}; do
   install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
@@ -400,9 +402,14 @@ if [[ "$platform" == linux-* ]]; then
   # (`flotilla allocations stop --symbols`). Stripping keeps the build id that pairs the two.
   mkdir -p "$symbols_root"
   gzip -c "$target_dir/release/flotillad" >"$symbols_root/flotillad.gz"
+  # The agent's, for reading a vessel's crash (drydock/crates/drydock-agent/README.md). A tools image
+  # from before they were published has none.
+  if [[ -f "$drydock_agent_root/drydock-agent.symbols" ]]; then
+    gzip -c "$drydock_agent_root/drydock-agent.symbols" >"$symbols_root/drydock-agent.symbols.gz"
+  fi
   for program in "$bundle"/bin/*; do
-    # The published agent ships as its image holds it.
-    [[ "$program" == */drydock-agent && -n "$tools_image" ]] && continue
+    # The agent has none, and stripping would cut what is packed behind its first program.
+    [[ "$program" == */drydock-agent ]] && continue
     [[ "$(head -c 4 "$program" | tail -c 3)" == ELF ]] || continue
     strip --strip-debug "$program"
   done
