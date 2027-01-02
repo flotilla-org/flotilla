@@ -23,7 +23,7 @@ use wheelhouse_core::{
     host::PaneObservation,
     presentation::{Content, PlacementNode, PresentationState},
     profile,
-    sidebar::{Action, HostEffect, Workspace},
+    sidebar::{Action, HostEffect, RunningIn, Workspace},
     suggested_layout::AgentOpensAs,
     template_config::{TemplateConfigFieldClass, TemplateConfigRenderedField, TemplateControlKind},
     DisplayVariableValue, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, PaneTarget, PlacementKey, Sidebar,
@@ -319,7 +319,7 @@ unsafe fn provider(provider: Text) -> Result<String, String> {
 /// was built against.
 #[no_mangle]
 pub extern "C" fn wheelhouse_abi_version() -> u32 {
-    30
+    31
 }
 /// A sidebar configured with a template catalog (KDL), or NULL with an
 /// error.
@@ -672,18 +672,41 @@ pub unsafe extern "C" fn wheelhouse_observe_workdirs(
     .is_some() as u32
 }
 
-/// Replace the workspaces something a person started still runs in, such as
-/// a terminal of their own: no finished crew's workspace closes by itself,
-/// or by CLOSE_FINISHED, while it is one of these.
+/// A terminal a person opened in which something runs.
+#[repr(C)]
+pub struct RunningInput {
+    pub workspace: WorkspaceIdView,
+    /// Its tab's key among the workspace's slots.
+    pub slot: Text,
+    /// What runs, or empty where that isn't known.
+    pub name: Text,
+    /// Closing its workspace ends the program, rather than leave it running in
+    /// a session somewhere else.
+    pub stops: u32,
+}
+
+/// Replace the terminals a person opened in which something runs: no finished
+/// crew's workspace closes by itself, or by CLOSE_FINISHED, while one is in
+/// it, and its row says so. Told the same again, it allocates nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_observe_running(
     h: *mut WheelhouseCore,
-    workspaces: *const WorkspaceIdView,
+    terminals: *const RunningInput,
     count: usize,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.sidebar.observe_running(slice(workspaces, count)?.iter().map(|&id| id.into()));
+        let terminals = slice(terminals, count)?;
+        for terminal in terminals {
+            terminal.slot.borrow()?;
+            terminal.name.borrow()?;
+        }
+        h.sidebar.observe_running(terminals.iter().map(|terminal| RunningIn {
+            workspace: terminal.workspace.into(),
+            slot: terminal.slot.borrow().unwrap_or_default(),
+            name: terminal.name.borrow().unwrap_or_default(),
+            stops: terminal.stops != 0,
+        }));
         Ok(())
     })
     .is_some() as u32

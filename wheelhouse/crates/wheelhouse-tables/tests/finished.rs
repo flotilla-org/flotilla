@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value as Json};
 use support::*;
+use wheelhouse_core::item_actions::MenuAction;
 use wheelhouse_core::lifecycle::{Outcome, CLOSE_FINISHED_AFTER_MS};
 use wheelhouse_core::presentation::FINISHED_KIND;
-use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::sidebar::{Action, HostEffect, RunningIn, Workspace};
 use wheelhouse_core::suggested_layout::{Content, LocalRecipe, RebindPolicy, ViewSpec};
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataValue, PlacementKey, WorkspaceId, LOCAL_PROVIDER};
 
@@ -54,13 +55,30 @@ impl Host {
     }
 
     fn open(&mut self, name: &str) {
-        let effects = self.fleet.sidebar.dispatch(Action::Activate { entity: self.crew(name) }).unwrap();
+        self.open_entity(name, self.crew(name));
+    }
+
+    fn open_entity(&mut self, name: &str, entity: EntityRef) {
+        let effects = self.fleet.sidebar.dispatch(Action::Activate { entity }).unwrap();
         let [HostEffect::Materialize { request_id, .. }] = effects[..] else { panic!("expected materialize: {effects:?}") };
         let workspace = tab_workspace_id(self.open.len() as u64 + 1);
         self.fleet.sidebar.complete(request_id, Ok(Some(workspace)));
         self.open.push((name.to_owned(), workspace));
         self.shown = Some(workspace);
         self.observe();
+    }
+
+    /// Terminals of the person's run these in `workspace`, and nowhere else.
+    fn runs(&mut self, workspace: WorkspaceId, names: &[&str]) {
+        let slots = ["u:1", "u:2"];
+        let running = names.iter().zip(slots).map(|(name, slot)| RunningIn { workspace, slot, name, stops: true });
+        self.fleet.sidebar.observe_running(running);
+    }
+
+    /// No terminal of the person's runs anything, as where each is a shell at
+    /// its prompt.
+    fn idle(&mut self) {
+        self.fleet.sidebar.observe_running([]);
     }
 
     fn show(&mut self, name: &str) {
@@ -362,10 +380,10 @@ fn a_pinned_crews_workspace_stays_open() {
 fn a_crews_workspace_with_something_still_running_stays_open() {
     let mut host = Host::new(&["alpha", "beta"]);
     let beta = host.workspace("beta");
-    host.fleet.sidebar.observe_running([beta]);
+    host.runs(beta, &["htop"]);
     host.state("beta", "Landed");
     assert!(host.open_after(2 * CLOSE_FINISHED_AFTER_MS, "beta"));
-    host.fleet.sidebar.observe_running([]);
+    host.idle();
     assert!(!host.open_after(0, "beta"));
 }
 
@@ -539,28 +557,116 @@ fn a_failed_crew_doesnt_go_while_its_fleet_is_out_of_reach() {
     assert!(!host.open_after(0, "beta"));
 }
 
-/// What it told the person.
-fn said(effects: &[HostEffect]) -> Vec<&str> {
-    effects.iter().filter_map(|effect| if let HostEffect::Say { text } = effect { Some(text.as_str()) } else { None }).collect()
+/// What the finished group's rows and button say before anything is clicked:
+/// each crew with what holds it, and the words of Close all.
+fn said(host: &Host) -> (Vec<(String, Option<String>)>, Option<String>) {
+    let Some(group) = find(&host.fleet.sidebar, FINISHED_KIND, GROUP) else { return (vec![], None) };
+    let crews = group.children.iter().map(|crew| (crew.label.clone(), crew.held.clone())).collect();
+    (crews, group.closes.expect("it says what it closes").label())
+}
+
+fn holds(crews: &[(&str, Option<&str>)], button: Option<&str>) -> (Vec<(String, Option<String>)>, Option<String>) {
+    (crews.iter().map(|(crew, held)| ((*crew).to_owned(), held.map(str::to_owned))).collect(), button.map(str::to_owned))
+}
+
+/// The menu of `entity`'s row past what any row's has: each item, and what it asks.
+fn ways_out(host: &Host, entity: &EntityRef) -> Vec<(String, Option<String>)> {
+    let menu = host.fleet.sidebar.row_menu::<()>(entity, []);
+    let held =
+        menu.into_iter().filter(|item| matches!(item.action, MenuAction::GoTo { .. } | MenuAction::CloseAnyway(_) | MenuAction::Remove));
+    held.map(|item| (item.label.into_owned(), item.question)).collect()
 }
 
 #[test]
-fn close_all_leaves_what_is_still_running_or_pinned_and_names_it() {
+fn close_all_closes_what_says_nothing_holds_it_and_leaves_the_rest() {
     let mut host = Host::new(&["alpha", "beta", "gamma", "delta"]);
     for name in ["beta", "gamma", "delta"] {
         host.state(name, "Landed");
     }
-    let gamma = host.workspace("gamma");
-    host.fleet.sidebar.observe_running([gamma]);
+    assert_eq!(said(&host), holds(&[("beta", None), ("delta", None), ("gamma", None)], Some("Close all")));
+    host.runs(host.workspace("gamma"), &["htop"]);
     let pin = host.pin("delta");
-    assert_eq!(said(&host.close_all()), ["Left open: gamma (terminal running), delta (pinned)"]);
-    let landed = Some(Outcome::Landed);
-    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "delta", landed), (1, "gamma", landed)]));
-    host.fleet.sidebar.observe_running([]);
-    assert_eq!(said(&host.close_all()), ["Left open: delta (pinned)"]);
-    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "delta", landed)]));
+    let gamma = ("gamma", Some("htop is running in “gamma”"));
+    let delta = ("delta", Some("Pinned, which keeps “delta” open"));
+    assert_eq!(said(&host), holds(&[("beta", None), delta, gamma], Some("Close 1 of 3")));
+    let asks = "Close “delta”? Nothing of yours runs in it. The pin stays.";
+    assert_eq!(ways_out(&host, &host.crew("delta")), [("Close “delta” anyway…".to_owned(), Some(asks.to_owned()))]);
+    let close = |closed| HostEffect::CloseWorkspace { workspace: closed, kept: false };
+    let beta = host.workspace("beta");
+    assert_eq!(host.close_all(), [close(beta)], "no passing notice: the rows say why");
+
+    // With none to close, it isn't offered, and the rows go on saying why.
+    assert_eq!(said(&host), holds(&[delta, gamma], None));
+    assert!(host.fleet.sidebar.dispatch(Action::CloseFinished { key: group() }).is_err());
+    assert_eq!(said(&host), holds(&[delta, gamma], None));
+
+    // The program ends: nothing is left to say of gamma.
+    host.idle();
+    assert_eq!(said(&host), holds(&[delta, ("gamma", None)], Some("Close 1 of 2")));
+    host.close_all();
     host.fleet.sidebar.remove_local(&pin);
-    assert!(said(&host.close_all()).is_empty());
+    assert_eq!(said(&host), holds(&[("delta", None)], Some("Close all")));
+    host.close_all();
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None)]));
+}
+
+#[test]
+fn a_held_crews_menu_goes_to_what_runs_or_closes_it_after_asking() {
+    let mut host = Host::new(&["alpha", "beta", "gamma"]);
+    for name in ["beta", "gamma"] {
+        host.state(name, "Landed");
+    }
+    let (beta, crew) = (host.workspace("beta"), host.crew("beta"));
+    let text = |text: &str| text.to_owned();
+    assert_eq!(ways_out(&host, &crew), [(text("Remove from sidebar"), None)]);
+    host.runs(beta, &["htop", "vim"]);
+    let expected = [
+        (text("Go to htop"), None),
+        (text("Go to vim"), None),
+        (text("Close “beta” anyway…"), Some(text("Close “beta”? This stops htop and vim."))),
+    ];
+    assert_eq!(ways_out(&host, &crew), expected);
+    assert_eq!(said(&host).0[0].1.as_deref(), Some("htop and vim are running in “beta”"));
+
+    // A session on a host goes on without the workspace.
+    let cleat = RunningIn { workspace: beta, slot: "u:9", name: "make", stops: false };
+    host.fleet.sidebar.observe_running([cleat]);
+    assert_eq!(ways_out(&host, &crew)[1].1.as_deref(), Some("Close “beta”? make goes on running in Cleat."));
+
+    // Nobody said what it is.
+    host.runs(beta, &[""]);
+    let expected = [(text("Go to a terminal"), None), (text("Close “beta” anyway…"), Some(text("Close “beta”? This stops a terminal.")))];
+    assert_eq!(ways_out(&host, &crew), expected);
+    assert_eq!(said(&host).0[0].1.as_deref(), Some("A terminal is running in “beta”"));
+
+    let effects = host.fleet.sidebar.dispatch(Action::CloseWorkspace { workspace: beta, keep: false }).unwrap();
+    host.apply(&effects);
+    assert_eq!(said(&host), holds(&[("gamma", None)], Some("Close all")));
+}
+
+/// The issue's: the workspace open is its session's, and the convoy's row is
+/// only there as that one's parent.
+#[test]
+fn a_crew_shown_only_for_its_sessions_workspace_closes_with_it() {
+    let mut host = Host::new(&["alpha"]);
+    host.fleet.upsert("convoys", json!(["beta"]), convoy("beta", "wheelhouse", "beta", "Active"));
+    host.fleet.rows("agent_session", vec![session("s1", "beta", "coder", "Live")]);
+    let coder = host.fleet.entity("session", &session_address("s1", "beta", "coder"));
+    host.open_entity("coder", coder.clone());
+    host.show("alpha");
+    host.state("beta", "Landed");
+    host.fleet.rows("agent_session", vec![]);
+    host.follow();
+
+    let row = find(&host.fleet.sidebar, "convoy", "beta").expect("its parent's row");
+    assert!(row.revealed, "drawn as not open itself");
+    assert_eq!(said(&host), holds(&[("beta", None)], Some("Close all")));
+    host.runs(host.workspace("coder"), &["htop"]);
+    assert_eq!(said(&host), holds(&[("beta", Some("htop is running in “coder”"))], None));
+    assert_eq!(ways_out(&host, &host.crew("beta")), ways_out(&host, &coder));
+    assert_eq!(ways_out(&host, &coder).len(), 2);
+    host.idle();
+    host.close_all();
     assert_eq!(host.rows(), rows(&[(0, "alpha", None)]));
 }
 

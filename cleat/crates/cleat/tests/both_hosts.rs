@@ -501,6 +501,29 @@ fn a_move_takes_every_view_along(host: Host) {
     }
 }
 
+// For an app to tell a shell left at its prompt from one that runs something.
+fn a_shell_waiting_at_its_prompt_says_so(host: Host) {
+    let app = App::new(host, "PS1='$ ' exec bash --norc --noprofile -i");
+    let main = app.main_view();
+    let at_prompt = || unsafe { cleat_session_at_prompt(app.session) };
+    let running = || {
+        let (mut name, mut len) = ([0; 64], 0);
+        assert!(unsafe { cleat_session_running(app.session, name.as_mut_ptr(), name.len(), &mut len) });
+        String::from_utf8(name[..len].to_vec()).unwrap()
+    };
+    app.until("the prompt", at_prompt);
+    assert_eq!(running(), "");
+    for (run, end, name) in [("cat\n", "\x04", "cat"), ("read line\n", "\n", "bash"), ("sleep 600 &\n", "kill %1; wait\n", "sleep")] {
+        assert!(main.write(run));
+        app.until(&format!("{run:?} to run"), || !at_prompt() && running() == name);
+        assert!(main.write(end));
+        app.until(&format!("the prompt after {run:?}"), at_prompt);
+    }
+    assert!(main.write("exit\n"));
+    app.until("the exit", || unsafe { cleat_session_program_state(app.session, ptr::null_mut()) } == CLEAT_PROGRAM_EXITED);
+    assert!(!at_prompt());
+}
+
 macro_rules! on_both_hosts {
     ($($case:ident)*) => {
         mod in_app {
@@ -524,6 +547,7 @@ on_both_hosts! {
     an_image_is_there_with_the_frame_that_shows_it
     an_image_or_the_cursor_alone_is_a_change
     a_move_takes_every_view_along
+    a_shell_waiting_at_its_prompt_says_so
 }
 
 // A view that is not drawn takes no frames. It still hears of the exit, and

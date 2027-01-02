@@ -9,7 +9,7 @@ use super::*;
 use crate::acts::{WHEELHOUSE_ACTING_FAILED, WHEELHOUSE_ACTING_IDLE, WHEELHOUSE_ACTING_PENDING};
 use wheelhouse_core::{
     lifecycle::{CloseKind, Home, HomeEdit, Outcome},
-    presentation::{Content, Presented, Role, VerbRun},
+    presentation::{Closes, Content, Presented, Role, VerbRun},
     sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
 };
@@ -162,6 +162,8 @@ struct StreamNode {
     verb_run: Option<VerbRun>,
     outcome: &'static str,
     why: String,
+    held: String,
+    close_all: String,
     close: u32,
     collapsed: bool,
     pinned: bool,
@@ -332,6 +334,8 @@ impl WheelhouseDelta {
             verb_run: None,
             outcome: "",
             why: String::new(),
+            held: String::new(),
+            close_all: String::new(),
             close: WHEELHOUSE_CLOSE_NONE,
             collapsed: false,
             pinned: section.pinned,
@@ -375,6 +379,8 @@ impl WheelhouseDelta {
             verb_run: node.verb_run.clone(),
             outcome: node.outcome.map_or("", Outcome::label),
             why: node.why.clone().unwrap_or_default(),
+            held: node.held.clone().unwrap_or_default(),
+            close_all: node.closes.and_then(Closes::label).unwrap_or_default(),
             close: close_code(node.close),
             collapsed: node.collapsed,
             pinned: false,
@@ -498,6 +504,13 @@ pub struct StreamNodeView {
     /// Why the crew it presents failed, on one line; empty where its fleet
     /// didn't say, and for any other node.
     pub why: Text,
+    /// What keeps the finished crew it presents open, and in which workspace,
+    /// where CLOSE_FINISHED can't close it; empty otherwise.
+    pub held: Text,
+    /// What CLOSE_FINISHED of the group of finished crews it is does, in the
+    /// words of its button; empty where it would close nothing, and for any
+    /// other node.
+    pub close_all: Text,
     /// What its close control offers (WHEELHOUSE_CLOSE_*).
     pub close: u32,
     pub collapsed: u32,
@@ -567,6 +580,8 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         refusal: Text::borrowed(if let Some(VerbRun::Refused { why }) = &n.verb_run { why } else { "" }),
         outcome: Text::borrowed(n.outcome),
         why: Text::borrowed(&n.why),
+        held: Text::borrowed(&n.held),
+        close_all: Text::borrowed(&n.close_all),
         close: n.close,
         collapsed: n.collapsed as u32,
         pinned: n.pinned as u32,

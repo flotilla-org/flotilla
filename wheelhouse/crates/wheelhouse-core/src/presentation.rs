@@ -312,6 +312,13 @@ pub struct PlacementNode {
     /// Why the crew it presents failed, on one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What keeps the workspaces of the finished crew it presents open, and in
+    /// which of them, if Close all can't close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// What Close all would close of the group of finished crews it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closes: Option<Closes>,
     /// What its close control offers (lifecycle::close_kind), if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
@@ -388,6 +395,8 @@ fn summary_node(
         verb_run: None,
         outcome: None,
         why: None,
+        held: None,
+        closes: None,
         close: None,
         role: Role::Row,
         depth: 0,
@@ -409,6 +418,24 @@ fn summary_node(
 /// The entity kind of the group of finished crews a level ends with
 /// (sidebar-rules.md, decision 15).
 pub const FINISHED_KIND: &str = ".finished";
+
+/// How many of a group's finished crews Close all closes now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closes {
+    pub crews: usize,
+    pub of: usize,
+}
+
+impl Closes {
+    /// The words of its button; none where there is nothing to close.
+    pub fn label(self) -> Option<String> {
+        match self {
+            Closes { crews: 0, .. } => None,
+            Closes { crews, of } if crews == of => Some("Close all".into()),
+            Closes { crews, of } => Some(format!("Close {crews} of {of}")),
+        }
+    }
+}
 
 /// A summary node's entity kind, and its layout, which frontends draw muted.
 pub const SUMMARY_KIND: &str = ".summary";
@@ -648,6 +675,8 @@ impl SurfaceSnapshot {
                 verb_run: None,
                 outcome: None,
                 why: None,
+                held: None,
+                closes: None,
                 stale: is_stale,
                 role: Role::Row,
                 depth: 0,
@@ -786,6 +815,8 @@ pub(crate) struct SurfaceContext<'a> {
     pub(crate) has_url: &'a dyn Fn(&EntityRef) -> bool,
     /// How the last verb run on the subject a node presents stands.
     pub(crate) verb_run: &'a dyn Fn(&EntityRef) -> Option<VerbRun>,
+    /// What keeps each finished crew that Close all can't close open.
+    pub(crate) held: &'a BTreeMap<EntityRef, String>,
     /// What a node presenting an entity in this state offers to close.
     pub(crate) close: &'a dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
     /// The entities open in the active workspaces: their lines show through
@@ -804,6 +835,7 @@ pub(crate) struct SurfaceMemo {
     stale: bool,
     has_url: bool,
     verb_run: Option<VerbRun>,
+    held: Option<String>,
     close: Option<CloseKind>,
     subject_label: Option<String>,
     open_line: bool,
@@ -850,6 +882,10 @@ impl Resolver<'_> {
         let stale = (self.cx.stale)(&entity.entity);
         let has_url = (self.cx.has_url)(&entity.entity);
         let verb_run = (self.cx.verb_run)(&entity.entity);
+        let held = match entity.parent {
+            PlacementKey::Finished { .. } => self.cx.held.get(&entity.entity),
+            _ => None,
+        };
         let close = (self.cx.close)(&entity.entity, &state);
         let subject_label = match crew_presented(entity).filter(|crew| self.shared.contains(*crew)) {
             Some(crew) => Some(numbered_label(&entity.label, crew)),
@@ -871,6 +907,7 @@ impl Resolver<'_> {
                 && memo.stale == stale
                 && memo.has_url == has_url
                 && memo.verb_run == verb_run
+                && memo.held.as_ref() == held
                 && memo.close == close
                 && memo.subject_label == subject_label
                 && memo.open_line == open_line
@@ -892,6 +929,7 @@ impl Resolver<'_> {
             stale,
             has_url,
             verb_run.clone(),
+            held.cloned(),
             close,
             subject_label.as_deref(),
             open_line,
@@ -911,6 +949,7 @@ impl Resolver<'_> {
                 stale,
                 has_url,
                 verb_run,
+                held: held.cloned(),
                 close,
                 subject_label,
                 open_line,
@@ -1159,6 +1198,7 @@ fn resolve_node(
     stale: bool,
     has_url: bool,
     verb_run: Option<VerbRun>,
+    held: Option<String>,
     close: Option<CloseKind>,
     subject_label: Option<&str>,
     open_line: bool,
@@ -1208,6 +1248,9 @@ fn resolve_node(
         verb_run,
         outcome: crew_outcome(&entity.metadata),
         why: failure(&entity.metadata),
+        held,
+        closes: (entity.entity.kind == FINISHED_KIND)
+            .then(|| Closes { crews: children.iter().filter(|crew| crew.held.is_none()).count(), of: children.len() }),
         close,
         role: Role::Row,
         depth: 0,

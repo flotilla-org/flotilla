@@ -2245,7 +2245,7 @@ impl ControllerState {
     pub fn view_model(&self) -> ControllerViewModel {
         let _phase = profile::span("presentation");
         let evaluation = self.evaluate_revision();
-        self.view_model_in(&evaluation, ModelOutputs::Controller)
+        self.view_model_in(&evaluation, ModelOutputs::Controller, &BTreeMap::new())
     }
 
     pub(crate) fn evaluate_revision(&self) -> RevisionEvaluation {
@@ -2272,12 +2272,18 @@ impl ControllerState {
         RevisionEvaluation { catalog, live_targets, resolved_workspaces, live }
     }
 
-    pub(crate) fn presentation_in(&self, evaluation: &RevisionEvaluation) -> SurfaceSnapshot {
+    /// The surface, whose rows say what of `held` keeps their crews open.
+    pub(crate) fn presentation_in(&self, evaluation: &RevisionEvaluation, held: &BTreeMap<EntityRef, String>) -> SurfaceSnapshot {
         let _phase = profile::span("presentation");
-        self.view_model_in(evaluation, ModelOutputs::Presentation).presentation.unwrap_or_default()
+        self.view_model_in(evaluation, ModelOutputs::Presentation, held).presentation.unwrap_or_default()
     }
 
-    fn view_model_in(&self, evaluation: &RevisionEvaluation, outputs: ModelOutputs) -> ControllerViewModel {
+    fn view_model_in(
+        &self,
+        evaluation: &RevisionEvaluation,
+        outputs: ModelOutputs,
+        held: &BTreeMap<EntityRef, String>,
+    ) -> ControllerViewModel {
         let presentation_only = matches!(outputs, ModelOutputs::Presentation);
         let catalog = &evaluation.catalog;
         let mut tabs: Vec<TabCard> = if presentation_only {
@@ -2513,6 +2519,7 @@ impl ControllerState {
             stale: &stale,
             has_url: &has_url,
             verb_run: &verb_run,
+            held,
             close: &close,
             active: &active,
         };

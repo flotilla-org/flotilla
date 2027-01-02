@@ -4897,6 +4897,7 @@ entry_point(CmdLine *cmdline)
       if(str8_match(uishell_sidebar_string(group.entity.kind), str8_lit(".finished"), 0)) { break; }
     }
     UIShell_SidebarIntent close_all = {.some = 1, .kind = WHEELHOUSE_INTENT_CLOSE_FINISHED, .key = push_str8_copy(scratch.arena, uishell_sidebar_string(group.key))};
+    StateCheck(group.close_all.len == 0);
     state_click(ws, close_all);
     uishell_sidebar_poll_live();
     StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0));
@@ -4910,7 +4911,7 @@ entry_point(CmdLine *cmdline)
     rd_state->headless_views = 0;
     state_window_frame(ws);
     state_window_frame(ws);
-    UI_Box *button = state_box_labelled(ws, str8_lit(UIShell_SidebarCloseAll));
+    UI_Box *button = state_box_labelled(ws, str8_lit("Close all"));
     StateCheck(!ui_box_is_nil(button) && ws->root_controlled_split_selected_workspace_id == workspace->id);
     state_press(ws, center_2f32(button->rect));
     StateCheck(ws->sidebar->close_request.some && str8_match(workspace->string, str8_lit("workspace"), 0));

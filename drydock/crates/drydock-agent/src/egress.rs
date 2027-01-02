@@ -45,36 +45,79 @@ impl Default for CapturePorts {
     }
 }
 impl CapturePorts {
-    /// Three distinct ports the OS reports free on this host, for a stand-in
-    /// vessel's agent. Each is bound as capture binds it and released again,
-    /// so another process can take one before the agent does; on the test
-    /// host that is as unlikely as for any ephemeral port.
-    pub fn unused() -> io::Result<Self> {
-        // The wildcard, as capture's own listeners take both families.
-        let wildcard = || {
-            std::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
-                .or_else(|_| std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
-        };
-        // Held until all three are chosen, so the OS hands out distinct ones.
-        let capture = wildcard()?;
-        let proxy = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let (dns, _udp) = loop {
-            let dns = wildcard()?;
-            let port = dns.local_addr()?.port();
-            // DNS also takes the port over UDP, which TCP's choice says nothing about.
-            let udp = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, port))
-                .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)));
-            if let Ok(udp) = udp {
-                break (dns, udp);
-            }
-        };
-        Ok(Self { capture: capture.local_addr()?.port(), proxy: proxy.local_addr()?.port(), dns: dns.local_addr()?.port() })
-    }
     /// Whether an outward forward on `port` would take one of these.
     pub(crate) fn reserves(&self, port: u16) -> bool {
         [self.dns, self.capture, self.proxy].contains(&port)
     }
 }
+/// Three distinct ports of this host that are nobody else's while this lives,
+/// for a stand-in vessel's agent.
+///
+/// Each is held by a TCP socket that never listens. It has `SO_REUSEADDR`, as the
+/// agent's own listeners do, which Linux lets bind beside it; the OS gives the
+/// port to no one who asks for any, and another claim is refused it. UDP has no
+/// such sharing, so the ports are outside the range the OS gives out from.
+#[derive(Debug)]
+pub struct ClaimedPorts {
+    pub ports: CapturePorts,
+    _held: [socket2::Socket; 3],
+}
+impl ClaimedPorts {
+    pub fn new() -> io::Result<Self> {
+        let mut candidates = unassigned_ports();
+        let mut next = |udp: bool| {
+            for port in candidates.by_ref() {
+                match claim(port, udp) {
+                    Ok(held) => return Ok((port, held)),
+                    Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::Error::new(io::ErrorKind::AddrInUse, "every port to claim is in use"))
+        };
+        let (capture, held_capture) = next(false)?;
+        let (proxy, held_proxy) = next(false)?;
+        let (dns, held_dns) = next(true)?;
+        Ok(Self { ports: CapturePorts { capture, proxy, dns }, _held: [held_capture, held_proxy, held_dns] })
+    }
+}
+
+/// The ports below those the OS gives to sockets that ask for any, each once, starting
+/// anywhere, so that one just let go is seldom the next taken.
+fn unassigned_ports() -> impl Iterator<Item = u16> {
+    const FIRST_PORT: u16 = 10_000;
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap_or_default();
+    let assigned = range.split_whitespace().next().and_then(|first| first.parse().ok()).unwrap_or(32_768);
+    // A host that gives out nearly all of them leaves none to choose.
+    let end = if assigned > FIRST_PORT + 1_000 { assigned } else { u16::MAX };
+    let start = FIRST_PORT + (getrandom::u32().unwrap_or_else(|_| std::process::id()) % u32::from(end - FIRST_PORT)) as u16;
+    (start..end).chain(FIRST_PORT..start)
+}
+
+/// Holds `port` over TCP on every address, once nothing has it there nor, where asked, over UDP.
+fn claim(port: u16, udp: bool) -> io::Result<socket2::Socket> {
+    use socket2::{Domain, Socket, Type};
+    let bound = |kind: Type| -> io::Result<Socket> {
+        let (socket, address) = match Socket::new(Domain::IPV6, kind, None) {
+            Ok(socket) => {
+                socket.set_only_v6(false)?;
+                (socket, SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)))
+            }
+            Err(error) if without_ipv6(&error) => (Socket::new(Domain::IPV4, kind, None)?, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))),
+            Err(error) => return Err(error),
+        };
+        socket.bind(&address.into())?;
+        Ok(socket)
+    };
+    let held = bound(Type::STREAM)?;
+    // Only now: a socket that binds with it is let in beside another claim.
+    held.set_reuse_address(true)?;
+    if udp {
+        bound(Type::DGRAM)?;
+    }
+    Ok(held)
+}
+
 /// How long an upstream may take to answer a CONNECT before the connection fails.
 const CONNECT_RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_DNS_QUERY: usize = 4096;

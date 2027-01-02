@@ -9,6 +9,7 @@ static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllo
 
 mod account_usage;
 mod agent_attention;
+mod apply_order;
 pub mod artifact;
 pub mod blobs;
 mod cbor_json;

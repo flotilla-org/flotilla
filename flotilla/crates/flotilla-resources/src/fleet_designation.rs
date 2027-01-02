@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
-use crate::{ApiPaths, InputMeta, NoStatusPatch, ReplicationClass, Resource, ResourceError};
+use crate::{ApiPaths, InputMeta, NoStatusPatch, Project, ReplicationClass, Resource, ResourceError};
 
 /// The fleet store authors this singleton; Definitions federation distributes it.
 pub const FLEET_DESIGNATION_NAME: &str = "fleet";
@@ -28,6 +28,10 @@ impl Resource for FleetDesignation {
         }
         spec.validate_roster().map_err(ResourceError::invalid)?;
         spec.validate_members().map_err(ResourceError::invalid)
+    }
+
+    fn required_records(spec: &Self::Spec) -> Vec<(&'static str, String)> {
+        vec![(Project::API_PATHS.kind, spec.project.clone())]
     }
 }
 

@@ -238,6 +238,10 @@ pub(super) struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
     pub protocol: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub at_prompt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -329,14 +329,29 @@ impl RealGithubAppTokenMinter {
             .map_err(|error| format!("decode installation resolution response for `{}`: {error}", request.repository))
     }
 
-    /// The install's consumer token, read on every request so a rotation takes effect at once.
-    async fn flotilla_work_send(&self, relay: &RelayConfig, request: reqwest::Request) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
+    /// flotilla.work's answer to `request`, unless it refused the consumer token the request holds.
+    async fn flotilla_work_send(
+        &self,
+        relay: &RelayConfig,
+        request: reqwest::Request,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), GithubAppMintError> {
         let label = ChannelLabel::http_from_url(request.url().as_str());
         let response = self
             .http
             .execute(request, &label)
             .await
-            .map_err(|error| format!("flotilla.work at {} unreachable: {error}", relay.endpoint))?;
+            .map_err(|error| GithubAppMintError::Other(format!("flotilla.work at {} unreachable: {error}", relay.endpoint)))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            // It answers a wrong token and an install it does not have alike.
+            return Err(GithubAppMintError::Refused(format!(
+                "flotilla.work at {} did not accept this host's relay token (HTTP {}): check the token in `{}`, which `[relay] \
+                 consumer_token_file` names, and that `[relay] install_id`, `{}`, is the install it was issued for",
+                relay.endpoint,
+                response.status(),
+                relay.consumer_token_file.display(),
+                relay.install_id
+            )));
+        }
         Ok((response.status(), response.body().to_vec()))
     }
 
@@ -353,7 +368,7 @@ impl RealGithubAppTokenMinter {
             .timeout(FLOTILLA_WORK_TIMEOUT)
             .build()
             .map_err(|error| GithubAppMintError::Other(format!("build installation lookup request: {error}")))?;
-        let (status, body) = self.flotilla_work_send(relay, request).await.map_err(GithubAppMintError::Other)?;
+        let (status, body) = self.flotilla_work_send(relay, request).await?;
         if !status.is_success() {
             let refused = format!(
                 "flotilla.work at {} found no installation for repository `{repository}` (HTTP {status}): {}",
@@ -383,7 +398,7 @@ impl RealGithubAppTokenMinter {
             .json(&body)
             .build()
             .map_err(|error| GithubAppMintError::Other(format!("build flotilla.work token request: {error}")))?;
-        let (status, body) = self.flotilla_work_send(relay, http_request).await.map_err(GithubAppMintError::Other)?;
+        let (status, body) = self.flotilla_work_send(relay, http_request).await?;
         let refused = || {
             format!(
                 "flotilla.work at {} refused a token for installation {} (HTTP {status}): {}",

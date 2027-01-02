@@ -55,6 +55,7 @@ mod finished;
 mod started;
 mod strip;
 use finished::Finished;
+pub use finished::{Hold, Holder, Running, RunningIn};
 pub use started::StartShown;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1222,6 +1223,10 @@ impl Sidebar {
             return Err(format!("workspace {id} has no subject to name it"));
         }
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)))?;
+        // A row can say that this is what keeps its crew open, by name.
+        if !self.held_crews().is_empty() {
+            self.invalidate();
+        }
         Ok(vec![])
     }
 
@@ -2649,7 +2654,7 @@ impl Sidebar {
         self.snapshot.get_or_init(|| {
             Rc::new(Snapshot {
                 revision: self.revision,
-                surface: self.state.presentation_in(self.evaluation()),
+                surface: self.state.presentation_in(self.evaluation(), &self.held_crews()),
                 errors: self.errors.clone(),
             })
         })
@@ -2707,7 +2712,8 @@ impl Sidebar {
     /// nothing kept from earlier evaluations. Kept state must not change it.
     #[cfg(test)]
     pub(crate) fn cold_surface(&self) -> SurfaceSnapshot {
-        self.state.cold(|state| state.presentation_in(&state.evaluate_revision()))
+        let held = self.held_crews();
+        self.state.cold(|state| state.presentation_in(&state.evaluate_revision(), &held))
     }
 
     pub fn detail_cards(&self) -> (u64, Vec<DetailCard>) {
@@ -2757,7 +2763,8 @@ impl Sidebar {
             opens: !has_link && opens(),
             splits: !has_link && self.state.split_opening(entity).is_some(),
             has_link,
-            removable: self.removable_ended(entity),
+            // One held open has its own ways out, which ask first.
+            removable: self.removable_ended(entity) && self.holds_on(entity).is_empty(),
         }
     }
 
@@ -3012,6 +3019,7 @@ impl Sidebar {
         let Some(pending) = self.pending.remove(&request_id) else {
             return false;
         };
+        let opened = result.as_ref().ok().copied().flatten().filter(|_| matches!(pending, Pending::Materialize(..)));
         match pending {
             // Not read: its row goes on saying only that it finished.
             Pending::Outcome(_) => return true,
@@ -3039,6 +3047,13 @@ impl Sidebar {
                     self.ensure_workspace(id);
                     let entry = self.workspaces.get_mut(&id).expect("just registered");
                     entry.record.life.follow(&mut self.clock, |life| life.kept = Some(false));
+                    // The host may lay the workspace out before it says it is
+                    // open. With no subject there is no primary slot yet, and
+                    // its terminal would become one of the person's.
+                    if entry.record.subject().is_none() {
+                        let retained = entry.record.subject.get().retained.clone();
+                        entry.record.follow_subject(&mut self.clock, Subject { entity: Some(entity.clone()), retained });
+                    }
                     self.state.bind_materializing_subject(&request, id, entity.clone());
                     // If observation arrived before acknowledgement, claim now.
                     let current = self.state.workspaces().to_vec();
@@ -3057,7 +3072,7 @@ impl Sidebar {
         self.invalidate();
         self.tell_refusals_without_a_row();
         self.refresh_workspace_records();
-        self.refresh_content();
+        self.refresh_all_content(false, opened);
         self.publish_workspaces();
         true
     }
