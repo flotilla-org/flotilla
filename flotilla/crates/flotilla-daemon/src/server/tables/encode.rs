@@ -49,9 +49,14 @@ impl Sent {
         Self { head: bytes, rest: Bytes::new(), opening }
     }
 
-    /// Its bytes, one piece after another.
+    /// Its bytes, one piece after another: a small message is one.
     pub(crate) fn pieces(self) -> impl Iterator<Item = Bytes> {
-        [Bytes::from(self.head), self.rest].into_iter().filter(|piece| !piece.is_empty())
+        let Self { mut head, mut rest, .. } = self;
+        if rest.len() <= SMALL {
+            head.extend_from_slice(&rest);
+            rest = Bytes::new();
+        }
+        [Bytes::from(head), rest].into_iter().filter(|piece| !piece.is_empty())
     }
 
     #[cfg(test)]
@@ -557,6 +562,9 @@ pub(super) fn plain_text(field: &Field<'_>) -> Result<Box<str>, String> {
     writer.field(field)?;
     String::from_utf8(writer.bytes).map(String::into_boxed_str).map_err(|error| error.to_string())
 }
+
+/// The most bytes that cost less to copy than to send apart.
+const SMALL: usize = 8 * 1024;
 
 /// The rows after which a message is given room for the rest.
 const ROOM_AFTER: usize = 16;

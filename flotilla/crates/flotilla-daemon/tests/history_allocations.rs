@@ -236,6 +236,12 @@ fn a_log_is_read_without_allocating_for_each_row() {
                 let all = cost(served.answer(accept, query, ROWS)).await;
                 one.tell(&format!("{encoding}, {order} first, one row"));
                 all.tell(&format!("{encoding}, {order} first, {ROWS} rows"));
+                // A row costs what its message does, and the lookup of the change that wrote it: each
+                // here has its own, and SQLite's statement cache copies the statement's text for it.
+                let (rows, sent) = (ROWS - 1, all.sent - one.sent);
+                let (allocations, bytes) = (all.allocations - one.allocations, all.bytes - one.bytes);
+                assert!(allocations * 10 < rows * 12, "{encoding}, {order}: {allocations} allocations for {rows} rows");
+                assert!(bytes < sent * 5, "{encoding}, {order}: {bytes} bytes allocated for {sent} sent");
             }
         }
 
@@ -255,5 +261,12 @@ fn a_log_is_read_without_allocating_for_each_row() {
             cost.tell(&format!("{subscribers} subscribers"));
             costs.push(cost);
         }
+        // The first of them also makes what is made once.
+        let (one, five) = (costs[1], costs[2]);
+        assert!(five.sent >= one.sent * 5, "five answers");
+        assert!(five.bytes * 2 < one.bytes * 3, "{} bytes for five, {} for one", five.bytes, one.bytes);
+        // Opening a table costs each of them the same whatever it holds.
+        let more = (five.allocations - one.allocations) / 4;
+        assert!(more * 2 < ROWS, "{more} allocations for each after the first");
     });
 }
