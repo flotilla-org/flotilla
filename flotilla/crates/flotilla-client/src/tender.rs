@@ -123,7 +123,7 @@ mod tests {
             (Reason::Unavailable { cause: UnavailableReason::Withdrawn }, "its flotillad is not serving"),
             (Reason::NotPublished, "fingerprint, ff00,"),
             (Reason::Refused { by: Refusal::Audience }, "fingerprint, ff00,"),
-            (Reason::Refused { by: Refusal::Publisher }, "does not trust this machine's Tender"),
+            (Reason::Refused { by: Refusal::Publisher }, "does not trust this machine"),
             (Reason::NoRoute { cause: NoRoute::NotPaired }, "`tender trust pair`"),
         ] {
             let said = explained(&cannot(DOOR, reason.clone()), &[]);

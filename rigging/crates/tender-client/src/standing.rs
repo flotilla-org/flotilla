@@ -1,4 +1,4 @@
-//! What Tender's answers mean for one publication: whether it opens, and why
+//! What the answers of the Tender beside a program mean for one publication: whether it opens, and why
 //! not. It asks nothing, so it holds however the answers came.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use tender_types::{
     reason::{CannotOpen, NoRoute, Passing, Publisher, Reason, Refusal},
 };
 
-use crate::publications::{Published, Reach, Unanswered};
+use crate::publications::Published;
 
 /// What Tender has said of its members and its Bindings.
 #[derive(Default)]
@@ -32,11 +32,9 @@ impl Known {
         Self { instance: Some(instance), ..Self::default() }
     }
 
-    /// The Bindings last: a member already followed by then has its own.
-    pub(crate) async fn ask(reach: &dyn Reach) -> Result<Self, Unanswered> {
-        let Diagnostics { instance, peers, .. } = reach.diagnostics().await?;
-        let peers = peers.into_iter().map(|peer| (peer.fingerprint.clone(), peer)).collect();
-        Ok(Self { instance: Some(instance.fingerprint), peers, ..Self::of(reach.bindings().await?) })
+    pub(crate) fn whole(diagnostics: Diagnostics, bindings: Vec<BindingEntry>) -> Self {
+        let peers = diagnostics.peers.into_iter().map(|peer| (peer.fingerprint.clone(), peer)).collect();
+        Self { instance: Some(diagnostics.instance.fingerprint), peers, ..Self::of(bindings) }
     }
 
     pub(crate) fn of(bindings: Vec<BindingEntry>) -> Self {

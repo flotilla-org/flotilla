@@ -16,10 +16,11 @@ use crate::{Fingerprint, PublicationId, UnavailableReason, Unnamed};
 pub struct CannotOpen {
     pub publication: PublicationId,
     pub reason: Reason,
-    /// The instance whose own scope the publication is in, if it is in one.
+    /// The instance whose own scope the publication is in, if it is in one; or
+    /// the one machine that was asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<Box<Publisher>>,
-    /// This instance, once its Tender said who it is.
+    /// This instance, once its Tender said who it is, or this program's own key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<Fingerprint>,
 }
@@ -73,10 +74,67 @@ pub enum Reason {
     TryAgain {
         cause: Passing,
     },
+    /// The program's own way to the machine gave no stream.
+    NoStream {
+        cause: NoStream,
+    },
+    /// What answered is not the machine asked for. Nothing was asked of it, and
+    /// trying again is no remedy.
+    WrongMachine {
+        /// The key it gave as its own; `None` when that was the right one, and
+        /// it did not prove that it holds it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered: Option<Fingerprint>,
+    },
+    /// The machine was reached, and gave no answer.
+    NoAnswer {
+        cause: NoAnswer,
+    },
     /// Tender did not say, or said something this version does not read.
     Unknown {
         detail: String,
     },
+}
+
+/// Why there is no stream to a machine, as whatever carries them says.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+#[non_exhaustive]
+pub enum NoStream {
+    /// What carries them was not reached itself.
+    Unreachable { detail: String },
+    /// It was, and the machine is not connected to it.
+    NotConnected,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+#[non_exhaustive]
+pub enum NoAnswer {
+    /// The stream ended first.
+    Ended { detail: String },
+    /// None came in time.
+    TooLate,
+}
+
+impl Display for NoStream {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable { detail } => write!(f, "the way to it can't be reached ({detail})"),
+            Self::NotConnected => f.write_str("it isn't connected"),
+        }
+    }
+}
+
+impl Error for NoStream {}
+
+impl Display for NoAnswer {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ended { detail } => write!(f, "the connection ended before it answered ({detail})"),
+            Self::TooLate => f.write_str("it did not answer in time"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
@@ -120,10 +178,7 @@ impl Display for CannotOpen {
                  `tender serve`, or its service"
             ),
             Reason::NotPublished => {
-                write!(
-                    f,
-                    "nobody this machine's Tender reaches offers it {publication}: it is not published, or does not admit this machine"
-                )?;
+                write!(f, "nobody reached from here offers {publication}: it is not published, or does not admit this machine")?;
                 instance.as_ref().map_or(Ok(()), |own| write!(f, ", whose fingerprint is {}", own.0))
             }
             Reason::NoRoute { cause: NoRoute::NotPaired } => write!(
@@ -139,7 +194,7 @@ impl Display for CannotOpen {
                 f.write_str(". `tender diagnostics` shows its peers")
             }
             Reason::Refused { by: Refusal::Publisher } => {
-                write!(f, "refused: {publisher} does not trust this machine's Tender")?;
+                write!(f, "refused: {publisher} does not trust this machine")?;
                 instance.as_ref().map_or(Ok(()), |own| write!(f, ", whose fingerprint is {}", own.0))
             }
             Reason::Refused { by: Refusal::Audience } => write!(f, "refused: {publication} no longer admits this machine"),
@@ -157,7 +212,14 @@ impl Display for CannotOpen {
             Reason::TryAgain { cause: Passing::NothingAnswered { detail } } => {
                 write!(f, "nothing answered at {publication} just now, though it is published ({detail}). Try again shortly")
             }
-            Reason::Unknown { detail } => write!(f, "this machine's Tender did not say how {publication} stands: {detail}"),
+            Reason::NoStream { cause } => write!(f, "can't reach {publisher} for {publication}: {cause}"),
+            Reason::WrongMachine { answered } => {
+                write!(f, "refused: what answered did not prove that it is {publisher}")?;
+                answered.as_ref().map_or(Ok(()), |answered| write!(f, ": its key is {}", answered.0))?;
+                write!(f, ". It was not asked for {publication}")
+            }
+            Reason::NoAnswer { cause } => write!(f, "{publisher} was reached for {publication}, and {cause}. Try again shortly"),
+            Reason::Unknown { detail } => write!(f, "Tender did not say how {publication} stands: {detail}"),
         }
     }
 }

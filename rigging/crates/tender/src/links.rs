@@ -26,6 +26,7 @@ use std::{
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use tender_protocol::{MAX_RELAY_HOPS, OPEN_TIMEOUT, Request, Response};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf, split},
     select, spawn,
@@ -38,7 +39,7 @@ use crate::{
     ByteStream, Dial, Error, Fingerprint, Route, Router,
     api::RouteStatus,
     protection::{Carried, Protection},
-    ssh::{Identity, MAX_RELAY_HOPS, OPEN_TIMEOUT, Request, Response, client_handshake, read_control, write_control},
+    ssh::{Identity, client_handshake, read_control, write_control},
 };
 
 /// The longest path a route may take, counting its last hop: a relayed
