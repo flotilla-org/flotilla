@@ -23,8 +23,8 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::Stamps,
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration, RootView},
-    CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
-    LOCAL_RETRY_BACKOFF, MANAGED_BY_LABEL, ORIGIN_ROOT_ANNOTATION,
+    CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, Resolution, ResolutionAction, ResolutionOutcome,
+    ResourceError, LOCAL_RETRY_BACKOFF, MANAGED_BY_LABEL, ORIGIN_ROOT_ANNOTATION,
 };
 use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
@@ -38,7 +38,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
-use crate::charter_delegation::BoundCharterReader;
+use crate::{apply_order::apply_order, charter_delegation::BoundCharterReader};
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -64,6 +64,48 @@ struct ManifestDocumentContext<'a> {
     revision: &'a str,
     key: &'a DocumentKey,
     identity: &'a ObjectIdentity,
+}
+
+/// One document of a revision: the `index`th of the file at `path`.
+struct DeclaredDocument {
+    path: PathBuf,
+    index: usize,
+    key: DocumentKey,
+    identity: Result<ObjectIdentity, String>,
+    document: Value,
+}
+
+/// What an operator asked of `key` and no pass has done yet.
+fn pending_resolution<'a>(spec: &'a ManifestRootSpec, key: &DocumentKey, previous: Option<&DocumentState>) -> Option<&'a Resolution> {
+    let resolved = previous.and_then(|state| state.resolved_token.as_deref());
+    spec.resolutions.get(key).filter(|resolution| resolved != Some(resolution.token.as_str()))
+}
+
+/// The order `declared` is applied in: each document after those of the revision it is refused
+/// without, and otherwise as the files hold them. A suspended document is not written, and one being
+/// adopted takes the live spec, so neither waits for what its file refers to.
+fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec, previous: &BTreeMap<DocumentKey, DocumentState>) -> Vec<usize> {
+    let adopting = |key: &DocumentKey| {
+        pending_resolution(spec, key, previous.get(key)).is_some_and(|resolution| resolution.action == ResolutionAction::Adopt)
+    };
+    let mut places = BTreeMap::<_, Vec<usize>>::new();
+    for (place, document) in declared.iter().enumerate() {
+        if let Ok(ObjectIdentity { kind, namespace, name }) = &document.identity {
+            let kind = flotilla_store::canonical_resource_kind(kind).unwrap_or(kind);
+            places.entry((kind, namespace.as_str(), name.as_str())).or_default().push(place);
+        }
+    }
+    let requires = declared.iter().map(|document| {
+        let Ok(identity) = &document.identity else { return BTreeSet::new() };
+        if spec.suspended.contains(&document.key) || adopting(&document.key) {
+            return BTreeSet::new();
+        }
+        // One that does not decode is refused for that as it is applied.
+        let required = flotilla_store::required_records(&document.document).unwrap_or_default();
+        let declared = required.iter().filter_map(|(kind, name)| places.get(&(*kind, identity.namespace.as_str(), name.as_str())));
+        declared.flatten().copied().collect()
+    });
+    apply_order(requires.collect())
 }
 
 impl fmt::Display for ObjectIdentity {
@@ -607,6 +649,7 @@ impl ResourceManifestReconciler {
         // Files this revision holds but that did not yield every document's identity: they may
         // still declare a document the root applied, so none of theirs is judged removed.
         let mut unread = BTreeSet::new();
+        let mut declared = Vec::new();
         for (path, parsed) in files {
             let relative = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
             let parsed = match parsed {
@@ -644,35 +687,41 @@ impl ResourceManifestReconciler {
                         }
                     }
                 };
-                let document_revision = document
-                    .pointer("/metadata/annotations/flotilla.work~1charter-revision")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&revision)
-                    .to_string();
-                let result = match identity {
-                    Ok(identity) => {
-                        self.reconcile_document(
-                            ManifestDocumentContext { path: &relative, revision: &document_revision, key: &key, identity: &identity },
-                            document,
-                            &root_resource.spec,
-                            previous.get(&key),
-                            &mut report,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason),
-                };
-                match result {
-                    Ok(state) => {
-                        documents.insert(key, state);
-                    }
-                    Err(reason) => {
-                        let state = refused_state(reason.clone(), previous.get(&key));
-                        documents.insert(key, state);
-                        let path =
-                            if index == 0 { relative.clone() } else { PathBuf::from(format!("{}#{}", relative.display(), index + 1)) };
-                        report.errors.push(ManifestDocumentError { path, reason });
-                    }
+                declared.push(DeclaredDocument { path: relative.clone(), index, key, identity, document });
+            }
+        }
+        let order = revision_order(&declared, &root_resource.spec, &previous);
+        let mut declared: Vec<_> = declared.into_iter().map(Some).collect();
+        for place in order {
+            let DeclaredDocument { path: relative, index, key, identity, document } =
+                declared[place].take().expect("each document has one place");
+            let document_revision = document
+                .pointer("/metadata/annotations/flotilla.work~1charter-revision")
+                .and_then(Value::as_str)
+                .unwrap_or(&revision)
+                .to_string();
+            let result = match identity {
+                Ok(identity) => {
+                    self.reconcile_document(
+                        ManifestDocumentContext { path: &relative, revision: &document_revision, key: &key, identity: &identity },
+                        document,
+                        &root_resource.spec,
+                        previous.get(&key),
+                        &mut report,
+                    )
+                    .await
+                }
+                Err(reason) => Err(reason),
+            };
+            match result {
+                Ok(state) => {
+                    documents.insert(key, state);
+                }
+                Err(reason) => {
+                    let state = refused_state(reason.clone(), previous.get(&key));
+                    documents.insert(key, state);
+                    let path = if index == 0 { relative.clone() } else { PathBuf::from(format!("{}#{}", relative.display(), index + 1)) };
+                    report.errors.push(ManifestDocumentError { path, reason });
                 }
             }
         }
@@ -909,10 +958,7 @@ impl ResourceManifestReconciler {
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(format!("{identity}: {error}")),
         };
-        let resolution = spec
-            .resolutions
-            .get(key)
-            .filter(|resolution| previous.and_then(|state| state.resolved_token.as_deref()) != Some(resolution.token.as_str()));
+        let resolution = pending_resolution(spec, key, previous);
         if spec.suspended.contains(key) {
             // Suspension is persistent operator intent. A resolution remains
             // pending until the operator removes this key from suspended.
