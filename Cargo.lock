@@ -7717,7 +7717,7 @@ version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
 dependencies = [
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -10691,7 +10691,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -11551,6 +11551,18 @@ dependencies = [
  "serde_json",
  "sha2",
  "tender-types",
+]
+
+[[package]]
+name = "tender-tunnel"
+version = "0.1.0"
+dependencies = [
+ "rigging-stream",
+ "rustls",
+ "tender-protocol",
+ "tender-types",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -12743,7 +12755,7 @@ dependencies = [
  "postcard",
  "pulley-interpreter",
  "rayon",
- "rustix 1.1.6",
+ "rustix",
  "semver",
  "serde",
  "serde_derive",
@@ -12857,7 +12869,7 @@ checksum = "2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69"
 dependencies = [
  "cc",
  "libc",
- "rustix 1.1.6",
+ "rustix",
  "wasmtime-environ",
  "wasmtime-internal-versioned-export-macros",
  "windows-sys 0.61.2",
@@ -12933,7 +12945,7 @@ dependencies = [
  "futures",
  "libc",
  "rand 0.10.5",
- "rustix 1.1.6",
+ "rustix",
  "rustix-linux-procfs",
  "tokio",
  "tracing",

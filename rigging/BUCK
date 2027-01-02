@@ -10217,6 +10217,115 @@ rustfmt_check(
 )
 
 export_file(
+    name = "tender-tunnel.Cargo.toml",
+    src = "crates/tender-tunnel/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "tender-tunnel",
+    srcs = glob(["crates/tender-tunnel/**"], exclude = ["crates/tender-tunnel/target/**", "crates/tender-tunnel/**/node_modules/**", "crates/tender-tunnel/tests/**", "crates/tender-tunnel/benches/**"]),
+    crate = "tender_tunnel",
+    crate_root = "crates/tender-tunnel/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "tender_tunnel",
+        "CARGO_MANIFEST_DIR": "$(location :tender-tunnel.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "tender-tunnel",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-stream",
+        "//rigging:tender-protocol",
+        "//rigging:tender-types",
+        "//third-party:rustls",
+        "//third-party:tokio",
+        "//third-party:tokio-rustls",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("tender-tunnel"),
+    use_content_based_paths = not incremental("tender-tunnel"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "tender-tunnel-unittest",
+    srcs = glob(["crates/tender-tunnel/**"], exclude = ["crates/tender-tunnel/target/**", "crates/tender-tunnel/**/node_modules/**"]),
+    crate = "tender_tunnel",
+    crate_root = "crates/tender-tunnel/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "tender_tunnel",
+        "CARGO_MANIFEST_DIR": "$(location :tender-tunnel.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "tender-tunnel",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-stream",
+        "//rigging:tender-protocol",
+        "//rigging:tender-types",
+        "//third-party:rustls",
+        "//third-party:tokio",
+        "//third-party:tokio-rustls",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("tender-tunnel"),
+    use_content_based_paths = not incremental("tender-tunnel"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/tender-tunnel",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "tender-tunnel-rustfmt",
+    srcs = glob(["crates/tender-tunnel/**"], exclude = ["crates/tender-tunnel/target/**", "crates/tender-tunnel/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/tender-tunnel/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "tender-types.Cargo.toml",
     src = "crates/tender-types/Cargo.toml",
     mode = "reference",
@@ -10861,6 +10970,50 @@ rust_library(
     doctests = False,
     incremental_enabled = incremental("tender-protocol"),
     use_content_based_paths = not incremental("tender-protocol"),
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "tender-tunnel--no-local",
+    srcs = glob(["crates/tender-tunnel/**"], exclude = ["crates/tender-tunnel/target/**", "crates/tender-tunnel/**/node_modules/**", "crates/tender-tunnel/tests/**", "crates/tender-tunnel/benches/**"]),
+    crate = "tender_tunnel",
+    crate_root = "crates/tender-tunnel/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "tender_tunnel",
+        "CARGO_MANIFEST_DIR": "$(location :tender-tunnel.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "tender-tunnel",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-stream",
+        "//rigging:tender-protocol--no-local",
+        "//rigging:tender-types--no-local",
+        "//third-party:rustls",
+        "//third-party:tokio",
+        "//third-party:tokio-rustls",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("tender-tunnel"),
+    use_content_based_paths = not incremental("tender-tunnel"),
     visibility = ["PUBLIC"],
 )
 

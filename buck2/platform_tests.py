@@ -51,8 +51,9 @@ PLATFORMS = {
             "rigging-watch", "xtask",
         ],
         "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios",
+                  "//rigging:tender-tunnel-ios",
                   # Tender's client, and the protocol it and the daemon speak.
-                  "//rigging:tender-client", "//rigging:tender-protocol"],
+                  "//rigging:tender-client", "//rigging:tender-protocol", "//rigging:tender-tunnel"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -129,7 +130,7 @@ PLATFORMS = {
             # The binaries Windows users run.
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
             # Tender's client, and the protocol it and the daemon speak.
-            "//rigging:tender-client", "//rigging:tender-protocol",
+            "//rigging:tender-client", "//rigging:tender-protocol", "//rigging:tender-tunnel",
         ],
         "test": [
             "cleat", "cleat-client", "cleat-protocol",

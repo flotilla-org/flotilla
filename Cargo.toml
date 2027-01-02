@@ -547,6 +547,7 @@ tempfile = "3"
 tender = {path = "rigging/crates/tender"}
 tender-client = {path = "rigging/crates/tender-client"}
 tender-protocol = {path = "rigging/crates/tender-protocol"}
+tender-tunnel = {path = "rigging/crates/tender-tunnel"}
 tender-types = {path = "rigging/crates/tender-types"}
 terminal-screen = {path = "cleat/crates/terminal-screen"}
 textwrap = "0.16"

@@ -44,6 +44,11 @@ def targets():
         actual = ":tender-client--no-local[static]",
         platform = "toolchains//ios:ios",
     )
+    native.configured_alias(
+        name = "tender-tunnel-ios",
+        actual = ":tender-tunnel--no-local[static]",
+        platform = "toolchains//ios:ios",
+    )
     # A machine reached from wasm, in Node: over a stream that can't leave its
     # thread, and with no Tokio runtime.
     wasm32(name = "tender-client-unittest-wasm32", actual = ":tender-client--no-local-unittest")
