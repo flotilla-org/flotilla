@@ -175,7 +175,10 @@ fn a_burst_is_read_in_large_pieces_and_waited_for_in_a_small_one() {
     };
     tell(ChannelRole::Controller, 1 << 20);
     let burst = std::mem::take(&mut *reads.lock().unwrap());
+    // The burst's last read may have been filled by just what was left; this one is not.
     tell(ChannelRole::Watcher, 0);
+    reads.lock().unwrap().clear();
+    tell(ChannelRole::Controller, 0);
 
     let largest = burst.iter().map(|(_, read)| *read).max().unwrap();
     assert!(largest > 32 * 1024, "the largest read of a burst: {largest} bytes");

@@ -506,7 +506,8 @@ impl Connection {
     ) -> Result<(), HandshakeError> {
         let mut writer = Some(writer);
         // Waited on with the small one. A read that fills its buffer says that more is there, which
-        // the large one takes, held only until it has.
+        // the large one takes, held only until it has: until the next read, where what was there was
+        // just what filled it.
         let mut idle = [0; IDLE_READ];
         let mut busy = Vec::new();
         loop {
