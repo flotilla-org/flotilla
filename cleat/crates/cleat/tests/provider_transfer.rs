@@ -87,11 +87,7 @@ impl Fixture {
         });
     }
     fn error(&self) -> String {
-        unsafe {
-            let mut s = CleatStr::default();
-            cleat_session_transfer_error(self.session, &mut s);
-            String::from_utf8_lossy(std::slice::from_raw_parts(s.ptr, s.len)).into_owned()
-        }
+        transfer_error(self.session)
     }
     fn hosting(&self) -> String {
         unsafe {
@@ -109,6 +105,13 @@ impl Drop for Fixture {
         }
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
+    }
+}
+fn transfer_error(session: *const CleatSession) -> String {
+    unsafe {
+        let mut s = CleatStr::default();
+        cleat_session_transfer_error(session, &mut s);
+        String::from_utf8_lossy(std::slice::from_raw_parts(s.ptr, s.len)).into_owned()
     }
 }
 fn wait(mut ready: impl FnMut() -> bool) {
@@ -212,7 +215,7 @@ fn embedded_holder_child() {
             &CleatAttachDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
         );
         assert!(!session.is_null());
-        assert!(cleat_session_adopt(session));
+        assert!(cleat_session_adopt(session), "{}", transfer_error(session));
         std::fs::write(std::path::Path::new(&root).join("holder-ready"), "ready").unwrap();
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -235,7 +238,10 @@ fn killed_embedded_process_releases_lease_and_leaves_recreatable_recording() {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    wait(|| fixture.temp.path().join("holder-ready").exists());
+    wait(|| {
+        assert_eq!(child.try_wait().unwrap(), None, "the holder ended before it had the session");
+        fixture.temp.path().join("holder-ready").exists()
+    });
     let dir = fixture.temp.path().join("default/sessions/moving");
     assert!(!cleat::recreate::session_is_recreatable(&dir));
     // Observe publication before killing the adopter: COMMITTED reaches the
