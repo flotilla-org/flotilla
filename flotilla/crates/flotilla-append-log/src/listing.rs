@@ -371,7 +371,7 @@ impl Listing {
             Ok(files) => files.into_iter().map(|file| (*generation, range.end, Ok(file))).collect(),
             Err(error) => vec![(*generation, range.end, Err(error))],
         });
-        let mut fetching: FuturesOrdered<BoxFuture<'_, (Expected, u64, u64, Result<Read, Unread>)>> = FuturesOrdered::new();
+        let mut fetching: FuturesOrdered<BoxFuture<'_, Fetched>> = FuturesOrdered::new();
         let (mut expected, mut read) = (Expected::default(), 0);
         let (mut parts, mut recent): (Vec<Part>, Option<Recent>) = (Vec::new(), None);
         let mut closed = None;
@@ -387,11 +387,11 @@ impl Listing {
                         Ok(file) => self.fetch(store, generation, file, to, enough).await,
                         Err(error) => Err(error.into()),
                     };
-                    (gives, generation, to, fetched)
+                    Fetched { generation, to, gave: gives, read: fetched }
                 };
                 fetching.push_back(fetch.boxed());
             }
-            let Some((gave, generation, to, fetched)) = fetching.next().await else { break };
+            let Some(Fetched { generation, to, gave, read: fetched }) = fetching.next().await else { break };
             expected = Expected { about: expected.about - gave.about, surely: expected.surely - gave.surely };
             let Read { wanted: Wanted { stored, from, until }, file, blocks } = fetched.map_err(|error| (generation, error))?;
             let (key, run) = (&stored.key, &file.run);
@@ -434,6 +434,14 @@ impl Listing {
         }
         Ok((parts, recent.unwrap_or_default()))
     }
+}
+
+/// What came of fetching a file that was expected to give `gave`, for a range of `generation` that ends at `to`.
+struct Fetched {
+    generation: u64,
+    to: u64,
+    gave: Expected,
+    read: Result<Read, Unread>,
 }
 
 /// Some of a file, read.

@@ -306,17 +306,16 @@ impl State {
             ("GET" | "HEAD", None) => {
                 let Some(object) = self.objects.get(&key) else { return refused(StatusCode::NOT_FOUND, "no such object") };
                 let len = object.body.len();
-                let mut response = match request.headers.get(header::RANGE).and_then(|range| asked(range, len)) {
-                    None => respond(StatusCode::OK, object.body.clone()),
+                let (mut response, sent) = match request.headers.get(header::RANGE).and_then(|range| asked(range, len)) {
+                    None => (respond(StatusCode::OK, object.body.clone()), len),
                     Some(range) if range.start >= len => return refused(StatusCode::RANGE_NOT_SATISFIABLE, "the range is past the object"),
                     Some(range) => {
                         let mut response = respond(StatusCode::PARTIAL_CONTENT, &object.body[range.clone()]);
                         let held = format!("bytes {}-{}/{len}", range.start, range.end - 1);
                         response.headers_mut().insert(header::CONTENT_RANGE, held.parse().expect("a range is a header value"));
-                        response
+                        (response, range.len())
                     }
                 };
-                let sent = response.body().size_hint().exact().expect("a body in memory");
                 let headers = response.headers_mut();
                 headers.insert(header::CONTENT_LENGTH, sent.into());
                 headers.insert(header::ETAG, HeaderValue::from_static("\"stand-in\""));
@@ -363,7 +362,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use object_store::{GetOptions, GetRange, MultipartUpload, ObjectStoreExt};
+    use object_store::{GetOptions, GetRange, MultipartUpload};
 
     #[test]
     fn the_oldest_written_go_past_the_limit() {
