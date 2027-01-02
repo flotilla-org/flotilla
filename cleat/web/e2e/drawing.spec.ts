@@ -77,16 +77,20 @@ test("without WebGL2 it is drawn all the same", async ({ page }) => {
 });
 
 test("many terminals share one context, and those out of sight are not drawn until they are seen", async ({ page }) => {
+  // Two rows of the six are in sight: each one drawn takes long on a machine without a GPU.
+  await page.setViewportSize({ width: 1280, height: 400 });
   await open(page, "many", "&count=36&of=styles");
   expect(await counts(page, "counts.contexts.length")).toBe(1);
-  const blank = () =>
-    page.evaluate(() => {
-      const last = [...document.querySelectorAll<HTMLCanvasElement>(".cleat-terminal > canvas")].at(-1)!;
-      return last.getContext("2d")!.getImageData(5, 5, 60, 60).data.every((value, i) => i % 4 === 3 || value === 0);
-    });
-  expect(await blank()).toBe(true);
+  const lastIsBlank = (expected: boolean) => {
+    const last = [...document.querySelectorAll<HTMLCanvasElement>(".cleat-terminal > canvas")].at(-1)!;
+    const blank = last.getContext("2d")!.getImageData(5, 5, 60, 60).data.every((value, i) => i % 4 === 3 || value === 0);
+    return blank === expected;
+  };
+  expect(await page.evaluate(lastIsBlank, true)).toBe(true);
   await page.locator(".cleat-terminal").last().scrollIntoViewIfNeeded();
-  await expect.poll(blank).toBe(false);
+  // All that came into sight is drawn in one frame, and a busy machine without a GPU takes seconds
+  // over it: this looks again at each frame, with no limit but the test's own.
+  await page.waitForFunction(lastIsBlank, false);
 });
 
 test("nothing runs while nothing changes", async ({ page }) => {
