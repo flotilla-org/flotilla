@@ -181,7 +181,8 @@ fn listing_places_allocates_nothing_when_idle_and_the_same_each_time_one_changes
     unsafe {
         let (h, workspace) = places_listed();
         let names: Vec<String> = (0..9).map(|at| format!("page {at}")).collect();
-        assert_eq!(places_frame(h, workspace, &names, 0), 9);
+        // Fleets is listed after them.
+        assert_eq!(places_frame(h, workspace, &names, 0), 10);
         let idle = allocations(|| {
             for _ in 0..1000 {
                 places_frame(h, workspace, &names, 0);
@@ -189,7 +190,7 @@ fn listing_places_allocates_nothing_when_idle_and_the_same_each_time_one_changes
         });
         eprintln!("1000 idle frames reading a strip of 9 places: {idle} allocations");
         assert_eq!(idle, 0);
-        let busy: Vec<u64> = (1..200).map(|n| allocations(|| assert_eq!(places_frame(h, workspace, &names, n % 9), 9))).collect();
+        let busy: Vec<u64> = (1..200).map(|n| allocations(|| assert_eq!(places_frame(h, workspace, &names, n % 9), 10))).collect();
         let (min, max) = (busy.iter().min().unwrap(), busy.iter().max().unwrap());
         eprintln!("a frame after another place is current: {min} to {max} allocations over {} frames", busy.len());
         let settled = &busy[20..];
