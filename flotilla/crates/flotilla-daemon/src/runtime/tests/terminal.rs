@@ -113,7 +113,7 @@ async fn contained_terminal_session_never_falls_back_from_the_requested_interior
         .await
         .expect_err("a missing interior cleat must fail instead of launching through passthrough");
 
-    assert_eq!(error, "terminal pool cleat unavailable for environment contained-work");
+    assert_eq!(error.message, "terminal pool cleat unavailable for environment contained-work");
 }
 
 #[tokio::test(start_paused = true)]

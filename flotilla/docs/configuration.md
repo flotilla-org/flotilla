@@ -1816,12 +1816,20 @@ why. A new conversation is started only when there is none to continue.
 
 A crew relaunched away from the vessel it last ran in gets its harness home back
 from the stores before its harness starts: the thread it resumes, checked whole
-against its hash chain, and the newest version of each memory file. A thread
-that does not come back whole is not resumed; the launch starts a new one and
-logs why, in a warning whose fields are `launch`, `conversation` (the convoy id
-and role), `harness` and `reason`. Nothing else records it. So does one whose
-last launch's log was never shipped, as a cloud sandbox's is not: no harness
-version is observed there. Lines written after the last flush of a vessel that
+against its hash chain, and the newest version of each memory file.
+
+While a store does not answer, the crew waits and does not start without its
+conversation. Its listing says so: `starting`, with the reason "its saved
+conversation cannot be read, and it waits for the store". It is tried again when
+another session's log finds a store answering again, and otherwise on a backoff. The
+wait has no limit and counts as no failed launch. It ends with the convoy.
+
+A thread the store answers is missing or damaged is not resumed; the launch
+starts a new one and logs why, in a warning whose fields are `launch`,
+`conversation` (the convoy id and role), `harness` and `reason`. A person is told
+too, where the host has a store and the harness's log is one it ships. A crew
+whose last launch's log was never shipped starts a new thread in the same way; a
+cloud sandbox's is not shipped, as no harness version is observed there. Lines written after the last flush of a vessel that
 was lost are not in the stores, and so not in the resumed thread. A home kept in
 named storage or on the host saves the write, and nothing depends on it.
 

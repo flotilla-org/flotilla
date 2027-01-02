@@ -54,7 +54,7 @@ use super::crew_launch::{
 use super::environments::{asked_of, backing_gone_now, not_removed};
 use super::last_output::last_output;
 use super::launch_asks::{after_failure, connection, SessionAsk};
-use super::restore::{rebuild_home, Launching};
+use super::restore::{rebuild_home, tell_anew, Launching};
 use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
 use super::state::{ControllerRuntimeState, OnHost};
 use super::terminal_following::attention;
@@ -342,7 +342,7 @@ impl TerminalControllerRuntime {
         launch: &TerminalRecord,
         start: &TerminalStart,
         tags: &[flotilla_terminal::TerminalSessionTag],
-    ) -> Result<TerminalLaunched, String> {
+    ) -> Result<TerminalLaunched, LaunchFailure> {
         let name = launch.session_name();
         // #3792: a crew on an SSH host runs in its vessel's own agent:
         // its providers, files and commands all go through that agent.
@@ -401,7 +401,7 @@ impl TerminalControllerRuntime {
                     .await?
             }
             None if credential_refs.is_empty() => Vec::new(),
-            None => return Err("host-local credential store unavailable".to_string()),
+            None => return Err("host-local credential store unavailable".to_string().into()),
         };
         let git_identity = crew_git_identity_environment(&credential_env);
         // An SSH host crew's bound layer: what credential delivery and its
@@ -413,6 +413,7 @@ impl TerminalControllerRuntime {
         declared_env.extend(credential_env);
         credential_env = declared_env.into_iter().collect();
         place_environment(&self.state, &launch.environment, vessel.as_deref(), &mut credential_env).await;
+        let mut anew = None;
         let (command, mut env, crew) = match &launch.program {
             TerminalProgram::Tool { command } => (command.clone(), credential_env.clone(), None),
             TerminalProgram::Agent { .. } => {
@@ -536,7 +537,7 @@ impl TerminalControllerRuntime {
                     brief: &assigned,
                     notice: restart_notice(&materialized_brief.path, added(&assigned, &materialized_brief.content)),
                 };
-                let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(launch, vessel.as_deref()).await?).await;
+                let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(launch, vessel.as_deref()).await?).await?;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: launch.role.clone(),
                     model: requirement.model.clone(),
@@ -547,6 +548,7 @@ impl TerminalControllerRuntime {
                     project: rebuilt.project(),
                     resume: rebuilt.resume,
                 })?;
+                anew = rebuilt.anew;
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
                 env.push(("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()));
@@ -585,7 +587,7 @@ impl TerminalControllerRuntime {
             session_id: session_id.clone(),
             facts: TerminalLaunchFacts { endpoint: None, agent: crew, build_jobs: None },
         };
-        let ask = SessionAsk { launched, recovered_from_lost };
+        let ask = SessionAsk { launched, recovered_from_lost, anew };
         self.state.session_asks.note(&launch.name, &launch.environment, ask.clone());
         pool.ensure_declared_session(&session_id, &command, &cwd, &env, &pool_tags, initial_size).await?;
         Ok(self.started(launch, &*pool, ask).await)
@@ -607,8 +609,9 @@ impl TerminalControllerRuntime {
 
     /// Completes `launch`, whose session `ask` names was started.
     async fn started(&self, launch: &TerminalRecord, pool: &dyn TerminalPool, ask: SessionAsk) -> TerminalLaunched {
-        let SessionAsk { mut launched, recovered_from_lost } = ask;
+        let SessionAsk { mut launched, recovered_from_lost, anew } = ask;
         self.state.session_asks.forget(&launch.name);
+        tell_anew(&self.state, &launch.name, anew).await;
         let (name, session_id) = (launch.session_name(), &launched.session_id);
         if recovered_from_lost {
             if let Err(error) = pool.retain_recovered_recording(name).await {
@@ -1039,11 +1042,11 @@ impl TerminalProvider for TerminalControllerRuntime {
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &self.start_of(launch)?, &tags).await
         };
-        let message = match started.await {
+        let failure: LaunchFailure = match started.await {
             Ok(launched) => return Ok(launched),
-            Err(message) => message,
+            Err(failure) => failure,
         };
-        let failure = after_failure(&self.state, &launch.environment, vessel.as_deref(), before, LaunchFailure::refused(message)).await;
+        let failure = after_failure(&self.state, &launch.environment, vessel.as_deref(), before, failure).await;
         let failure = match self.environment_missing(&launch.environment) {
             Some(missing) if failure.next != AfterFailure::Wait => LaunchFailure::waits(missing),
             _ => failure,

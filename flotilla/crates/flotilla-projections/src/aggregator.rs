@@ -3458,6 +3458,7 @@ mod tests {
             requested_at: flotilla_store_testkit::fixed_now(),
             since: flotilla_store_testkit::fixed_now(),
             reading: LifecycleReading::Ready { identity: name.into() },
+            waiting: None,
             facts: Some(TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "default".into())), agent: None, build_jobs: None }),
             agent_session: Some(test_launch(name)),
         };

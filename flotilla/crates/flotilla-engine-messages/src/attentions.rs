@@ -359,6 +359,9 @@ impl MessagePrimitives {
             Fact::ConversationEndLost { role, .. } => {
                 Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
+            Fact::ConversationStartedAnew { role, .. } => {
+                Cause::ConversationStartedAnew { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+            }
         };
         Ok((Attention { cause, reason: attention.told(Some(&convoy.convoy.launch)) }, inbox))
     }

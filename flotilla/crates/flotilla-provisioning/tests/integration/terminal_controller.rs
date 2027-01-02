@@ -17,8 +17,8 @@ use flotilla_provisioning::{
         controller::Controller,
         reads::StoreReads,
         terminal_actuator::{
-            retry_on_adoption, LaunchFailure, ScreenReading, Taken, TerminalActuator, TerminalFollower, TerminalLaunched, TerminalLiveness,
-            TerminalProvider, TerminalSight,
+            retry_on_adoption, AfterFailure, LaunchFailure, ScreenReading, Taken, TerminalActuator, TerminalFollower, TerminalLaunched,
+            TerminalLiveness, TerminalProvider, TerminalSight,
         },
     },
     stored::decided_registry,
@@ -488,6 +488,39 @@ async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_regist
     world.adopted.send_replace(());
     world.until("ready", |world| world.ready(&launch)).await;
     assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
+}
+
+// Behaviour (#6196): a launch waiting on what may not tell when it arrives, as a store that does not
+// answer, counts no failure however often it is tried, and is tried again after the time it gives.
+#[tokio::test(start_paused = true)]
+async fn a_launch_waiting_on_what_tells_nothing_is_tried_again_in_time_and_counts_no_failure() {
+    let world = World::start(RecordingProvider::default(), true);
+    let hour = Duration::from_secs(3600);
+    let waits = LaunchFailure { message: "the store does not answer".into(), next: AfterFailure::WaitOrRetry(hour) };
+    world.provider.asked().launch_error = Some(waits);
+    let (launch, _lease) = world.agent("v1");
+    // More than the kind's failure limit.
+    for tries in 1..=8 {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(world.provider.asked().launches.len(), tries, "one try an hour");
+        assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "a wait is no failure");
+        tokio::time::sleep(hour - Duration::from_secs(60)).await;
+    }
+    world.provider.asked().launch_error = None;
+    world.until("ready", |world| world.ready(&launch)).await;
+}
+
+// Behaviour (#6196): a launch that waits says on what, also once a try of it has failed.
+#[tokio::test(start_paused = true)]
+async fn a_launch_says_what_it_waits_on_also_after_a_failed_try() {
+    let world = World::start(RecordingProvider::default(), true);
+    world.provider.asked().launch_error = Some(LaunchFailure::failed("the store is busy"));
+    let (launch, _lease) = world.agent("v1");
+    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { failures: 1, .. })).await;
+    let away = "the store does not answer";
+    world.provider.asked().launch_error = Some(LaunchFailure::waits(away));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(world.terminals.record(&launch).waiting.as_deref(), Some(away));
 }
 
 // Behaviour: a launch waiting for its environment's adoption is released when its vessel ends, as

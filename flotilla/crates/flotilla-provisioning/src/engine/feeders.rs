@@ -17,7 +17,7 @@ use flotilla_schema::{Frozen, Kind, Ref, Text};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{held_up, indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
     terminals::{agent_view, holder_vessel, time},
     EngineError, Lifecycles,
@@ -71,6 +71,7 @@ fn record_with(view: View<ProcessKind>, agent: Option<AgentLaunch>) -> FeederRec
         shape: request.shape.into(),
         brief: request.brief.value().clone(),
         reading: view.judgement.reading(),
+        waiting: held_up(&view.state),
         name: view.name,
         home: view.home,
         agent,

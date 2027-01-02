@@ -75,6 +75,7 @@ fn session(vessel: &str, role: &str, reading: LifecycleReading) -> TerminalRecor
         requested_at: at(110),
         since: at(111),
         reading,
+        waiting: None,
         facts: None,
         agent_session: None,
     }

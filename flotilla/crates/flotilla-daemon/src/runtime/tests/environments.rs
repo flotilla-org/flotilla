@@ -680,6 +680,7 @@ pub(super) fn feeder_record(environment: &str, harness: &str, shape: &str) -> fl
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::InProgress,
+        waiting: None,
         agent: None,
     }
 }

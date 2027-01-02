@@ -83,7 +83,7 @@ use super::{
     last_output::last_output,
     launch_asks::{after_failure, connection, FeederAsk},
     primitives::Channel,
-    restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
+    restore::{log_fresh_thread, rebuild_home, tell_anew, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::{ControllerRuntimeState, OnHost},
     terminal::{declare_claude_shell, TerminalControllerRuntime, TerminalDeliveryOutcome},
@@ -782,6 +782,7 @@ impl FearnoughtServers {
             return Err(error);
         }
         self.state.feeder_asks.forget(&record.name);
+        tell_anew(&self.state, &record.name, ask.anew).await;
         Ok(FeederLaunched { feeder: started.id.to_string(), agent: ask.agent })
     }
 
@@ -842,7 +843,7 @@ impl FearnoughtServers {
                 brief: &assigned,
                 notice: restart_notice(&brief.path, added(&assigned, &brief.content)),
             };
-            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await);
+            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await?);
         }
         let (resume, project) = rebuilt
             .as_ref()
@@ -892,7 +893,8 @@ impl FearnoughtServers {
             notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief, shape)));
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
         let after = place.feeders(record).await.map_err(String::from)?.iter().map(|entry| entry.id).max().unwrap_or(0);
-        let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent };
+        let anew = rebuilt.as_ref().and_then(|rebuilt| rebuilt.anew.clone());
+        let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent, anew };
         self.state.feeder_asks.note(&record.name, &record.environment, ask.clone());
         let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
         let started: FeederEntry = read_json("/feeders", &started)?;

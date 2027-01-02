@@ -457,7 +457,8 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     if composition.host_direct {
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID", "HOME"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
-        discovery.runner = Arc::new(DummyCrewInstalled(Arc::clone(&discovery.runner)));
+        discovery.runner =
+            Arc::new(DummyCrewInstalled { host: Arc::clone(&discovery.runner), claude_code: composition.claude_code.is_some() });
     }
     let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);

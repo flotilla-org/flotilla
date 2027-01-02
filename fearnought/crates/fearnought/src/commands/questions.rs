@@ -110,7 +110,7 @@ pub fn describe(interrupt: &Interrupt, call: Option<&str>) -> Vec<String> {
 pub fn answer(interrupt: &Interrupt, words: &[String]) -> Result<ResumeEntry, String> {
     let questions = questions(interrupt);
     let required = questions.iter().filter(|question| question.required).count();
-    let enough = words.len() <= questions.len() && words.len() >= required && (required > 0 || !words.is_empty() || questions.is_empty());
+    let enough = words.len() <= questions.len() && words.len() >= required;
     if !enough {
         return Err(format!(
             "it asks {} things{}, and {} were answered:\n{}",

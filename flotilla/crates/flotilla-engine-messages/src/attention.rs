@@ -45,6 +45,8 @@ pub enum Cause {
     ConversationsUnsaved { host: Read },
     /// A convoy role's vessel was lost before the end of its conversation was saved.
     ConversationEndLost { role: Read },
+    /// A convoy role's crew started a new conversation, the saved one being missing or damaged.
+    ConversationStartedAnew { role: Read },
     /// An ended convoy's checkout went with its vessel before it was removed.
     CheckoutLost { checkout: Read },
     /// An ended convoy's checkout is kept with the vessel that stopped under its crew.
@@ -68,6 +70,7 @@ impl Cause {
             Cause::AgentUnreachable { .. }
             | Cause::ConversationsUnsaved { .. }
             | Cause::ConversationEndLost { .. }
+            | Cause::ConversationStartedAnew { .. }
             | Cause::CheckoutLost { .. }
             | Cause::CheckoutKept { .. } => VESSELS,
         }
@@ -79,7 +82,10 @@ impl Cause {
             Cause::ReclaimRefused { subject } | Cause::Stalled { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
             Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } | Cause::AgentUnreachable { vessel } => vessel,
-            Cause::DeliveryHeld { role } | Cause::AccountLimit { role } | Cause::ConversationEndLost { role } => role,
+            Cause::DeliveryHeld { role }
+            | Cause::AccountLimit { role }
+            | Cause::ConversationEndLost { role }
+            | Cause::ConversationStartedAnew { role } => role,
             Cause::Unconfirmed { session, .. } => session,
             Cause::ConversationsUnsaved { host } => host,
             Cause::CheckoutLost { checkout } | Cause::CheckoutKept { checkout } => checkout,
@@ -218,6 +224,11 @@ mod tests {
             (Cause::ConversationsUnsaved { host: read("host:kiwi") }, "fleet:lab/role:vessels", "host:kiwi"),
             (
                 Cause::ConversationEndLost { role: read("project:flotilla/convoy:demo/role:coder") },
+                "fleet:lab/role:vessels",
+                "project:flotilla/convoy:demo/role:coder",
+            ),
+            (
+                Cause::ConversationStartedAnew { role: read("project:flotilla/convoy:demo/role:coder") },
                 "fleet:lab/role:vessels",
                 "project:flotilla/convoy:demo/role:coder",
             ),
