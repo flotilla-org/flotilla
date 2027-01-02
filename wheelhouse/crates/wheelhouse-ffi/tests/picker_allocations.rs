@@ -1,7 +1,6 @@
 //! The picker's per-frame calls through the C ABI (AGENTS.md, "Allocation"):
-//! what it shows, and whether its workspace started a convoy, allocate
-//! nothing while nothing changes; a choice does. The tables crate's
-//! picker_allocations counts a waiting picker's frames, which need a start.
+//! what it shows, and how what its workspace started is going, allocate
+//! nothing while nothing changes; a choice does.
 //! Counted by this test binary's global allocator, on the measuring thread.
 use std::{mem::MaybeUninit, ptr};
 
@@ -25,6 +24,13 @@ const PREVIEW: &str = r#"{
   ]
 }"#;
 
+/// The project a picker starts in, as its subscription gives it.
+const PROJECT: &str = r#"{"target": {"kind": "entity", "value": {"kind": "project", "id": "project:fleet"}}, "source_id": "s", "unset": [], "set": {
+  "entity.kind": {"value": {"type": "text", "value": "project"}}, "display.label": {"value": {"type": "text", "value": "Fleet"}}}}"#;
+
+/// As flotilla prints what it says of a start it takes: nothing.
+const FLOTILLA: &str = "#!/bin/sh\nexit 0\n";
+
 extern "C" fn previews(_argv: *const Text, _count: usize, answer: *mut Text) -> u32 {
     unsafe { *answer = text(PREVIEW) };
     1
@@ -42,6 +48,8 @@ fn a_pickers_frame_allocates_only_when_something_changed() {
         assert!(error.is_null() && !h.is_null());
         let workspace = WorkspaceIdView { bytes: [7; 16] };
         assert_eq!(wheelhouse_workspace_register(h, workspace, &mut error), 1);
+        let row = WorkspaceInput { id: workspace, position: 0, name: text("New…"), selected: 1 };
+        assert_eq!(wheelhouse_observe(h, &row, 1, ptr::null(), 0, &mut error), 1);
         wheelhouse_picker_answer_previews(h, Some(previews));
         let frame = || {
             let mut picker = MaybeUninit::<PickerView>::zeroed();
@@ -62,6 +70,33 @@ fn a_pickers_frame_allocates_only_when_something_changed() {
         eprintln!("a picker's frame through the C ABI: {:?} allocations at most idle, {busy} after a choice", idle.iter().max());
         assert!(idle.iter().all(|&n| n == 0), "an idle picker's frame allocated: {idle:?}");
         assert!(busy > 0, "a choice is asked about");
+
+        let bin = std::env::temp_dir().join(format!("wheelhouse-picker-allocations-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("flotilla"), FLOTILLA).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(bin.join("flotilla"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        assert_eq!(wheelhouse_apply_patch_json(h, 1, text("fleet"), text(PROJECT), &mut error), 1);
+        wheelhouse_picker_act(h, workspace, WHEELHOUSE_PICKER_UNDO, text("harness=code"), text(""), ptr::null_mut());
+        frame();
+        let started = wheelhouse_picker_start(h, workspace, text("Go"), 0, None, ptr::null_mut(), &mut error);
+        assert!(error.is_null(), "{:?}", std::ffi::CStr::from_ptr(error));
+        assert_eq!(started, WHEELHOUSE_INTENT_ACCEPTED);
+        let starting = || {
+            let mut start = MaybeUninit::<StartView>::zeroed();
+            assert_eq!(wheelhouse_start_held(h, workspace), 1);
+            assert_eq!(wheelhouse_start_shown(h, workspace, start.as_mut_ptr()), 1);
+        };
+        let first = allocations(starting);
+        // Flotilla's answer changes what it says, and nothing does after.
+        while allocations(starting) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let idle: Vec<u64> = (0..200).map(|_| allocations(starting)).collect();
+        eprintln!("a start's frame through the C ABI: {first} allocations at first, {:?} at most idle", idle.iter().max());
+        assert!(idle.iter().all(|&n| n == 0), "an idle start's frame allocated: {idle:?}");
+        std::fs::remove_dir_all(&bin).unwrap();
         wheelhouse_destroy(h);
     }
 }

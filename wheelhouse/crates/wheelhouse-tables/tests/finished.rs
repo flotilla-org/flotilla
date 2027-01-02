@@ -14,7 +14,7 @@ use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::suggested_layout::{Content, LocalRecipe, RebindPolicy, ViewSpec};
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataValue, PlacementKey, WorkspaceId, LOCAL_PROVIDER};
 
-const GROUP: &str = "Finished, still open";
+const GROUP: &str = "Ended, still open";
 /// The wall clock when each test starts.
 const NOON: u64 = 1_790_000_000_000;
 const MINUTE: u64 = 60_000;
@@ -112,7 +112,7 @@ impl Host {
                 HostEffect::ShowWorkspace { workspace } => self.shown = Some(*workspace),
                 HostEffect::ReadOutcome { request_id, entity } => {
                     if let Some(state) = self.recorded.iter().find(|(name, _)| self.crew(name) == *entity).map(|(_, state)| *state) {
-                        self.fleet.sidebar.complete_outcome(*request_id, Some(state));
+                        self.fleet.sidebar.complete_outcome(*request_id, Some(state), None);
                     }
                 }
                 HostEffect::Say { .. } => {}
@@ -268,8 +268,8 @@ fn a_retired_crew_says_how_it_ended_from_its_row() {
     host.retire("beta");
     let requests = asked(&host.follow());
     assert_eq!(requests.iter().map(|(_, crew)| crew.clone()).collect::<Vec<_>>(), [host.crew("beta")]);
-    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Finished))]));
-    host.fleet.sidebar.complete_outcome(requests[0].0, Some("Abandoned"));
+    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Unsaid))]));
+    host.fleet.sidebar.complete_outcome(requests[0].0, Some("Abandoned"), None);
     assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Abandoned))]));
     let mut host = host.restart();
     host.read(vec![convoy("alpha", "wheelhouse", "alpha", "Active")]);
@@ -277,15 +277,43 @@ fn a_retired_crew_says_how_it_ended_from_its_row() {
     assert_eq!(asked(&host.follow()), []);
 }
 
+/// A fleet on an older flotilla has no row at the address of a crew that
+/// ended: that is no word that it finished.
 #[test]
-fn a_crew_whose_outcome_cant_be_read_says_only_that_it_finished() {
+fn a_crew_whose_outcome_cant_be_read_says_only_that_it_ended() {
     let mut host = Host::new(&["alpha", "beta"]);
     host.retire("beta");
     let requests = asked(&host.follow());
-    host.fleet.sidebar.complete_outcome(requests[0].0, None);
-    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Finished))]));
+    host.fleet.sidebar.complete_outcome(requests[0].0, None, None);
+    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Unsaid))]));
+    assert_eq!(Outcome::Unsaid.label(), "Ended");
     host.show("beta");
     assert_eq!(asked(&host.follow()), [], "it isn't asked over and over");
+    let wait = host.fleet.sidebar.slot_wait(host.workspace("beta"), "primary").unwrap();
+    assert_eq!((wait.title(), wait.detail().as_deref()), (Some("This crew has ended"), Some("Flotilla didn't say how it ended.")));
+}
+
+/// A crew that ended while its fleet couldn't be asked how: that is not
+/// flotilla's answer, and it is asked again once it is back.
+#[test]
+fn a_crew_whose_fleet_couldnt_be_asked_is_asked_after_again() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.show("beta");
+    host.retire("beta");
+    let detail = |host: &Host| host.fleet.sidebar.slot_wait(host.workspace("beta"), "primary").unwrap().detail();
+    let requests = asked(&host.follow());
+    assert_eq!(detail(&host).as_deref(), Some("It isn't known yet how it ended."));
+    host.fleet.sidebar.outcome_unasked(requests[0].0);
+    assert_eq!(detail(&host).as_deref(), Some("It isn't known yet how it ended."));
+    assert_eq!(asked(&host.follow()), [], "it isn't asked over and over");
+    host.fleet.sidebar.set_provider_stale(PROVIDER, true);
+    host.fleet.sidebar.set_provider_stale(PROVIDER, false);
+    let requests = asked(&host.follow());
+    host.fleet.sidebar.complete_outcome(requests[0].0, None, None);
+    assert_eq!(detail(&host).as_deref(), Some("Flotilla didn't say how it ended."));
+    host.fleet.sidebar.set_provider_stale(PROVIDER, true);
+    host.fleet.sidebar.set_provider_stale(PROVIDER, false);
+    assert_eq!(asked(&host.follow()), [], "it has answered");
 }
 
 #[test]

@@ -29,7 +29,8 @@ struct UIShell_Picker
   CFG_ID window;
   UIShell_WorkspaceId id;
   UIShell_PickerMake make;
-  B32 waiting;                      // for a convoy it started
+  B32 waiting;                      // for a convoy it started, staying itself
+  B32 held;                         // its workspace is of what it started
   B32 started;                      // what it typed has been started
   UIShell_PickerText text;          // its message, a draft when left
 };
@@ -94,12 +95,10 @@ uishell_picker_find(CFG_ID window, UIShell_WorkspaceId id)
   return picker;
 }
 
-// Whether the workspace is only its picker, as + opens one: it becomes what the
-// picker starts, and goes when it is left.
+// Whether a picker is all the workspace shows.
 internal B32
-uishell_picker_alone(CFG_Node *owner)
+uishell_picker_only(CFG_Node *owner)
 {
-  if(uishell_workspace_cfg_has_subject(owner)) { return 0; }
   Temp scratch = scratch_begin(0, 0);
   RD_PanelOwner panel_owner = rd_panel_owner_from_host(RD_PanelOwnerKind_Workspace, owner);
   RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, panel_owner, rd_arrangement_from_panel_owner(scratch.arena, panel_owner));
@@ -114,6 +113,45 @@ uishell_picker_alone(CFG_Node *owner)
   }
   scratch_end(scratch);
   return pickers == 1 && others == 0;
+}
+
+// Whether the workspace is only its picker, as + opens one: it becomes what the
+// picker starts, and goes when it is left.
+internal B32
+uishell_picker_alone(CFG_Node *owner)
+{
+  return !uishell_workspace_cfg_has_subject(owner) && uishell_picker_only(owner);
+}
+
+// The workspace is `convoy`'s from its start on, or no one's again when
+// flotilla refuses that (an empty entity).
+internal void
+uishell_picker_bind(CFG_Node *owner, WheelhouseEntity convoy)
+{
+  struct { String8 key, value; } parts[] =
+  {
+    {str8_lit("sidebar_entity_kind"), uishell_sidebar_string(convoy.kind)},
+    {str8_lit("sidebar_entity_id"), uishell_sidebar_string(convoy.id)},
+    {str8_lit("sidebar_entity_provider"), uishell_sidebar_string(convoy.provider)},
+  };
+  for EachElement(i, parts)
+  {
+    if(parts[i].value.size == 0) { uishell_store_drop_setting(owner, parts[i].key); }
+    else if(!str8_match(uishell_store_setting(owner, parts[i].key), parts[i].value, 0)) { uishell_store_set_setting(owner, parts[i].key, parts[i].value); }
+  }
+}
+
+// An agent is up in what was started here: its workspace's own content takes
+// the picker's place, as when one is opened on its subject.
+internal void
+uishell_picker_become(CFG_Node *owner)
+{
+  UIShell_SidebarResource resource = {"primary", "", "", ""};
+  CFG_Node *tab = uishell_sidebar_populate(owner, &resource, 1, str8_zero());
+  uishell_store_mark_follows(tab, 1);
+  uishell_store_set_setting(tab, str8_lit("content_state"), str8_lit("unavailable"));
+  if(cfg_node_child_from_string(owner, str8_lit("arrangement_fresh")) == &cfg_nil_node) { cfg_node_new(rd_state->cfg, owner, str8_lit("arrangement_fresh")); }
+  rd_request_frame();
 }
 
 // What a picker's workspace is called until something is started in it.
@@ -178,9 +216,9 @@ uishell_picker_selected(CFG_Node *window, UIShell_WorkspaceId id)
   return selected;
 }
 
-// Before each frame: makes what a picker chose, opens the convoy it started
-// once flotilla publishes it, and closes a workspace that is only a picker
-// when it is left without starting anything.
+// Before each frame: makes what a picker chose, follows what its workspace
+// started, and closes a workspace that is only a picker when it is left
+// without starting anything.
 internal void
 uishell_picker_tick(void)
 {
@@ -201,21 +239,37 @@ uishell_picker_tick(void)
         uishell_picker_make(state, window, owner, picker->make, done);
         picker->make = UIShell_PickerMake_Nothing;
       }
+      else if(wheelhouse_start_held(state->core, workspace))
+      {
+        WheelhouseStart start = {0};
+        picker->held = 1;
+        if(wheelhouse_start_shown(state->core, workspace, &start)) { uishell_picker_bind(owner, start.convoy); }
+      }
+      // Refused: it is as it was, and the composer comes back with its reason.
+      else if(picker->held && !wheelhouse_workspace_has_subject(state->core, workspace))
+      {
+        picker->held = 0;
+        uishell_picker_bind(owner, (WheelhouseEntity){0});
+        rd_request_frame();
+      }
+      // Of a convoy's workspace, one that was only ever its start.
+      else if(uishell_workspace_cfg_has_subject(owner) && uishell_picker_only(owner))
+      {
+        uishell_picker_become(owner);
+        done = 1;
+      }
+      else if(picker->held) { picker->held = 0; }
       else if(wheelhouse_picker_started_convoy(state->core, workspace, &convoy))
       {
         picker->waiting = 1;
         if(wheelhouse_picker_started_published(state->core, workspace))
         {
-          WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY, .workspace_id = workspace, .keep = !uishell_picker_alone(owner)};
+          WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY, .workspace_id = workspace};
           uishell_workspace_lifecycle_apply(window, &intent);
-          done = !intent.keep;
-          if(!done)
-          {
-            picker->waiting = 0;
-            picker->started = 1;
-            uishell_picker_text_release(&picker->text);
-            wheelhouse_picker_close(state->core, workspace);
-          }
+          picker->waiting = 0;
+          picker->started = 1;
+          uishell_picker_text_release(&picker->text);
+          wheelhouse_picker_close(state->core, workspace);
         }
       }
       // Refused: the composer comes back with its reason.
@@ -565,6 +619,61 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   return start && ready;
 }
 
+// What the workspace started, in place of the picker: what was asked for, how
+// it is going, and once it has failed, what can be done.
+internal void
+uishell_picker_start(UIShell_PickerPage *p, WheelhouseStart *start, void (*wake)(void))
+{
+  UIShell_Look *l = &p->look;
+  String8 message = uishell_sidebar_string(start->message);
+  F32 w = p->x1 - p->x0, inner = w - 2*l->space_m;
+  UIShell_TextLines lines = uishell_text_lines(p->scratch, message, l->font, l->size, inner);
+  F32 card_h = lines.count*l->line + 2*l->space_m;
+  UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), l->surface, str8_lit("start_message"), 0);
+  uishell_text(l, card, v2f32(l->space_m, l->space_m), inner, message, l->text, str8_lit("start_message_text"), 0);
+  p->y += card_h + l->space_l;
+  UI_Parent(p->root) UI_Rect(r2f32p(p->x0, p->y, p->x1, p->y + l->line*1.4f)) UI_FontSize(l->size*1.3f) UI_TextPadding(0)
+    UI_TextColor(start->over ? l->refusal : l->text)
+  {
+    ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###start_heading"), uishell_sidebar_string(start->heading));
+  }
+  p->y += l->line*1.4f + l->space_xs;
+  p->y += uishell_text(l, p->root, v2f32(p->x0, p->y), w, uishell_sidebar_string(start->detail), start->over ? l->text : l->muted, str8_lit("start_detail"), 0);
+  if(!start->over)
+  {
+    // What had the keys is gone: Tab starts afresh on what comes once it is over.
+    p->root->default_nav_focus_next_hot_key = p->root->default_nav_focus_next_active_key = ui_key_zero();
+    return;
+  }
+  p->y += l->space_m;
+  String8 again = str8_lit("Try again"), change = str8_lit("Change something first");
+  F32 again_w = uishell_button_width(l, again), change_w = uishell_button_width(l, change), x = p->x0 + again_w + l->space_s;
+  B32 retry = 0, edit = 0;
+  UI_Parent(p->root)
+  {
+    retry = uishell_button_primary(l, r2f32p(p->x0, p->y, p->x0 + again_w, p->y + l->control_h), again, str8_lit("start_again"), 0);
+    edit = uishell_button_plain(l, r2f32p(x, p->y, x + change_w, p->y + l->control_h), change, str8_lit("start_change"), 0, 0);
+  }
+  p->y += l->control_h;
+  UIShell_PickerViewState *v = p->v;
+  if(retry || edit)
+  {
+    char *error = 0;
+    v->refusal_size = 0;
+    B32 ok = retry ? wheelhouse_start_retry(p->core, p->workspace, wake, &error) == WHEELHOUSE_INTENT_ACCEPTED :
+                     wheelhouse_start_change(p->core, p->workspace, &error);
+    if(!ok)
+    {
+      String8 refusal = str8_cstring(error ? error : "flotilla could not be asked");
+      v->refusal_size = Min(refusal.size, sizeof(v->refusal));
+      MemoryCopy(v->refusal, refusal.str, v->refusal_size);
+    }
+    wheelhouse_string_free(error);
+    rd_request_frame();
+  }
+  if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("start_refused")); }
+}
+
 // The picker's page. Returns what a local tile asked to make, and in
 // `start_out` whether its message was started.
 internal UIShell_PickerMake
@@ -582,8 +691,9 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
   uishell_picker_dismiss(p);
   WheelhouseText convoy = {0};
   WheelhousePicker shown = {0};
-  B32 starting = wheelhouse_picker_started_convoy(core, workspace, &convoy);
-  if(starting)
+  WheelhouseStart start = {0};
+  if(wheelhouse_start_shown(core, workspace, &start)) { uishell_picker_start(p, &start, wake); }
+  else if(wheelhouse_picker_started_convoy(core, workspace, &convoy))
   {
     uishell_picker_said(p, push_str8f(scratch.arena, "Starting %S… its workspace opens once flotilla publishes it.", uishell_sidebar_string(convoy)),
                         l->muted, str8_zero(), str8_lit("picker_starting"));
@@ -704,7 +814,13 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
   }
   B32 start = 0;
   F32 height = 0;
-  v->beside = !uishell_picker_alone(uishell_workspace_node_from_id(window, id));
+  B32 held = wheelhouse_start_held(state->core, workspace);
+  WheelhouseStart started = {0};
+  B32 changing = held && !wheelhouse_start_shown(state->core, workspace, &started);
+  WheelhouseText kept = {0};
+  if(changing && !v->filled && wheelhouse_start_fill(state->core, workspace, &kept)) { uishell_text_field_set(&v->message, uishell_sidebar_string(kept)); }
+  v->filled = changing;
+  v->beside = !held && !uishell_picker_alone(uishell_workspace_node_from_id(window, id));
   UIShell_PickerMake make = uishell_picker_page(v, state->core, workspace, dim_2f32(ctx->rect), wm_send_wakeup_event, &start, &height);
   rd_view_fit_height(ctx->settings.view, height);
   String8 message = uishell_text_field_text(&v->message);

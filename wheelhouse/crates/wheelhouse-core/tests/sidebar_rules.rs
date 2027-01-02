@@ -674,7 +674,7 @@ fn an_open_session_of_a_finished_crew_shows_in_the_finished_group() {
     let open = twin.step("its workspace opening", Step::Observe(vec![workspace(1, "coder")]));
     let project_node = homes(&open, &p)[0].clone();
     let group = project_node.children.last().unwrap();
-    assert_eq!((group.key.clone(), group.label.as_str()), (PlacementKey::Finished { parent: p.clone() }, "Finished, still open"));
+    assert_eq!((group.key.clone(), group.label.as_str()), (PlacementKey::Finished { parent: p.clone() }, "Ended, still open"));
     let convoy_node = child(group, &done);
     assert!(convoy_node.open_line && group.open_line && project_node.open_line);
     assert_eq!(segment(&child(&convoy_node, &session)), "session");

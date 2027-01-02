@@ -1,5 +1,5 @@
 //! What a picker's frame costs in allocations (AGENTS.md, "Allocation"): native asks whether its workspace started a convoy, and
-//! while one waits whether flotilla has published it, every frame. Neither
+//! whether flotilla has published one a picker that stays did, every frame. Neither
 //! allocates, before a start or while one waits; the start itself is
 //! counted and printed.
 
@@ -24,8 +24,8 @@ fn a_pickers_frames_allocate_nothing_before_a_start_or_while_it_waits() {
     fleet.sidebar.observe(vec![Workspace { id: workspace, position: 0, name: "Workspace 1".into(), selected: true }], vec![]);
     // What native asks each frame: the view, then the tick before the next.
     let frame = |fleet: &Fleet| {
-        let started = fleet.sidebar.started_convoy(workspace).is_some();
-        std::hint::black_box(started && fleet.sidebar.started_convoy_published(workspace));
+        let stays = fleet.sidebar.started_convoy(workspace).is_some();
+        std::hint::black_box((stays && fleet.sidebar.started_convoy_published(workspace), fleet.sidebar.has_start(workspace)));
     };
 
     let idle: Vec<u64> = (0..200).map(|_| allocations(|| frame(&fleet))).collect();
@@ -41,7 +41,7 @@ fn a_pickers_frames_allocate_nothing_before_a_start_or_while_it_waits() {
     };
     let started = allocations(|| drop(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start, stays: false }).unwrap()));
     eprintln!("Start: {started} allocations");
-    assert!(fleet.sidebar.started_convoy(workspace).is_some());
+    assert!(fleet.sidebar.has_start(workspace));
 
     let waiting: Vec<u64> = (0..200).map(|_| allocations(|| frame(&fleet))).collect();
     eprintln!("a waiting picker's frame: {:?} allocations at most", waiting.iter().max());

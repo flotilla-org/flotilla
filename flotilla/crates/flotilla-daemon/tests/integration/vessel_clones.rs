@@ -244,7 +244,7 @@ async fn a_clone_refused_in_a_vessel_refuses_its_kind_to_the_same_grants_only() 
     fleet.project("bare", repository.clone(), None).await;
     fleet.project("granted", repository, Some("git")).await;
     let (first, _) = fleet.started("first", "bare", Some(DRYDOCK)).await;
-    let message = fleet.failed(&first).await.message().unwrap_or_default().to_owned();
+    let message = fleet.failed(&first).await.message().unwrap_or_default().into_owned();
     assert!(message.contains(&url) && message.contains(REFUSED), "{message}");
 
     for restarted in [false, true] {

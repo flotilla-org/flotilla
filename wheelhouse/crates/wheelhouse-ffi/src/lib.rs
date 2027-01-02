@@ -175,6 +175,9 @@ unsafe fn take<T, K>(value: *mut T) {
     }
 }
 
+/// The workspace a start was made in, and why flotilla refused it if it did.
+type StartAnswer = (WorkspaceId, Result<(), String>);
+
 /// A sidebar: one presentation client's core. Calls on one are serialised
 /// by the host.
 pub struct WheelhouseCore {
@@ -197,9 +200,8 @@ pub struct WheelhouseCore {
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
     level_menu_at: Option<(String, u64)>,
     pickers: picker::Pickers,
-    /// Each picker start whose command failed, and why, until the picker
-    /// next asks after its start.
-    start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
+    /// What flotilla said of each start, until a picker next asks after it.
+    start_answers: Arc<Mutex<Vec<StartAnswer>>>,
     /// What wheelhouse_locals_get last lent out.
     locals: Option<locals::LocalsCache>,
     /// What wheelhouse_strip_get last lent out.
@@ -344,7 +346,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             level_menu: vec![],
             level_menu_at: None,
             pickers: Default::default(),
-            start_failures: Default::default(),
+            start_answers: Default::default(),
             locals: None,
             strip: None,
         })),
@@ -696,17 +698,24 @@ pub unsafe extern "C" fn wheelhouse_follow_finished(
     .unwrap_or(0)
 }
 
-/// Complete a READ_OUTCOME effect's request with the state read, empty where
-/// there was none. Unknown or repeated request IDs are ignored.
+/// Complete a READ_OUTCOME effect's request with the state read and why it is
+/// in it, each empty where there was none; or, not `answered`, say that the
+/// fleet couldn't be asked. Unknown or repeated request IDs are ignored.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_complete_outcome(
     h: *mut WheelhouseCore,
     request_id: u64,
+    answered: u32,
     state: Text,
+    why: Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.sidebar.complete_outcome(request_id, Some(state.borrow()?).filter(|state| !state.is_empty()));
+        let said = |text: &'static str| Some(text).filter(|text| !text.is_empty());
+        match answered {
+            0 => h.sidebar.outcome_unasked(request_id),
+            _ => h.sidebar.complete_outcome(request_id, said(state.borrow()?), said(why.borrow()?)),
+        }
         Ok(())
     })
     .is_some() as u32
@@ -783,6 +792,12 @@ pub unsafe extern "C" fn wheelhouse_workspace_forget(
     })
     .is_some() as u32
 }
+/// 1 if the workspace has a subject, such as the convoy started in it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_workspace_has_subject(h: *mut WheelhouseCore, id: WorkspaceIdView) -> u32 {
+    run(h, ptr::null_mut(), |h| Ok(h.sidebar.workspace_subject(id.into()).is_some())).unwrap_or(false) as u32
+}
+
 /// 1 if the workspace is registered (or materialized) and not forgotten.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_workspace_registered(
@@ -1505,16 +1520,16 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
     })
     .is_some() as u32
 }
-/// Start `argv` and leave it to finish. A failure is reported on stderr and
-/// its reason (what the command said there) handed to `failed`, on the
-/// thread that waits for it.
-pub(crate) fn spawn_reporting(argv: &[String], failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+/// Start `argv` and leave it to finish. What came of it, a failure's reason
+/// being what the command said on stderr, is handed to `done`, on the thread
+/// that waits for it; a failure is reported on stderr too.
+pub(crate) fn spawn_reporting(argv: &[String], done: impl FnOnce(Result<(), String>) + Send + 'static) -> Result<(), String> {
     let line = argv.join(" ");
     spawn_answering(argv, Stdio::null(), move |answer| {
-        if let Err(reason) = answer {
+        if let Err(reason) = &answer {
             eprintln!("wheelhouse: `{line}` failed: {reason}");
-            failed(reason);
         }
+        done(answer.map(drop));
     })
 }
 /// Start `argv` and hand what it printed (with `stdout` piped), or why it

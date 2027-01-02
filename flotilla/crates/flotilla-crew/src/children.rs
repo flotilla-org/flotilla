@@ -12,8 +12,6 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::KindKeyed;
 use serde::Serialize;
 
-use crate::convoy::failed_work_reason;
-
 /// The most of a report's text a turn or a wait carries inline (#4969); the rest is read from its
 /// artifact.
 pub const REPORT_INLINE_LIMIT: usize = 16 * 1024;
@@ -190,11 +188,7 @@ impl ChildState {
             called,
             phase,
             ended: convoy.launch.ended.is_some(),
-            // Its end records why it failed, a moment after its work's failure shows it Failed.
-            message: convoy
-                .message()
-                .map(str::to_owned)
-                .or_else(|| (phase == ConvoyPhase::Failed && convoy.launch.ended.is_none()).then(|| failed_work_reason(convoy))),
+            message: convoy.message().map(|message| message.into_owned()),
             finished_at,
             question: questions.first().cloned(),
             questions,
