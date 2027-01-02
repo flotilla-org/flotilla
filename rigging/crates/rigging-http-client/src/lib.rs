@@ -137,10 +137,8 @@ impl ReqwestHttpClient {
     /// HttpClient String port and can contain request URLs; callers must sanitize them.
     #[cfg(feature = "tls")]
     pub fn restricted(proxy_url: Option<&str>, ca_pem: Option<&[u8]>) -> Result<Self, String> {
-        let mut builder = rigging_tls::client_builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never());
+        let mut builder =
+            rigging_tls::client_builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never());
         if let Some(proxy) = proxy_url {
             builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| "invalid proxy URL")?);
         }
@@ -172,7 +170,10 @@ impl ReqwestHttpClient {
 
     /// [`HttpClient::execute_streaming`], telling a request that was never sent from one that
     /// got no answer. A client that isn't [`Self::over`] an opener reports only the second.
-    pub async fn send(&self, #[cfg_attr(not(feature = "tls"), allow(unused_mut))] mut request: reqwest::Request) -> Result<http::Response<StreamingBody>, SendError> {
+    pub async fn send(
+        &self,
+        #[cfg_attr(not(feature = "tls"), allow(unused_mut))] mut request: reqwest::Request,
+    ) -> Result<http::Response<StreamingBody>, SendError> {
         match &self.client {
             Client::Opened(client) => Ok(client.send(request).await?.map(|body| StreamingBody(Source::Opened(body)))),
             #[cfg(feature = "tls")]

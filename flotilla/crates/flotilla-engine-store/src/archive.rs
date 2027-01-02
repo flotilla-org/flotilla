@@ -621,11 +621,10 @@ impl Archiver {
     }
 
     /// The first time after `now` that a candidate falls due to ship, has been due for
-    /// `overdue_micros`, or falls due to expunge. No candidate past the first of each is looked at.
+    /// `overdue_micros`, or falls due to expunge. Those further off than the first of each are not looked at.
     pub fn next_due(&self, now: Timestamp, grace_micros: i64, overdue_micros: i64) -> Option<Timestamp> {
-        let after = |order: &BTreeSet<(Timestamp, Arc<str>)>, wait: i64| {
-            order.iter().map(|(at, _)| at.saturating_add(wait)).find(|at| *at > now)
-        };
+        let after =
+            |order: &BTreeSet<(Timestamp, Arc<str>)>, wait: i64| order.iter().map(|(at, _)| at.saturating_add(wait)).find(|at| *at > now);
         self.candidates
             .values()
             .flat_map(|candidates| {

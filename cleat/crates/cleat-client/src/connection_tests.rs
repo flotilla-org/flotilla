@@ -156,8 +156,7 @@ fn a_burst_is_read_in_large_pieces_and_waited_for_in_a_small_one() {
         let _ = wake.lock().unwrap().send(());
     });
     let reads = Reads::default();
-    let connection =
-        Connection::open(Box::new(Recorded(Pipes { far, refuse: AtomicU32::new(0) }, Arc::clone(&reads))), Vec::new(), wake);
+    let connection = Connection::open(Box::new(Recorded(Pipes { far, refuse: AtomicU32::new(0) }, Arc::clone(&reads))), Vec::new(), wake);
     let geometry = TerminalResizeEvent { cols: 80, rows: 24, cell_width_px: 9.0, cell_height_px: 18.0 };
     let channel = connection
         .act(|client| client.attach("alpha".into(), AttachmentIdentity::default(), Some((geometry, ChannelRole::Controller))))

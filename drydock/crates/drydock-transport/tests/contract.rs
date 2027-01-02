@@ -113,6 +113,26 @@ async fn one_socket_serves_both_http_versions_and_their_byte_streams() {
     assert_eq!(bytes, b"over h1");
 }
 
+// What has arrived and is not read yet is held as an entry a frame, so a large body comes in few: a
+// client asks any server, one of an earlier build too, for frames four times HTTP/2's default.
+#[tokio::test]
+async fn a_large_body_arrives_in_large_frames() {
+    let (dialer, mut listener) = drydock_transport::memory();
+    let file = Bytes::from(vec![7; 1 << 20]);
+    let router = Router::new().route("/file", get(move || async move { file }));
+    tokio::spawn(async move { http::serve(listener.accept().await.unwrap(), router).await });
+    let (mut client, driver) = http::connect::<Empty<Bytes>>(dialer.connect().await.unwrap()).await.unwrap();
+    let request = hyper::Request::get("http://agent/file").body(Empty::new()).unwrap();
+    let mut body = client.send_request(request).await.unwrap().into_body();
+    let (mut received, mut largest) = (0, 0);
+    while let Some(frame) = body.frame().await {
+        let length = frame.unwrap().into_data().unwrap().len();
+        (received, largest) = (received + length, largest.max(length));
+    }
+    assert_eq!((received, largest), (1 << 20, 64 << 10));
+    driver.abort();
+}
+
 // Clients accept streaming request bodies; both chunks must arrive intact
 // through the same HTTP/2 connection rather than requiring a fully buffered body.
 #[tokio::test]

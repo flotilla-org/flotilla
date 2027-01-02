@@ -953,6 +953,31 @@ mod orchestrator_tests {
         assert!(Arc::ptr_eq(&pool, &cleat_pool(&again).expect("still discovered")), "the same facts reuse the probed pool");
     }
 
+    // A vessel has the same tools on its path as a host, but what reaches a forge, a cloud session or a
+    // model is its host's.
+    #[tokio::test]
+    async fn a_vessel_is_probed_for_its_sessions_and_harnesses_alone() {
+        let dir = tempdir().expect("tempdir");
+        let config = TestConfig::new(&dir.path().join("config"));
+        let root = ExecutionEnvironmentPath::new(dir.path());
+        let tools = ["claude", "cleat", "docker"];
+        let bag =
+            tools.iter().fold(EnvironmentBag::new(), |bag, tool| bag.with(EnvironmentAssertion::binary(*tool, format!("/usr/bin/{tool}"))));
+        let runner: Arc<dyn CommandRunner> = Arc::new(DiscoveryMockRunner::builder().build());
+        let factories = FactoryRegistry::default_all();
+
+        let host = factories.probe_all(&bag, &config, &root, Arc::clone(&runner)).await;
+        let mut vessel = factories.probe_vessel(&bag, &config, &root, Arc::clone(&runner)).await;
+        factories.activate_vessel(&mut vessel, &bag, &config, &root, &runner).await;
+        let names = |registry: &ProviderRegistry| registry.agent_adapters.ids().map(str::to_owned).collect::<Vec<_>>();
+
+        assert!(!host.cloud_agents.is_empty() && !host.ai_utilities.is_empty(), "these tools reach Claude's services from a host");
+        assert!(vessel.cloud_agents.is_empty() && vessel.ai_utilities.is_empty() && vessel.environment_providers.is_empty());
+        assert!(vessel.terminal_pools.get("cleat").is_some());
+        assert_eq!(names(&vessel), names(&host));
+        assert!(!names(&vessel).is_empty());
+    }
+
     #[tokio::test]
     async fn discover_providers_with_git_repo() {
         let dir = tempdir().expect("tempdir");
