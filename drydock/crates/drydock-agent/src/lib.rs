@@ -58,7 +58,7 @@ pub use drydock_protocol::service::{ExitStatus, Service, ServiceInfo, ServiceOut
 pub use drydock_protocol::{DiskReport, DiskWatch, Filesystem, Holding, ReservedSpace};
 use drydock_transport::ByteStream;
 #[cfg(unix)]
-pub use egress::CapturePorts;
+pub use egress::{CapturePorts, ClaimedPorts};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 pub use server::Agent;

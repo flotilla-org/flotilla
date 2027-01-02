@@ -163,28 +163,36 @@ fn finish_closes_after_every_sent_event_has_an_outcome() {
 // Input cancelled by a reset stays cancelled, and finishing does not wait for it.
 #[test]
 fn finish_does_not_wait_for_input_a_reset_cancelled() {
-    let target = Target::new(Config::default()).unwrap();
+    let clock = SteppedClock::new(2);
+    let target = Target::with_clock(Config::default(), clock.clone()).unwrap();
     let (a, b) = pair();
     let _server = Server::start(target.clone(), a).unwrap();
-    let client = Client::connect(b, Mode::Cooperative).unwrap();
+    let client = Client::connect_with_clock(b, Mode::Cooperative, clock.clone()).unwrap();
+    // What the client queued is with the target: one step to send it, and one to receive it.
+    let delivered = || clock.advance(Duration::from_millis(10));
     client.send(Event::Text("running".into())).unwrap();
-    let running = wait(|| target.next());
+    let running = clock.until(|| target.next());
     client.send(Event::Text("cancelled".into())).unwrap();
+    delivered();
     client.reset().unwrap();
     assert_eq!(client.unsettled(), 0);
+    // A reset cancels what the executor has not begun when it arrives, so it must arrive first.
+    delivered();
     target.complete(running.id, Outcome::Executed).unwrap();
-    let work = wait(|| target.next());
-    assert!(matches!(work.operation, Operation::Cleanup { .. }));
+    let work = clock.until(|| target.next());
+    assert!(matches!(work.operation, Operation::Cleanup { .. }), "{work:?}");
     target.complete(work.id, Outcome::Executed).unwrap();
-    wait(|| client.poll().filter(|status| matches!(status, Status::Reset { .. })));
+    clock.until(|| client.poll().filter(|status| matches!(status, Status::Reset { .. })));
     // The cancelled events' late results must not settle this one.
     client.send(Event::Text("fresh".into())).unwrap();
     assert_eq!(client.unsettled(), 1);
     client.finish();
-    let work = wait(|| target.next());
+    let work = clock.until(|| target.next());
     assert_eq!(work.operation, Operation::Event(Event::Text("fresh".into())));
     target.complete(work.id, Outcome::Executed).unwrap();
-    assert!(matches!(wait(|| target.next()).operation, Operation::Cleanup { .. }));
+    let work = clock.until(|| target.next());
+    assert!(matches!(work.operation, Operation::Cleanup { .. }), "{work:?}");
+    clock.release();
 }
 // A lost source leaves the count of what it never answered.
 #[test]

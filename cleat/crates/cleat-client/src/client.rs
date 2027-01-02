@@ -683,6 +683,28 @@ impl Client {
         }
     }
 
+    /// Whether the program is a shell waiting at its prompt with nothing
+    /// running under it, as far as the daemon says.
+    pub fn at_prompt(&self, channel: u32) -> bool {
+        self.live_entry(channel).is_some_and(|entry| entry.at_prompt)
+    }
+
+    /// The name of what runs in the terminal, or under its waiting shell, as
+    /// far as the daemon says.
+    pub fn running(&self, channel: u32) -> Option<&str> {
+        self.live_entry(channel)?.running.as_deref()
+    }
+
+    /// What the daemon lists of a session whose program hasn't ended.
+    fn live_entry(&self, channel: u32) -> Option<&DirectoryEntry> {
+        match self.attachments.get(&channel) {
+            Some(Attachment { exit: None, closed: None, session_id, .. }) if self.status.connected => {
+                self.directory.entries.get(session_id)
+            }
+            _ => None,
+        }
+    }
+
     // --- roles, size and input ---------------------------------------------
 
     /// The role the daemon granted, once it has.

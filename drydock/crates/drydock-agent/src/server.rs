@@ -1335,6 +1335,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn egress_configuration_failures_release_ports_and_restore_nft() {
+        // In a process of its own: a process that another test here forks has copies
+        // of the agent's listeners until its exec, and would hold their ports.
+        const ALONE: &str = "DRYDOCK_TEST_EGRESS_PORTS_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "server::tests::egress_configuration_failures_release_ports_and_restore_nft", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         for fail_persist in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let (_host, mut agent) = agent(dir.path()).await;
@@ -1359,8 +1372,9 @@ printf '\n--transaction--\n' >> "$0.log"
             if fail_persist {
                 std::fs::create_dir(&ca).unwrap();
             }
-            // Ports free on this host, which the checks below find released.
-            let ports = crate::CapturePorts::unused().unwrap();
+            // No other process can take these, so the checks below find what the agent holds.
+            let claimed = crate::ClaimedPorts::new().unwrap();
+            let ports = claimed.ports;
             Arc::get_mut(&mut agent.shared).unwrap().egress_system = crate::egress::System { nft, ca, ports };
             if !fail_persist {
                 // Refused before any listener is prepared: a forward holds a capture port.
@@ -1402,22 +1416,14 @@ printf '\n--transaction--\n' >> "$0.log"
             }
             // The agent has released every port before replying, so a caller
             // can retry at once. SO_REUSEADDR, as the agent binds, still
-            // refuses a live listener. Another test forking at this moment
-            // can hold a copy of a descriptor until its exec, so a bind
-            // refused by that window alone is retried briefly.
+            // refuses a live listener.
             let listen = |address: std::net::SocketAddr| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                loop {
-                    let socket = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::STREAM, None).unwrap();
-                    socket.set_reuse_address(true).unwrap();
-                    match socket.bind(&address.into()) {
-                        Ok(()) => break socket,
-                        Err(error) if std::time::Instant::now() < deadline && error.kind() == io::ErrorKind::AddrInUse => {
-                            std::thread::sleep(std::time::Duration::from_millis(10))
-                        }
-                        Err(error) => panic!("{address} is still held (fail_persist {fail_persist}): {error}"),
-                    }
-                }
+                let socket = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::STREAM, None).unwrap();
+                socket.set_reuse_address(true).unwrap();
+                socket
+                    .bind(&address.into())
+                    .unwrap_or_else(|error| panic!("{address} is still held (fail_persist {fail_persist}): {error}"));
+                socket
             };
             let wildcard = |port| (std::net::Ipv6Addr::UNSPECIFIED, port).into();
             let _dns = listen(wildcard(ports.dns));

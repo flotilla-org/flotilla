@@ -1808,6 +1808,18 @@ typedef struct {
   WheelhouseText cwd;
 } WheelhouseWorkdir;
 
+// A terminal a person opened in which something runs.
+typedef struct {
+  WheelhouseWorkspaceId workspace;
+  // Its tab's key among the workspace's slots.
+  WheelhouseText slot;
+  // What runs, or empty where that isn't known.
+  WheelhouseText name;
+  // Closing its workspace ends the program, rather than leave it running in
+  // a session somewhere else.
+  uint32_t stops;
+} WheelhouseRunningInput;
+
 // An entity: `{provider, kind, id}`. The provider is the Dashboard
 // subscription its facts come from ("local" for the core's own sections,
 // groups and refs); the same kind and ID under two providers are two
@@ -3579,12 +3591,18 @@ typedef struct {
   // WHEELHOUSE_ROW_MENU_*.
   uint32_t group;
   // It is `act`, an index into the menu's acts; else `intent`, a
-  // WHEELHOUSE_INTENT_*, of its entity.
+  // WHEELHOUSE_INTENT_*, of its entity, or of `workspace` if it has one.
   uint32_t is_act;
   size_t act;
+  // 0 for an item that shows the terminal `slot` of `workspace`.
   uint32_t intent;
   // The act has a form to open: it asks for something, or whether to.
   uint32_t asks;
+  // The workspace it is about; zero for none.
+  WheelhouseWorkspaceId workspace;
+  WheelhouseText slot;
+  // What to ask before its intent; empty to go ahead.
+  WheelhouseText question;
 } WheelhouseRowMenuItem;
 
 // A row's menu, borrowed until the next wheelhouse_row_menu_read of it.
@@ -3962,6 +3980,13 @@ typedef struct {
   // Why the crew it presents failed, on one line; empty where its fleet
   // didn't say, and for any other node.
   WheelhouseText why;
+  // What keeps the finished crew it presents open, and in which workspace,
+  // where CLOSE_FINISHED can't close it; empty otherwise.
+  WheelhouseText held;
+  // What CLOSE_FINISHED of the group of finished crews it is does, in the
+  // words of its button; empty where it would close nothing, and for any
+  // other node.
+  WheelhouseText close_all;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;
@@ -4800,11 +4825,11 @@ uint32_t wheelhouse_observe_workdirs(WheelhouseCore *h,
                                      size_t count,
                                      char **error_out);
 
-// Replace the workspaces something a person started still runs in, such as
-// a terminal of their own: no finished crew's workspace closes by itself,
-// or by CLOSE_FINISHED, while it is one of these.
+// Replace the terminals a person opened in which something runs: no finished
+// crew's workspace closes by itself, or by CLOSE_FINISHED, while one is in
+// it, and its row says so. Told the same again, it allocates nothing.
 uint32_t wheelhouse_observe_running(WheelhouseCore *h,
-                                    const WheelhouseWorkspaceId *workspaces,
+                                    const WheelhouseRunningInput *terminals,
                                     size_t count,
                                     char **error_out);
 

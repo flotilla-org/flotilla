@@ -350,6 +350,40 @@ pub unsafe extern "C" fn cleat_session_program_state(session: *const CleatSessio
     }
 }
 
+/// Whether the session's program is a shell waiting at its prompt with nothing
+/// running under it. False where that can't be told, or the daemon doesn't say.
+///
+/// # Safety
+///
+/// `session` must be null or a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_at_prompt(session: *const CleatSession) -> bool {
+    unsafe { session.as_ref() }.is_some_and(|session| session.attached.view.read(|client, channel, _| client.at_prompt(channel)))
+}
+
+/// Copy the name of what runs in the session's terminal as UTF-8, empty where
+/// it isn't known. A null buffer queries the required byte count (no trailing
+/// NUL).
+///
+/// # Safety
+///
+/// `session` and `out_len` must be valid; a non-null buffer must hold `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_running(
+    session: *const CleatSession,
+    buffer: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> bool {
+    let (Some(session), Some(out_len)) = (unsafe { session.as_ref() }, unsafe { out_len.as_mut() }) else {
+        return false;
+    };
+    session
+        .attached
+        .view
+        .read(|client, channel, _| unsafe { copy_whole(client.running(channel).unwrap_or_default().as_bytes(), buffer, capacity, out_len) })
+}
+
 /// # Safety
 ///
 /// `session` must be null or a session handle that has not

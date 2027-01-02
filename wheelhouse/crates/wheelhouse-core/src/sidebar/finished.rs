@@ -2,20 +2,132 @@
 //! decision 15): when each closes by itself, Close all, and asking the fleet
 //! how one ended when its rows went without saying. What finished, and where
 //! its row goes, is state.rs's.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use super::{HostEffect, Pending, Sidebar};
 use crate::{
     lifecycle::{self, Outcome},
     presentation::FINISHED_KIND,
+    state::KIND_CONVOY,
     EntityRef, PlacementKey, WorkspaceId,
 };
+
+/// A terminal a person opened, in which something runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Running {
+    pub workspace: WorkspaceId,
+    /// Its tab's key among the workspace's slots.
+    pub slot: String,
+    /// What runs, or empty where that isn't known.
+    pub name: String,
+    /// It ends when its workspace is closed: its program is Wheelhouse's own,
+    /// rather than a session somewhere else.
+    pub stops: bool,
+}
+
+/// A [`Running`], as a host says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunningIn<'a> {
+    pub workspace: WorkspaceId,
+    pub slot: &'a str,
+    pub name: &'a str,
+    pub stops: bool,
+}
+
+impl Running {
+    pub(crate) fn called(&self) -> &str {
+        if self.name.is_empty() {
+            "a terminal"
+        } else {
+            &self.name
+        }
+    }
+
+    fn is(&self, said: RunningIn<'_>) -> bool {
+        said == RunningIn { workspace: self.workspace, slot: &self.slot, name: &self.name, stops: self.stops }
+    }
+}
+
+impl RunningIn<'_> {
+    fn to_owned(self) -> Running {
+        Running { workspace: self.workspace, slot: self.slot.to_owned(), name: self.name.to_owned(), stops: self.stops }
+    }
+}
+
+/// What keeps a finished crew's row: why one of its workspaces stays open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub workspace: WorkspaceId,
+    pub name: String,
+    pub by: Holder,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Running(Vec<Running>),
+    Pinned,
+    /// What a person started in it didn't start.
+    NotStarted,
+    /// It is of something under the crew that hasn't finished.
+    Open,
+}
+
+impl fmt::Display for Hold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = &self.name;
+        match &self.by {
+            Holder::Running(terminals) => {
+                let are = if terminals.len() == 1 { "is" } else { "are" };
+                write!(f, "{} {are} running in “{name}”", listed(terminals, true))
+            }
+            Holder::Pinned => write!(f, "Pinned, which keeps “{name}” open"),
+            Holder::NotStarted => write!(f, "“{name}” didn't start"),
+            Holder::Open => write!(f, "“{name}” is still open"),
+        }
+    }
+}
+
+impl Hold {
+    /// What is asked before its workspace is closed anyway: what that stops.
+    pub fn question(&self) -> String {
+        let does = match &self.by {
+            Holder::Running(terminals) => {
+                let (stop, go_on): (Vec<_>, Vec<_>) = terminals.iter().cloned().partition(|running| running.stops);
+                let stops = (!stop.is_empty()).then(|| format!("This stops {}.", listed(&stop, false)));
+                let goes = if go_on.len() == 1 { "goes" } else { "go" };
+                let goes_on = (!go_on.is_empty()).then(|| format!("{} {goes} on running in Cleat.", listed(&go_on, true)));
+                stops.into_iter().chain(goes_on).collect::<Vec<_>>().join(" ")
+            }
+            Holder::Pinned => "Nothing of yours runs in it. The pin stays.".into(),
+            Holder::NotStarted => "Nothing of yours runs in it. What was to start is dropped.".into(),
+            Holder::Open => "Nothing of yours runs in it.".into(),
+        };
+        format!("Close “{}”? {does}", self.name)
+    }
+}
+
+/// Their names, as a sentence lists them, at its start or within it.
+fn listed(terminals: &[Running], starts: bool) -> String {
+    let first = |running: &Running| match running.name.as_str() {
+        "" if starts => "A terminal".to_owned(),
+        _ => running.called().to_owned(),
+    };
+    match terminals {
+        [] => String::new(),
+        [one] => first(one),
+        [one, two] => format!("{} and {}", first(one), two.called()),
+        [one, two, rest @ ..] => format!("{}, {} and {} more", first(one), two.called(), rest.len()),
+    }
+}
 
 /// What following finished crews' workspaces keeps between calls.
 #[derive(Default)]
 pub(super) struct Finished {
-    /// The workspaces something a person started still runs in.
-    running: BTreeSet<WorkspaceId>,
+    /// The terminals people opened in which something runs, in order.
+    running: Vec<Running>,
     /// The workspace last known to be shown.
     shown: Option<WorkspaceId>,
     /// What was followed last: the sidebar's revision and its records'.
@@ -30,16 +142,24 @@ pub(super) struct Finished {
 }
 
 impl Sidebar {
-    /// The open workspaces in which something a person started is still
-    /// running, such as a terminal of their own: none of a finished crew's
-    /// closes by itself or by Close all while it is one of these.
-    /// Told the same again, it allocates nothing.
-    pub fn observe_running(&mut self, workspaces: impl IntoIterator<Item = WorkspaceId, IntoIter: Clone>) {
-        let workspaces = workspaces.into_iter();
-        let running = &mut self.finished.running;
-        if workspaces.clone().count() != running.len() || !workspaces.clone().all(|id| running.contains(&id)) {
-            *running = workspaces.collect();
-            self.finished.followed = None;
+    /// The terminals people opened in which something runs, by workspace, then
+    /// as each shows them: no workspace of a finished crew closes by itself or
+    /// by Close all while one of these is in it. Told the same again, it
+    /// allocates nothing.
+    pub fn observe_running<'a>(&mut self, running: impl IntoIterator<Item = RunningIn<'a>, IntoIter: Clone>) {
+        let running = running.into_iter();
+        let known = &self.finished.running;
+        if running.clone().count() == known.len() && running.clone().zip(known).all(|(now, before)| before.is(now)) {
+            return;
+        }
+        let before = std::mem::replace(&mut self.finished.running, running.map(|running| running.to_owned()).collect());
+        self.finished.followed = None;
+        // Most terminals are in no finished crew's workspace, and a name can
+        // change often.
+        let kept = self.finished_workspaces();
+        let of_finished = |running: &&Running| kept.iter().any(|(_, id)| *id == running.workspace);
+        if before.iter().filter(of_finished).ne(self.finished.running.iter().filter(of_finished)) {
+            self.invalidate();
         }
     }
 
@@ -154,55 +274,115 @@ impl Sidebar {
         self.state.follow_shown_crew(shown)
     }
 
-    /// Close All of the finished group `key`: every workspace of its crews
-    /// but those kept open, which it names.
+    /// Close all of the finished group `key`: the crews whose rows name
+    /// nothing that keeps them open, each with every workspace of its.
     pub(super) fn close_finished_group(&mut self, key: &PlacementKey) -> Result<Vec<HostEffect>, String> {
-        let crews: Vec<(EntityRef, String)> = (self.snapshot_shared().surface.node(key))
+        let crews: BTreeSet<EntityRef> = (self.snapshot_shared().surface.node(key))
             .filter(|node| node.entity.kind == FINISHED_KIND)
             .ok_or("no such group of finished crews")?
             .children
             .iter()
-            .map(|node| (node.entity.clone(), node.label.clone()))
+            .filter(|crew| crew.held.is_none())
+            .map(|crew| crew.entity.clone())
             .collect();
-        let subjects = self.state.workspace_subjects();
-        let pinned: BTreeSet<EntityRef> = self.ref_targets().collect();
-        let (mut closing, mut left) = (vec![], vec![]);
-        for id in self.observed_order().0.into_iter().filter(|id| self.workspaces.contains_key(id)) {
-            let subject = subjects.get(&id);
-            let crew = subject.and_then(|subject| self.state.crew(subject));
-            let Some((crew, label)) = crews.iter().find(|(entity, _)| Some(entity) == crew.as_ref()) else { continue };
-            let Some(reason) = self.kept_open(id, subject, crew, &pinned) else {
-                closing.push(id);
-                continue;
-            };
-            let named = format!("{label} ({reason})");
-            if !left.contains(&named) {
-                left.push(named);
-            }
+        if crews.is_empty() {
+            return Err("Each of these is kept open, as its row says".into());
         }
-        let mut effects = self.close_finished(&closing);
-        if !left.is_empty() {
-            let text = format!("Left open: {}", left.join(", "));
-            effects.push(HostEffect::Say { text });
-        }
-        Ok(effects)
+        let closing: BTreeSet<WorkspaceId> =
+            self.finished_workspaces().into_iter().filter(|(crew, _)| crews.contains(crew)).map(|(_, id)| id).collect();
+        let order: Vec<WorkspaceId> = self.observed_order().0.into_iter().filter(|id| closing.contains(id)).collect();
+        Ok(self.close_finished(&order))
     }
 
-    /// Why the workspace `id` of the finished `crew` stays open until the
-    /// person changes something, if it does.
-    fn kept_open(
-        &self,
-        id: WorkspaceId,
-        subject: Option<&EntityRef>,
-        crew: &EntityRef,
-        pinned: &BTreeSet<EntityRef>,
-    ) -> Option<&'static str> {
-        if self.finished.running.contains(&id) {
-            Some("terminal running")
+    /// The open workspaces that keep each finished crew's row: its own, and
+    /// those of what is under it.
+    fn finished_workspaces(&self) -> Vec<(EntityRef, WorkspaceId)> {
+        let open = self.state.workspaces().iter().map(|tab| tab.tab_id).filter(|id| self.workspaces.contains_key(id));
+        let mut kept = vec![];
+        for id in open {
+            match self.retained_paths.get(&id) {
+                Some(path) => {
+                    let crews = path.iter().filter(|entity| entity.kind == KIND_CONVOY && self.state.crew_finished(entity));
+                    kept.extend(crews.map(|crew| (crew.clone(), id)));
+                }
+                // Its row hasn't been placed yet.
+                None => {
+                    let subject = self.workspaces.get(&id).and_then(|entry| entry.record.subject());
+                    kept.extend(subject.and_then(|subject| self.finished_crew(subject)).map(|crew| (crew, id)));
+                }
+            }
+        }
+        kept
+    }
+
+    /// What keeps finished crews' rows, each with its crew: the one answer to
+    /// what their rows say, what Close all closes and what a row's menu offers.
+    fn holds(&self) -> Vec<(EntityRef, Hold)> {
+        let kept = self.finished_workspaces();
+        if kept.is_empty() {
+            return vec![];
+        }
+        let subjects = self.state.workspace_subjects();
+        let pinned: BTreeSet<EntityRef> = self.ref_targets().collect();
+        let held = kept.into_iter().filter_map(|(crew, id)| {
+            let subject = subjects.get(&id);
+            let of = subject.and_then(|subject| self.finished_crew(subject));
+            let by = match &of {
+                Some(of) => self.kept_open(id, subject, of, &pinned)?,
+                // Nothing closes it for this crew's sake.
+                None => self.running_in(id).unwrap_or(Holder::Open),
+            };
+            Some((crew, Hold { workspace: id, name: self.workspace_name(id), by }))
+        });
+        held.collect()
+    }
+
+    /// Why each finished crew that Close all can't close stays open.
+    pub(super) fn held_crews(&self) -> BTreeMap<EntityRef, String> {
+        let mut held = BTreeMap::<EntityRef, String>::new();
+        for (crew, hold) in self.holds() {
+            let said = held.entry(crew).or_default();
+            if !said.is_empty() {
+                said.push_str(". ");
+            }
+            said.push_str(&hold.to_string());
+        }
+        held
+    }
+
+    /// What keeps `entity` open: a finished crew, or what one of its
+    /// workspaces is of.
+    pub(crate) fn holds_on(&self, entity: &EntityRef) -> Vec<Hold> {
+        let mut holds = self.holds();
+        if entity.kind != KIND_CONVOY {
+            let subjects = self.state.workspace_subjects();
+            holds.retain(|(_, hold)| subjects.get(&hold.workspace) == Some(entity));
+            holds.dedup_by_key(|(_, hold)| hold.workspace);
+        } else {
+            holds.retain(|(crew, _)| crew == entity);
+        }
+        holds.into_iter().map(|(_, hold)| hold).collect()
+    }
+
+    /// What a person calls the workspace.
+    fn workspace_name(&self, id: WorkspaceId) -> String {
+        self.overlay(id).ok().and_then(|overlay| overlay.name.or(overlay.subject_name)).unwrap_or_else(|| "Workspace".into())
+    }
+
+    fn running_in(&self, id: WorkspaceId) -> Option<Holder> {
+        let terminals: Vec<Running> = self.finished.running.iter().filter(|running| running.workspace == id).cloned().collect();
+        (!terminals.is_empty()).then_some(Holder::Running(terminals))
+    }
+
+    /// What keeps the workspace `id` of the finished `crew` open until the
+    /// person changes something, if anything does.
+    fn kept_open(&self, id: WorkspaceId, subject: Option<&EntityRef>, crew: &EntityRef, pinned: &BTreeSet<EntityRef>) -> Option<Holder> {
+        if let Some(running) = self.running_in(id) {
+            Some(running)
         } else if pinned.contains(crew) || subject.is_some_and(|subject| pinned.contains(subject)) {
-            Some("pinned")
+            Some(Holder::Pinned)
         } else if self.has_start(id) {
-            Some("it didn't start")
+            Some(Holder::NotStarted)
         } else {
             None
         }

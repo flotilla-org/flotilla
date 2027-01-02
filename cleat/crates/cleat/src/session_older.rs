@@ -779,6 +779,8 @@ fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
         rows: inspect.terminal.rows,
         epoch: None,
         protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+        at_prompt: false,
+        running: None,
     }
 }
 
@@ -1462,6 +1464,8 @@ mod tests {
             rows: 24,
             epoch: None,
             protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+            at_prompt: false,
+            running: None,
         };
         Process {
             id: 1,
@@ -1599,6 +1603,8 @@ mod tests {
             rows: 24,
             epoch: None,
             protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+            at_prompt: false,
+            running: None,
         };
         older.processes.push(Process {
             id: 1,

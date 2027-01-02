@@ -147,7 +147,7 @@ fn an_idle_frame_following_finished_crews_allocates_nothing() {
         let workspaces = [1, 2].map(|n| WorkspaceInput { id: id(n), position: n as usize, name: text("w"), selected: (n == 2) as u32 });
         assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 2, ptr::null(), 0, &mut error), 1);
 
-        let running = [id(2)];
+        let running = [RunningInput { workspace: id(2), slot: text("u:1"), name: text("htop"), stops: 1 }];
         let mut next = 0;
         let mut frame = |now| {
             assert_eq!(wheelhouse_observe_running(h, running.as_ptr(), 1, ptr::null_mut()), 1);

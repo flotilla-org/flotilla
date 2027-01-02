@@ -141,7 +141,7 @@ impl RowMenu {
             destructive: act.destructive,
         });
         self.items = match self.offers {
-            Some(offers) => row_menu(offers, verbs),
+            Some(offers) => row_menu(offers, &[], verbs),
             None => sidebar.row_menu(&self.entity, verbs),
         };
         true

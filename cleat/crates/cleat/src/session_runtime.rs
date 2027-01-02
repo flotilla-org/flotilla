@@ -15,6 +15,8 @@ use cleat_protocol::{
     vt::TerminalModeState,
 };
 
+#[cfg(unix)]
+use crate::host::prompt::ShellState;
 use crate::{
     conpty_startup::{ConptyStartup, StartupStep},
     da::DeviceAttributeTracker,
@@ -780,6 +782,11 @@ impl SessionRuntime {
             controller_fence: Default::default(),
             draft_set_aside: !self.set_aside_drafts.is_empty(),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn shell_state(&self) -> ShellState {
+        self.source.pty().map_or_else(ShellState::default, PtyChild::shell_state)
     }
 
     #[cfg(unix)]

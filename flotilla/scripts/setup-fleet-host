@@ -58,7 +58,9 @@ both limits inside it, and removes it.
     [manifests]                       # optional, on the fleet's home alone: daemon.toml's own table
     dir = "/home/me/.local/state/flotilla/charter-stores"
     source = "https://github.com/example/fleet"
-    reconciler_root = "01J..."        #   the host's id: the `host-id` file under flotillad's state
+    reconciler_root = "01J..."        #   the host's id, which its first start writes to
+                                      #   ~/.local/state/flotilla/<host_name>/host-id (under
+                                      #   $XDG_STATE_HOME/flotilla where that is set)
     git_credential = "flotilla-work"  #   optional: fetch the charter with a token flotilla.work
                                       #   mints for [relay], and never with this host's Git login
     [manifests.binding]
