@@ -856,7 +856,7 @@ impl Exec for Sail {
 /// One write, as root; Sail makes the parents.
 #[async_trait]
 impl GuestFiles for Sail {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let mut url = self.sailbox_url(id, &["files"])?;
         url.query_pairs_mut()
             .append_pair("path", &file.path)
@@ -865,8 +865,8 @@ impl GuestFiles for Sail {
             .append_pair("create_parents", "true")
             .append_pair("user", ROOT);
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        let content = Body::Bytes(bytes, "application/octet-stream");
-        self.api.call_within::<Value>(Method::PUT, url, content, c, deadline).await.map(drop)
+        let body = Body::file(content);
+        self.api.call_within::<Value>(Method::PUT, url, body, c, deadline).await.map(drop)
     }
 }
 

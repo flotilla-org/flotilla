@@ -33,7 +33,10 @@ impl HostNetwork {
 fn outgoing(mut request: Request) -> reqwest::Request {
     let mut sent = reqwest::Request::new(request.method().clone(), request.url().clone());
     *sent.timeout_mut() = request.timeout().copied();
-    *sent.body_mut() = request.body_mut().take().map(Into::into);
+    *sent.body_mut() = request.body_mut().take().map(|content| match content.bytes() {
+        Some(bytes) => bytes.clone().into(),
+        None => reqwest::Body::wrap(content.body()),
+    });
     *sent.headers_mut() = std::mem::take(request.headers_mut());
     sent
 }
@@ -105,5 +108,50 @@ impl Sink<Message> for Messages {
     }
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_close(cx).map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drydock_provider::{Content, Pieces, Source};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Gives `self.0`, whatever length was said.
+    struct Given(&'static [u8]);
+    #[async_trait]
+    impl Source for Given {
+        async fn read(&self, _: u64, _: u64) -> io::Result<Pieces> {
+            Ok(Box::pin(stream::iter([Ok(Bytes::from_static(self.0))])))
+        }
+    }
+    /// A request of six bytes from `source`: what the server read, and the client's result.
+    async fn sent(source: Given) -> (String, Result<http::Response<Bytes>, String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let mut request = Request::new(http::Method::PUT, url.parse().unwrap());
+        *request.body_mut() = Some(Content::read_from(Arc::new(source), 6));
+        let server = async {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut read = Vec::new();
+            while !read.ends_with(b"abcdef") && connection.read_buf(&mut read).await.is_ok_and(|read| read > 0) {}
+            if read.ends_with(b"abcdef") {
+                connection.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+            }
+            String::from_utf8(read).unwrap()
+        };
+        let network = HostNetwork::new().unwrap();
+        tokio::join!(server, network.fetch(request))
+    }
+
+    // So a vendor can tell a file that was cut off from a whole one.
+    #[tokio::test]
+    async fn a_body_read_from_a_source_states_its_length_and_ends_early_only_with_the_connection() {
+        let (read, answer) = sent(Given(b"abcdef")).await;
+        assert!(read.contains("content-length: 6\r\n") && read.ends_with("\r\n\r\nabcdef"), "{read}");
+        assert_eq!(answer.unwrap().status(), 200);
+        let (read, answer) = sent(Given(b"abc")).await;
+        assert!(!read.contains("abcdef"), "{read}");
+        answer.unwrap_err();
     }
 }

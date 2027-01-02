@@ -636,7 +636,7 @@ impl Exec for DockerSandboxes {
 /// The file's directory first, since a write makes no parents.
 #[async_trait]
 impl GuestFiles for DockerSandboxes {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let parent = std::path::Path::new(&file.path).parent().and_then(|p| p.to_str()).filter(|p| !p.is_empty());
         let parent = parent.ok_or_else(|| refused(format!("{} names no file", file.path)))?;
         let c = &self.access(c).await?;
@@ -647,7 +647,7 @@ impl GuestFiles for DockerSandboxes {
         // The mode is an integer of permission bits, as JSON numbers are: 0o755 goes as 493.
         url.query_pairs_mut().append_pair("path", &file.path).append_pair("mode", &file.mode.to_string());
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        let content = Body::Bytes(bytes, "application/octet-stream");
-        endpoint.call_within::<IgnoredAny>(Method::PUT, url, content, &scoped, deadline).await.map(drop)
+        let body = Body::file(content);
+        endpoint.call_within::<IgnoredAny>(Method::PUT, url, body, &scoped, deadline).await.map(drop)
     }
 }

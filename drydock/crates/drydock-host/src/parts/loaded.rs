@@ -39,6 +39,10 @@ impl Copy for wasm::WasmCopy {
     }
 }
 impl Form {
+    fn reach(&self) -> &Reached {
+        let (Self::Native { reach, .. } | Self::Wasm { reach, .. }) = self;
+        reach
+    }
     async fn start(&self) -> std::result::Result<Arc<dyn Copy>, String> {
         match self {
             Self::Native { library, reach } => {
@@ -281,8 +285,10 @@ impl Exec for Loaded {
 }
 #[async_trait]
 impl GuestFiles for Loaded {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
-        self.ask(Call::Changes, |part| part.put(id.into(), json(&file), bytes.into(), credential(c))).await
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
+        let length = content.length();
+        let held = self.form.reach().hold(content);
+        self.ask(Call::Changes, |part| part.put(id.into(), json(&file), held.number, length, credential(c))).await
     }
 }
 #[async_trait]

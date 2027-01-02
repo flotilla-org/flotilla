@@ -313,9 +313,9 @@ impl ProviderApi for Host {
         }
         Ok(port(provider.operations().streams)?.open(endpoint, &self.credentials).await?)
     }
-    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, bytes: Bytes) -> ApiResult<()> {
+    async fn put_file(&self, p: &str, id: &str, file: &GuestFile, content: Content) -> ApiResult<()> {
         let provider = self.instance(p).await?;
-        Ok(port(provider.operations().files)?.put(id, file.clone(), bytes, &self.credentials).await?)
+        Ok(port(provider.operations().files)?.put(id, file.clone(), content, &self.credentials).await?)
     }
     async fn push_access(&self, p: &str) -> ApiResult<PushAccess> {
         let provider = self.instance(p).await?;

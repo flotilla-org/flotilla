@@ -209,8 +209,8 @@ impl Exec for RemoteProvider {
 }
 #[async_trait]
 impl GuestFiles for RemoteProvider {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
-        self.host(c).put_file(self.name(), id, &file, bytes).await.map_err(mutation)
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
+        self.host(c).put_file(self.name(), id, &file, content).await.map_err(mutation)
     }
 }
 #[async_trait]

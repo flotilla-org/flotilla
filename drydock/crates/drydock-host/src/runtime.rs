@@ -135,7 +135,7 @@ struct Preview {
 #[serde(rename_all = "camelCase")]
 struct Upload {
     upload_id: Text,
-    chunk_bytes: usize,
+    chunk_bytes: u64,
 }
 #[derive(Deserialize, Default)]
 struct ErrorBody {
@@ -641,28 +641,25 @@ impl Exec for Runtime {
 // https://withruntime.com/docs/api
 #[async_trait]
 impl GuestFiles for Runtime {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let path = std::path::Path::new(&file.path);
         let (Some(folder), Some(name)) = (path.parent().and_then(|p| p.to_str()), path.file_name()) else {
             return Err(refused(format!("{} names no file", file.path)));
         };
-        let internal = |e: std::io::Error| ProtocolError::Internal { reason: "the upload's archive".into(), provider_error: e.to_string() };
         let mut header = tar::Header::new_ustar();
-        header.set_path(name).map_err(internal)?;
-        header.set_size(bytes.len() as u64);
-        header.set_mode(file.mode);
-        header.set_cksum();
-        let mut archive = tar::Builder::new(Vec::new());
-        archive.append(&header, &bytes[..]).map_err(internal)?;
-        let archive = archive.into_inner().map_err(internal)?;
+        // A name too long for the header itself is refused, not written as an entry of its own.
+        header
+            .set_path(name)
+            .map_err(|e| ProtocolError::Internal { reason: "the upload's archive".into(), provider_error: e.to_string() })?;
+        let archive = kit::tar::of_file(header, name, file.mode, content)?;
         let begin = json!({"path": folder, "user": "root"});
         let upload: Upload =
             self.api.call(Method::POST, self.sandbox_url(id, None, &["files", "archive", "uploads"])?, Body::json(&begin)?, c).await?;
-        let chunk_bytes = upload.chunk_bytes.clamp(1, MIB as usize);
-        for (index, chunk) in archive.chunks(chunk_bytes).enumerate() {
+        let chunk_bytes = upload.chunk_bytes.clamp(1, MIB);
+        for offset in (0..archive.length()).step_by(chunk_bytes as usize) {
             let mut url = self.sandbox_url(id, None, &["files", "archive", "uploads", &upload.upload_id])?;
-            url.query_pairs_mut().append_pair("offset", &(index * chunk_bytes).to_string());
-            let body = Body::Bytes(Bytes::copy_from_slice(chunk), "application/octet-stream");
+            url.query_pairs_mut().append_pair("offset", &offset.to_string());
+            let body = Body::file(archive.slice(offset..offset + chunk_bytes));
             self.api.call::<IgnoredAny>(Method::PUT, url, body, c).await?;
         }
         let commit = format!("{}:commit", &*upload.upload_id);
@@ -717,6 +714,8 @@ mod tests {
     struct Script {
         answers: Mutex<Vec<(u16, &'static str)>>,
         asked: Mutex<Vec<(String, String, serde_json::Value)>>,
+        /// What was sent that is not JSON, in order.
+        sent: Mutex<Vec<u8>>,
         deadlines: Mutex<Vec<Option<Duration>>>,
         /// The registry images are read from.
         registry: image_user::testing::Content,
@@ -727,7 +726,11 @@ mod tests {
             if request.url().host_str() == Some("registry.test") {
                 return self.registry.fetch(request).await;
             }
-            let body = request.body().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+            let bytes = request.body().cloned().unwrap_or_default().whole().await.unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap_or_default();
+            if body == serde_json::Value::Null {
+                self.sent.lock().unwrap().extend_from_slice(&bytes);
+            }
             let url = request.url();
             let target = url.query().map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
             self.asked.lock().unwrap().push((request.method().to_string(), target, body));
@@ -891,6 +894,31 @@ mod tests {
         assert!(matches!(runtime.destroy(ID, &key()).await, Err(ProtocolError::NotFound { .. })));
         let (preview, sandbox) = (format!("DELETE /v1/sandboxes/{ID}/previews/7811"), format!("DELETE /v1/sandboxes/{ID}"));
         assert_eq!(script.asked(), [preview.clone(), sandbox.clone(), preview, sandbox]);
+    }
+
+    // A file is a tar of it alone, sent in chunks of the size Runtime names, each at its offset.
+    #[tokio::test]
+    async fn a_file_is_sent_as_chunks_of_a_tar() {
+        let begun = r#"{"uploadId":"u1","chunkBytes":1000}"#;
+        let (runtime, script) = runtime(Ownership::default(), [(200, begun)].into_iter().chain([(200, "{}"); 5]).collect()).await;
+        let file = GuestFile { path: "/opt/tool".into(), mode: 0o755 };
+        let files = runtime.operations().files.unwrap();
+        files.put(ID, file, vec![7; 1500].into(), &key()).await.unwrap();
+        let uploads = format!("/v1/sandboxes/{ID}/files/archive/uploads");
+        let chunk = |offset: u32| format!("PUT {uploads}/u1?offset={offset}");
+        let begin = format!("POST {uploads}");
+        assert_eq!(script.asked()[..5], [begin, chunk(0), chunk(1000), chunk(2000), chunk(3000)]);
+        let sent = script.sent.lock().unwrap().clone();
+        let mut archive = tar::Archive::new(&sent[..]);
+        let mut entry = archive.entries().unwrap().next().unwrap().unwrap();
+        assert_eq!((entry.path().unwrap().to_str().unwrap(), entry.header().mode().unwrap()), ("tool", 0o755));
+        let mut read = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut read).unwrap();
+        assert_eq!(read, [7; 1500]);
+
+        let long = GuestFile { path: format!("/opt/{}", "n".repeat(101)), mode: 0o755 };
+        assert!(files.put(ID, long, Content::default(), &key()).await.is_err());
+        assert_eq!(script.asked().len(), 6);
     }
 
     // Suspend is one pause, its token the id. Resume reads the state once to

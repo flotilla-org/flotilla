@@ -54,14 +54,6 @@ impl drydock::launch::ImageResolver for Digests {
         Ok(image.into())
     }
 }
-struct Build;
-#[async_trait::async_trait]
-impl drydock::daemon::AgentBuilds for Build {
-    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
-        Ok(BUILD.to_vec())
-    }
-}
-
 struct Harness {
     // Under /tmp, so socket paths stay within SUN_LEN.
     _dir: tempfile::TempDir,
@@ -130,7 +122,11 @@ impl Harness {
              settings={{agent=true, poll_interval_ms=10, reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n",
             "a".repeat(64)
         );
-        let mut seams = Seams { dialer: gateway.clone(), builds: Arc::new(Build), ..Seams::new(Arc::new(Digests)) };
+        let mut seams = Seams {
+            dialer: gateway.clone(),
+            builds: Arc::new(drydock::agent::stand_in::Build::of(BUILD)),
+            ..Seams::new(Arc::new(Digests))
+        };
         let mut publication = String::new();
         if let Some([own, caller]) = tenders {
             seams.tender = Ok(own.paths.runtime.clone());

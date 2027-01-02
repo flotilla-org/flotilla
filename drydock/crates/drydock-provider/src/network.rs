@@ -1,7 +1,7 @@
 //! What a provider reaches its vendor through, however the provider runs:
 //! `drydock-host` gives a compiled-in one its own clients, and carries a
 //! loaded one's requests and WebSockets to them.
-use crate::ByteStream;
+use crate::{ByteStream, Content};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Sink, Stream};
@@ -9,14 +9,14 @@ use http::{HeaderMap, Method, Response};
 use std::{fmt, io, pin::Pin, time::Duration};
 use url::Url;
 
-/// A request with its whole body. Its accessors are `reqwest::Request`'s.
+/// A request. Its accessors are `reqwest::Request`'s.
 /// Mark a header that holds a secret sensitive, so that no text shows it.
 #[derive(Clone, Debug)]
 pub struct Request {
     method: Method,
     url: Url,
     headers: HeaderMap,
-    body: Option<Bytes>,
+    body: Option<Content>,
     timeout: Option<Duration>,
 }
 impl Request {
@@ -35,10 +35,10 @@ impl Request {
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.headers
     }
-    pub fn body(&self) -> Option<&Bytes> {
+    pub fn body(&self) -> Option<&Content> {
         self.body.as_ref()
     }
-    pub fn body_mut(&mut self) -> &mut Option<Bytes> {
+    pub fn body_mut(&mut self) -> &mut Option<Content> {
         &mut self.body
     }
     /// How long the whole exchange may take; the client's own deadline when none.
