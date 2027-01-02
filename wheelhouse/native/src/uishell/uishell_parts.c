@@ -142,11 +142,11 @@ uishell_selected_fill(Vec4F32 ground, Vec4F32 accent, B32 strong)
   return fill;
 }
 
-// The same on the theme's own background.
+// The same on the theme's own background, with what shows through it.
 internal Vec4F32
 uishell_selected_fill_plain(B32 strong)
 {
-  return uishell_selected_fill(ui_color_from_name(str8_lit("background")), v4f32(0, 0, 0, 0), strong);
+  return uishell_selected_fill(uishell_fill_seen(ui_state->fill, ui_color_from_name(str8_lit("background"))), v4f32(0, 0, 0, 0), strong);
 }
 
 // The theme's text on a selected `fill`: no fainter than it is on `ground`.

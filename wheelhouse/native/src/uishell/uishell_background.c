@@ -762,6 +762,19 @@ uishell_fill_over(UIShell_Look *l, UI_Fill *fill, Vec4F32 color)
   return over;
 }
 
+// What `color` on `fill` comes to where it is nearest to a stronger shade of
+// itself: over the darkest of what is behind a light one, the brightest behind
+// a dark one. What stands out from that stands out everywhere on it.
+internal Vec4F32
+uishell_fill_seen(UI_Fill *fill, Vec4F32 color)
+{
+  UI_Fill *over = uishell_fill_over(0, fill, color);
+  if(!over) { return color; }
+  F32 own = uishell_look_luminance(color);
+  F32 end = own > 0.2f ? Min(own, over->slot->darkest) : Max(own, over->slot->brightest);
+  return mix_4f32(v4f32(end, end, end, 1.f), color, over->tint);
+}
+
 internal U32
 uishell_sidebar_style(void)
 {

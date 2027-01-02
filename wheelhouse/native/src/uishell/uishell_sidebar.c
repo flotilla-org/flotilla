@@ -3416,7 +3416,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   { column = ui_build_box_from_stringf(0, "###row_column_%S", r->key); }
   ui_push_parent(column);
   ui_spacer(ui_px(2.f, 1));
-  Vec4F32 ground = r->background;
+  Vec4F32 ground = uishell_fill_seen(ui_state->fill, r->background);
   if(r->selected)
   {
     r->background = uishell_selected_fill(ground, r->accent, 0);

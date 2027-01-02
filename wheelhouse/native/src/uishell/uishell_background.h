@@ -77,6 +77,7 @@ internal UI_Fill *uishell_ground_fill(Vec4F32 color);
 internal UI_Fill *uishell_tinted_fill(UIShell_Look *l, Vec4F32 color, F32 tint, F32 blur);
 internal UI_Fill *uishell_part_fill(UIShell_Look *l, U32 part, Vec4F32 color, Rng2F32 frame);
 internal UI_Fill *uishell_fill_over(UIShell_Look *l, UI_Fill *fill, Vec4F32 color);
+internal Vec4F32 uishell_fill_seen(UI_Fill *fill, Vec4F32 color);
 internal void uishell_fill_draw(UI_Fill *fill, Rng2F32 rect, Vec4F32 color, F32 *alphas, F32 *radii, F32 thickness, F32 softness);
 internal U32 uishell_sidebar_style(void);
 internal B32 uishell_sidebar_has_base(void);
