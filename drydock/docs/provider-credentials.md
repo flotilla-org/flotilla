@@ -136,6 +136,7 @@ The module speaks Engine API v1.44 (Engine 25 and later): every request path sta
 | `GET /version`, then `GET /info` | readiness, the platform the module declares (the engine's `Os` and `Arch`), and `remaps_users` (`name=userns` or `name=rootless` in its `SecurityOptions`) |
 | `POST /images/create` (`fromImage` by digest, `platform`, the registry credential in `X-Registry-Auth`), read to the end of its progress stream; then `GET /images/{reference}/json` | prepare |
 | `GET /info`; `GET /volumes/{name}` of each named volume mounted; `POST /containers/create`; `POST /containers/{id}/start`; `GET /containers/{id}/json` | provision |
+| `POST /containers/{id}/stop`; `POST /containers/{id}/start` | suspend, which keeps the container's files and ends its processes; resume |
 | `GET /containers/json?all=1`, filtered by the `drydock.provider` label on a `shared_account`; `GET /containers/{id}/json` once for each of drydock's containers, for its size | list |
 | `GET /containers/{id}/json`; `GET /containers/{id}/stats` (`stream=false&one-shot=true`) of a running container; on a rootless engine, the start of `GET /containers/{id}/archive` of each `host_path` mount | inspect, with the user the image declares (`Config.User`: drydock creates the container without naming another) as `image_user` |
 | `GET /events`, filtered to containers and their state changes, and by the `drydock.provider` label on a `shared_account` | the feed |

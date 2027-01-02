@@ -361,7 +361,7 @@ impl drydock::launch::ImageResolver for Digests {
 }
 
 /// What a stand-in vessel agent's executable holds.
-const AGENT_BUILD: &[u8] = b"a vessel agent";
+pub(crate) const AGENT_BUILD: &[u8] = b"a vessel agent";
 
 /// A drydockd in `dir` configured by `config`, over a host of `registry`'s modules.
 async fn drydockd_over(dir: &Path, registry: module::Registry, config: &str) -> Arc<drydock::daemon::Daemon> {
@@ -370,7 +370,7 @@ async fn drydockd_over(dir: &Path, registry: module::Registry, config: &str) -> 
 }
 
 /// The host `dir`'s drydockds run `registry`'s modules in.
-async fn host_over(dir: &Path, registry: module::Registry) {
+pub(crate) async fn host_over(dir: &Path, registry: module::Registry) {
     let host = dir.join("host.sock");
     let at = host.clone();
     tokio::spawn(async move { drydock_host::Host::new(registry).serve_unix(at, std::future::pending()).await.expect("host") });
@@ -381,7 +381,7 @@ async fn host_over(dir: &Path, registry: module::Registry) {
 }
 
 /// A drydockd of `dir`'s host, started as `drydockd` starts.
-async fn drydockd_of(dir: &Path, config: &str) -> Arc<drydock::daemon::Daemon> {
+pub(crate) async fn drydockd_of(dir: &Path, config: &str) -> Arc<drydock::daemon::Daemon> {
     let connection = drydock::HostConnection::ExternalUnix { path: dir.join("host.sock") };
     let option = drydock::daemon::HostOption { optional: false, name: "rust".into(), connection };
     let run = dir.join("run");
@@ -399,7 +399,7 @@ async fn drydockd_of(dir: &Path, config: &str) -> Arc<drydock::daemon::Daemon> {
 }
 
 /// A drydockd's API while it is served.
-struct Served {
+pub(crate) struct Served {
     socket: PathBuf,
     leave: tokio::sync::oneshot::Sender<()>,
     serving: tokio::task::JoinHandle<()>,
@@ -407,7 +407,7 @@ struct Served {
 
 impl Served {
     /// `drydockd`'s API, at `socket`.
-    fn at(socket: PathBuf, drydockd: Arc<drydock::daemon::Daemon>) -> Self {
+    pub(crate) fn at(socket: PathBuf, drydockd: Arc<drydock::daemon::Daemon>) -> Self {
         let (leave, left) = tokio::sync::oneshot::channel();
         let at = socket.clone();
         let serving = tokio::spawn(async move {
@@ -417,7 +417,7 @@ impl Served {
         Self { socket, leave, serving }
     }
 
-    async fn end(self) {
+    pub(crate) async fn end(self) {
         self.leave.send(()).expect("it serves");
         self.serving.await.expect("it served");
         let _ = std::fs::remove_file(self.socket);
@@ -436,7 +436,7 @@ async fn serving_over(dir: &Path, vendor: &Unanswering) -> Served {
 }
 
 /// `daemon.toml` naming the drydockd at `socket` as the lab's `drydock/api`.
-fn publishing(socket: &Path) -> String {
+pub(crate) fn publishing(socket: &Path) -> String {
     format!("{}publication = {{ scope = \"drydock:lab\", name = \"drydock/api\" }}\n", naming(socket))
 }
 
@@ -469,7 +469,7 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/fleet-candidates/fixture
 
 /// Whether this process runs from an installed release, whose guest tools a drydock's vessel is given.
 /// One that does not runs `test` in one that does, and passes as that one passes.
-fn in_a_release(test: &str) -> bool {
+pub(crate) fn in_a_release(test: &str) -> bool {
     let program = std::env::current_exe().expect("the test executable");
     let beside = program.parent().expect("its directory");
     if beside.parent().is_some_and(|release| release.join("share/flotilla/guest-tools").is_dir()) {
@@ -491,73 +491,58 @@ fn in_a_release(test: &str) -> bool {
 /// Longer than a start waits for a drydockd to answer.
 const PAST_THE_LIMIT: Duration = Duration::from_secs(75);
 
-/// A drydockd of this test's process that runs dummy crews, whose API can be away: its vessel is this
-/// host, reached through a real agent, and goes on while nothing answers at the socket.
-struct Moored {
-    dir: tempfile::TempDir,
-    config: String,
-    _agent: Arc<drydock::agent::stand_in::Gateway>,
-    serving: Option<Served>,
-}
+/// A directory of this host that vessels standing on it share: the dummy crew's harness, the dummy
+/// forge's one repository, a home and a workspace.
+pub(crate) struct Ashore(pub(crate) tempfile::TempDir);
 
-impl Moored {
-    /// One that answers nobody yet.
-    async fn away() -> Self {
+impl Ashore {
+    pub(crate) fn new() -> Self {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new().prefix("dd.").tempdir_in("/tmp").expect("directory");
         let root = dir.path();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).expect("a private directory");
-        for made in ["vessel", "bin", "workspace", "home"] {
+        for made in ["bin", "workspace", "home", "forge"] {
             std::fs::create_dir(root.join(made)).expect("directory");
         }
-        // The dummy forge's one repository, which the vessel clones from a directory here.
-        let forge = root.join("forge");
-        std::fs::create_dir(&forge).expect("the forge");
+        // A vessel clones the repository from a directory here.
         let script = format!(
             "git init -q --bare -b main fleet && git -C fleet -c user.name=t -c user.email=t@t commit-tree -m first \\
              $(git -C fleet mktree </dev/null) | xargs git -C fleet update-ref refs/heads/main && \\
              git config --file ../home/.gitconfig url.file://$PWD/.insteadOf {}/dummy/",
             flotilla_config::dummy_fleet::DEFAULT_DUMMY_FORGE_SERVICE_URL
         );
-        let made = Command::new("sh").args(["-ec", &script]).current_dir(&forge).output().expect("git runs");
+        let made = Command::new("sh").args(["-ec", &script]).current_dir(root.join("forge")).output().expect("git runs");
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let crew = root.join("bin").join(DUMMY_CREW_BINARY);
         std::fs::write(&crew, format!("#!/bin/sh\necho '{DUMMY_CREW_BINARY} 1.0.0'\n")).expect("the crew's harness");
         std::fs::set_permissions(&crew, std::fs::Permissions::from_mode(0o755)).expect("harness mode");
-        let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        Self(dir)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// The agent of the vessel named `vessel`, whose socket is `agent.sock` in the directory of that name.
+    pub(crate) fn agent(root: &Path, vessel: &str) -> Arc<drydock::agent::stand_in::Gateway> {
+        std::fs::create_dir(root.join(vessel)).expect("the vessel's directory");
         let environment = [
             (DUMMY_FLEET_ENV, "1".to_owned()),
             ("FLOTILLA_ENVIRONMENT_ID", "moored".to_owned()),
-            ("PATH", path),
+            ("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display())),
             ("HOME", root.join("home").display().to_string()),
         ];
-        let agent = drydock::agent::stand_in::Gateway::start_with_environment(
-            &root.join("vessel"),
+        drydock::agent::stand_in::Gateway::start_with_environment(
+            &root.join(vessel),
             AGENT_BUILD,
             drydock_protocol::Platform::new("linux", "amd64"),
             environment.map(|(name, value)| (name.into(), value.into())),
         )
-        .expect("the vessel's agent");
-        let settings = format!(
-            "owned = true, agent = true, host_filesystem = true, workspace_root = {:?}, relay_socket = {:?}, poll_interval_ms = 3600000",
-            root.join("workspace"),
-            root.join("vessel/agent.sock")
-        );
-        let config = format!("[providers.sandbox]\nmodule = \"reference\"\ncredential = {{ env = \"PATH\" }}\nevents = {{ poll_seconds = 3600 }}\nsettings = {{ {settings} }}\n");
-        host_over(root, drydock_host::reference::registry()).await;
-        Self { dir, config, _agent: agent, serving: None }
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.path().join("drydock.sock")
-    }
-
-    async fn arrive(&mut self) {
-        self.serving = Some(Served::at(self.socket(), drydockd_of(self.dir.path(), &self.config).await));
+        .expect("the vessel's agent")
     }
 
     /// Removes what `daemon` laid at the writable base of its vessels, which here is this host's `/tmp`.
-    async fn sweep(daemon: &TestDaemon) {
+    pub(crate) async fn sweep(daemon: &TestDaemon) {
         use sha2::Digest;
         for row in daemon.rows("environment", "").await {
             let environment = row.get("resource.name").and_then(|name| name.as_str()).expect("a name").to_owned();
@@ -566,6 +551,40 @@ impl Moored {
                 let _ = std::fs::remove_dir_all(Path::new("/tmp/flotilla-config").join(kept).join(&laid[..16]));
             }
         }
+    }
+}
+
+/// A drydockd of this test's process that runs dummy crews, whose API can be away: its vessel is this
+/// host, reached through a real agent, and goes on while nothing answers at the socket.
+struct Moored {
+    ground: Ashore,
+    config: String,
+    _agent: Arc<drydock::agent::stand_in::Gateway>,
+    serving: Option<Served>,
+}
+
+impl Moored {
+    /// One that answers nobody yet.
+    async fn away() -> Self {
+        let ground = Ashore::new();
+        let root = ground.path();
+        let agent = Ashore::agent(root, "vessel");
+        let settings = format!(
+            "owned = true, agent = true, host_filesystem = true, workspace_root = {:?}, relay_socket = {:?}, poll_interval_ms = 3600000",
+            root.join("workspace"),
+            root.join("vessel/agent.sock")
+        );
+        let config = format!("[providers.sandbox]\nmodule = \"reference\"\ncredential = {{ env = \"PATH\" }}\nevents = {{ poll_seconds = 3600 }}\nsettings = {{ {settings} }}\n");
+        host_over(root, drydock_host::reference::registry()).await;
+        Self { ground, config, _agent: agent, serving: None }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.ground.path().join("drydock.sock")
+    }
+
+    async fn arrive(&mut self) {
+        self.serving = Some(Served::at(self.socket(), drydockd_of(self.ground.path(), &self.config).await));
     }
 
     async fn leave(&mut self) {
@@ -581,7 +600,7 @@ impl Moored {
 }
 
 /// The kind placed on `instance` of the drydockd published as `drydock/api` in the lab.
-fn lab_kind(instance: &str) -> flotilla_resources::FulfilmentKindSpec {
+pub(crate) fn lab_kind(instance: &str) -> flotilla_resources::FulfilmentKindSpec {
     let mut kind = catalog::cloud_fulfilment_kind();
     if let FulfilmentRealisation::Drydock { drydock, provider, .. } = &mut kind.realisation {
         *drydock = PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() };
@@ -624,7 +643,7 @@ async fn a_crew_gets_its_messages_once_its_drydockd_answers_late() {
                 && !text(row, "receiver_id").is_empty()
         })
         .await;
-    Moored::sweep(&daemon).await;
+    Ashore::sweep(&daemon).await;
 }
 
 // #6195: a start that needs a drydockd which has not answered waits for it, and runs once it does.
@@ -642,7 +661,7 @@ async fn a_start_waits_for_its_drydockd_to_answer() {
     let role = asked.await;
     let convoy = daemon.convoy_of(&role).launch.name;
     daemon.wait_convoy_named(&convoy, "its crew at work", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
-    Moored::sweep(&daemon).await;
+    Ashore::sweep(&daemon).await;
 }
 
 // #6195: a drydockd absent as flotillad starts, and absent again later, is a condition of the host while

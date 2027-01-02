@@ -201,7 +201,9 @@ egress, so its routes lack `None`.
   stop hibernates, and resumed with memory in a trial. Where a stop does not
   always keep the same (E2B's own timeout pause can keep the disk only),
   `stop_keeps` lists each alternative, and each stopped row's `kept` says
-  which it kept.
+  which it kept. Docker Engine's stop ends every process and keeps the files;
+  after a start drydockd starts the agent, which it uploads again only where it is
+  missing, and nothing else that ran starts again.
 - **Bootstrap and reach.** `bootstrap: Upload` needs the exec and files
   ports. `agent_tcp_port` asks drydockd to start the agent listening on
   loopback for a dial reach (E2B, Runtime). Without one, reach is a relay:
