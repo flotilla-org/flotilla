@@ -886,9 +886,10 @@ impl ReconcilerWake {
                     tick.readings.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(session.clone(), view.clone());
                     view
                 }
-                // A failed read is not held: the next judgement reads it again.
+                // A failed read is not held: the convoy is judged again after a while, and reads it again.
                 Err(error) => {
                     tracing::debug!(session = name, %error, "stall judgement has no AgentSession");
+                    tick.retry();
                     None
                 }
             },

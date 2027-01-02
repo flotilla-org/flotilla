@@ -4,7 +4,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use chrono::{DateTime, Utc};
@@ -31,6 +34,8 @@ pub struct AgentSessionsFixture {
     reads: Mutex<HashMap<String, usize>>,
     /// What happens just before the next read.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether every read fails.
+    unreadable: AtomicBool,
 }
 
 impl AgentSessionsFixture {
@@ -42,6 +47,11 @@ impl AgentSessionsFixture {
     /// Has `event` happen as the next session is read, just before: after whatever its reader read first.
     pub fn before_next_read(&self, event: impl FnOnce() + Send + 'static) {
         *self.meanwhile.lock().expect("meanwhile") = Some(Box::new(event));
+    }
+
+    /// While set, every read of a session fails.
+    pub fn unreadable(&self, unreadable: bool) {
+        self.unreadable.store(unreadable, Ordering::SeqCst);
     }
 
     /// No sessions, watching progress from `watched_from`.
@@ -58,6 +68,7 @@ impl AgentSessionsFixture {
             clock: Mutex::new(Arc::new(PausedClock::start())),
             reads: Mutex::default(),
             meanwhile: Mutex::default(),
+            unreadable: AtomicBool::default(),
         }
     }
 
@@ -126,6 +137,9 @@ impl AgentSessionReads for AgentSessionsFixture {
             event();
         }
         *self.reads.lock().expect("reads").entry(name.to_owned()).or_default() += 1;
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err("a session that does not read".into());
+        }
         let reading = self.sessions.lock().expect("agent sessions").get(name).cloned();
         let progress = origin.is_none().then(|| self.progress.get(name));
         let heard = origin.and_then(|origin| self.heard.lock().expect("heard homes").get(origin).copied());

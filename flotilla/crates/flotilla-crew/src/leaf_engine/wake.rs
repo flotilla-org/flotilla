@@ -277,7 +277,7 @@ impl ReconcilerWake {
         Ok(())
     }
 
-    /// Says what wakes the stall judge: the pass it says next follows from it.
+    /// Logs what wakes the stall judge, but for a deadline, which its pass names.
     fn woken(source: &'static str, change: &dyn std::fmt::Debug) {
         tracing::debug!(source, ?change, "the stall judge wakes");
     }
@@ -465,14 +465,18 @@ impl ReconcilerWake {
                 // A record confirmed is current again, though nothing in it changed: the convoys
                 // whose rows read it are judged again, and a stall on its staleness ends (run 5
                 // R5-1). Their rows read its values, which did not change, so they stand.
-                confirmed = change_request_confirmations.recv() => match confirmed.inspect(|name| Self::woken("change request confirmed", name)) {
+                confirmed = change_request_confirmations.recv() => match confirmed {
                     Ok(name) => {
+                        Self::woken("change request confirmed", &name);
                         let selected = views.row_dependencies.lock().await.by_record.get(&name).cloned().unwrap_or_default();
                         if !selected.is_empty() {
                             schedule.changed(Some(&selected));
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => schedule.changed(None),
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        Self::woken("change request confirmations missed", &missed);
+                        schedule.changed(None);
+                    }
                     Err(broadcast::error::RecvError::Closed) => return Err("change request confirmations stopped".into()),
                 },
                 event = forge_watch.changed() => {
@@ -501,12 +505,14 @@ impl ReconcilerWake {
                     self.rows_changed(&namespace, &convoys, selected.as_ref(), &mut schedule).await?;
                 }
                 // A woken convoy's controller row is judged by the queue's progress.
-                wake = wake_rx.recv() => match wake.inspect(|convoy| Self::woken("judge again", convoy)) {
+                wake = wake_rx.recv() => match wake {
                     Ok(convoy) => {
+                        Self::woken("judge again", &convoy);
                         sender.send(convoy.clone()).map_err(|_| "convoy controller queue closed".to_string())?;
                         schedule.changed(Some(&HashSet::from([convoy])));
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        Self::woken("judge again missed", &missed);
                         for convoy in convoys.values().filter(|convoy| convoy.phase == ConvoyPhase::Landing) {
                             sender.send(convoy.name().to_owned()).map_err(|_| "convoy controller queue closed".to_string())?;
                         }

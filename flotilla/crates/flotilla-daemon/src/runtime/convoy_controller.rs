@@ -307,7 +307,9 @@ impl Policy for ConvoyPolicy {
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
         let own = homed_here(identity, home);
-        debug!(kind = %identity.kind, record = %identity.name, woken = ?own, "a convoy's commit");
+        if let Some(own) = &own {
+            debug!(convoy = %own, "a convoy's own commit");
+        }
         own
     }
 

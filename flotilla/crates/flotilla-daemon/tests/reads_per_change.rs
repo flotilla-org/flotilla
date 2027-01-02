@@ -45,6 +45,9 @@ async fn fleet(crews: usize) -> TestDaemon {
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {n}: {started:?}");
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
+    let launches = fleet.rows("terminal_session", "").await;
+    let pending = launches.iter().filter(|row| text(row, "state") == "Requested").count();
+    assert_eq!(pending, launches.len().max(crews), "every launch is pending: {launches:?}");
     fleet.vendor().hold_launches(false);
     for _ in 0..3600 {
         if fleet.convoys().iter().filter(|convoy| convoy.stalled().is_some()).count() == crews {

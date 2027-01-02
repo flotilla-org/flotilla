@@ -212,8 +212,8 @@ impl StallSchedule {
         }
         let mut judged = std::mem::take(&mut self.changed);
         for (name, sessions) in &mut self.session_due {
-            let come: Vec<SessionKey> = sessions.iter().filter(|(_, at)| **at <= now).map(|(session, _)| session.clone()).collect();
-            for session in come {
+            let sessions_due: Vec<SessionKey> = sessions.iter().filter(|(_, at)| **at <= now).map(|(session, _)| session.clone()).collect();
+            for session in sessions_due {
                 sessions.remove(&session);
                 self.readings.remove(&session);
                 due.insert(name.clone());
@@ -375,7 +375,7 @@ pub(super) struct Pass {
     pub(super) charter: Charter,
     /// Whether the namespace's own steps are retried.
     pub(super) retry: bool,
-    /// Those of the judged a deadline of theirs, or of one of their sessions, came for.
+    /// Those judged because a deadline of theirs, or of one of their sessions, came.
     pub(super) due: BTreeSet<String>,
 }
 
