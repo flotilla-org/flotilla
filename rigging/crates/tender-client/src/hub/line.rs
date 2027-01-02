@@ -137,7 +137,9 @@ impl Line {
                     continue;
                 }
                 Poll::Ready(Some(Err(error))) => return Poll::Ready(Err(error)),
-                Poll::Ready(None) => return Poll::Ready(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the hub closed the connection"))),
+                Poll::Ready(None) => {
+                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the hub closed the connection")));
+                }
                 Poll::Pending => {}
             }
             if let Poll::Ready(Err(error)) = said {

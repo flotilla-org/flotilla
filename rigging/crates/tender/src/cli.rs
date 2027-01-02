@@ -12,20 +12,22 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 #[cfg(unix)]
 use libc::gethostname;
-use reqwest::{Method, Request, Url, header};
+use reqwest::{Method, Request, StatusCode, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
 use rigging_process::{EnvVars, ProcessCommandRunner, ProcessEnvVars};
 use rigging_service::{Installed, Manager, Program, Service};
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
+use tender_types::hub::HubAddress;
 use tokio::io::join;
 
 use crate::{
     BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
     api::{
-        self, ApproveReply, BindingEntry, ConfirmInvite, Diagnostics, ErrorBody, Instance, Invite, MakeInvite, OpenInvite, Parts,
-        PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, ReadReply, Reply, TrustedInstance, TrustedMember, Untrust,
+        self, ApproveReply, BindingEntry, ConfirmInvite, Diagnostics, ErrorBody, HubState, HubStatus, Instance, Invite, LetBack,
+        MakeInvite, OpenInvite, Parts, PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, ReadReply, Reply, TrustedInstance,
+        TrustedMember, Untrust,
     },
     authorized::{self, installed_tender, quote},
     bridge,
@@ -112,6 +114,9 @@ enum Command {
     /// Manage the Trusted Group.
     #[command(subcommand)]
     Trust(Trust),
+    /// The fleet's place on a hub, for machines that can only dial out.
+    #[command(subcommand)]
+    Hub(HubCommand),
     /// Carry another machine's streams over stdin and stdout to this
     /// account's daemon. SSH runs it; it takes nothing from who runs it.
     Bridge,
@@ -132,6 +137,21 @@ enum Command {
     /// LaunchAgent on macOS, a logon task on Windows.
     #[command(subcommand, name = "service")]
     Service(ServiceCommand),
+}
+
+#[derive(Subcommand)]
+enum HubCommand {
+    /// This instance's hub as one of the fleet's homes, and the keys it keeps out.
+    Status,
+    /// Ask a hub for the place of the fleet whose first home is this instance,
+    /// and print the line that names it in the fleet's designation. Whoever runs
+    /// the hub adds this instance's fingerprint there first.
+    Address {
+        /// The hub, such as https://hub.example.
+        hub: String,
+    },
+    /// Let a key back that someone took out, once the fleet lists it again.
+    LetBack { fingerprint: String },
 }
 
 #[derive(Subcommand)]
@@ -214,6 +234,10 @@ enum Trust {
         /// key that can only open Tender runs its own.
         #[arg(long, requires = "ssh")]
         remote_tender: Option<String>,
+        /// The fleet's place on a hub that the member is connected to, as
+        /// https://hub.example/<64 hex digits>.
+        #[arg(long, conflicts_with_all = ["ssh", "socket"])]
+        hub: Option<HubAddress>,
     },
     /// Stop trusting an instance, which closes what it has open, and take out
     /// the `authorized_keys` line that `tender approve` added for it.
@@ -413,6 +437,7 @@ pub async fn main() -> Result<(), String> {
             show(json, &member, || format!("approved {} ({})", member.instance.name, member.fingerprint.0))
         }
         Command::Trust(trust) => self::trust(&control, json, trust).await,
+        Command::Hub(command) => hub(&control, json, command).await,
         Command::Diagnostics => {
             let diagnostics: Diagnostics = control.get(api::DIAGNOSTICS).await?;
             show(json, &diagnostics, || {
@@ -507,6 +532,50 @@ fn environment(env: &dyn EnvVars) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+async fn hub(control: &Control, json: bool, command: HubCommand) -> Result<(), String> {
+    match command {
+        HubCommand::Status => {
+            let status: Option<HubStatus> = control.get(api::HUB).await?;
+            show(json, &status, || status.as_ref().map_or("this instance is a home on no hub".into(), on_hub))
+        }
+        HubCommand::Address { hub } => {
+            let instance: Instance = control.get(api::IDENTITY).await?;
+            let hub = hub.trim_end_matches('/');
+            let url = Url::parse(&format!("{hub}/address/{}", instance.fingerprint.0)).map_err(|error| format!("{hub}: {error}"))?;
+            let response = ReqwestHttpClient::new()
+                .execute(Request::new(Method::GET, url), &http_channel_label("GET", "/address"))
+                .await
+                .map_err(|error| format!("{hub} can't be reached: {error}"))?;
+            if response.status() == StatusCode::NOT_FOUND {
+                return Err(format!(
+                    "{hub} has no fleet that began with this instance. Whoever runs it adds {} first",
+                    instance.fingerprint.0
+                ));
+            }
+            let place = Fingerprint(String::from_utf8_lossy(response.body()).trim().to_owned());
+            let address = HubAddress::new(hub, &place).map_err(|error| format!("{hub} answered {}: {error}", response.status()))?;
+            show(json, &address, || format!("hub: {address}"))
+        }
+        HubCommand::LetBack { fingerprint } => control.post(api::LET_BACK, &LetBack { key: Fingerprint(fingerprint) }).await,
+    }
+}
+
+fn on_hub(status: &HubStatus) -> String {
+    let state = match &status.state {
+        HubState::Connecting => "connecting".into(),
+        HubState::Connected if status.told => "connected".into(),
+        HubState::Connected => "connected, and not yet told of every member".into(),
+        HubState::Unconnected { cause } => format!("not connected, trying again: {cause}"),
+    };
+    let mut lines = vec![format!("{}: {state}", status.address)];
+    lines.extend(
+        status.kept_out.iter().map(|key| {
+            format!("{} is listed, and kept out as it was taken out before. To let it back: tender hub let-back {}", key.0, key.0)
+        }),
+    );
+    lines.join("\n")
+}
+
 async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String> {
     match trust {
         Trust::List => {
@@ -519,14 +588,15 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
                     .join("\n")
             })
         }
-        Trust::Add { key, name, socket, ssh, ssh_key, ssh_host_key, remote_tender } => {
+        Trust::Add { key, name, socket, ssh, ssh_key, ssh_host_key, remote_tender, hub } => {
             let pinned = match ssh_key.zip(ssh_host_key) {
                 None => None,
                 Some((file, host_key)) => {
                     Some(PinnedSsh { identity_file: absolute(&file).map_err(|error| format!("{}: {error}", file.display()))?, host_key })
                 }
             };
-            let route = (socket.is_some() || ssh.is_some()).then_some(PeerRoute { ssh, socket, tender: remote_tender, pinned });
+            let given = socket.is_some() || ssh.is_some() || hub.is_some();
+            let route = given.then_some(PeerRoute { ssh, socket, tender: remote_tender, pinned, hub });
             let instance = TrustedInstance { key: PublicKey(key), name, route };
             let member: TrustedMember = control.post(api::TRUSTED, &instance).await?;
             show(json, &member, || member.fingerprint.0.clone())
@@ -646,7 +716,10 @@ fn describe(state: &BindingState, unnamed: Option<Unnamed>) -> String {
 }
 
 fn route(route: &Option<PeerRoute>) -> String {
-    let Some(PeerRoute { ssh, socket, pinned, .. }) = route else { return "not followed".into() };
+    let Some(PeerRoute { ssh, socket, pinned, hub, .. }) = route else { return "not followed".into() };
+    if let Some(address) = hub {
+        return format!("hub {address}");
+    }
     match (ssh, pinned, socket) {
         (Some(destination), Some(pinned), _) => format!("ssh {destination} with {}", pinned.identity_file.display()),
         (Some(destination), None, _) => format!("ssh {destination}"),

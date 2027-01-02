@@ -6,6 +6,7 @@
 Buck runs this as //rigging:tender-hub-durable-object, which builds all three; it needs no network.
 """
 import argparse
+import contextlib
 import pathlib
 import subprocess
 import sys
@@ -15,6 +16,20 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "ci"))
 
 from workerd import Runtime, lay_out  # noqa: E402
+
+
+def tenders(cases, runtime):
+    """Real Tenders through the hub, which starts again where they ask."""
+    with contextlib.ExitStack() as running:
+        address = running.enter_context(runtime()).address
+        process = subprocess.Popen([cases, "tenders", address], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        for line in process.stdout:
+            if line.strip() == "restart":
+                running.pop_all().close()
+                process.stdin.write(running.enter_context(runtime()).address + "\n")
+            else:
+                print(line, end="", flush=True)
+        return process.wait()
 
 
 def main():
@@ -32,6 +47,7 @@ def main():
             for part in ("first", "again"):
                 with Runtime(args.workerd.resolve(), config, log) as runtime:
                     failed = failed or subprocess.run([cases, part, runtime.address]).returncode
+            failed = failed or tenders(cases, lambda: Runtime(args.workerd.resolve(), config, log))
             if failed:
                 log.seek(0)
                 print("\nworkerd said:\n" + log.read()[-8000:])

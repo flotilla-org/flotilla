@@ -104,6 +104,14 @@ struct Table {
 }
 
 impl Table {
+    /// What carries a stream to `peer`.
+    fn carries(&self, peer: &Fingerprint) -> Option<Carried> {
+        match self.outbound(peer) {
+            Some((_, dial)) => dial.carried(),
+            None => self.links.values().find(|entry| &entry.peer == peer)?.arrived.clone(),
+        }
+    }
+
     /// The link a stream to `peer` opens over: one this end dialed, if any.
     fn outbound(&self, peer: &Fingerprint) -> Option<(&Entry, &Arc<dyn Dial>)> {
         self.links.values().filter(|entry| &entry.peer == peer).find_map(|entry| Some((entry, entry.dial.as_ref()?)))
@@ -114,6 +122,9 @@ struct Entry {
     peer: Fingerprint,
     /// How this end opens streams to the peer: present when it dialed the link.
     dial: Option<Arc<dyn Dial>>,
+    /// What carried the link here, when the peer dialed it, and so carries every
+    /// stream that the peer is asked for.
+    arrived: Option<Carried>,
     /// The table to tell the peer. Only the latest is written, however many
     /// changes a slow peer has not yet read.
     advertised: watch::Sender<Option<Vec<Reach>>>,
@@ -187,7 +198,7 @@ impl Links {
         })
         .await
         .map_err(|_| Error::Deadline)??;
-        let id = self.register(peer.clone(), Some(dial), stream);
+        let id = self.register(peer.clone(), Some(dial), None, stream);
         // Subscribed after `register` releases the lock, so the link's tasks
         // may already have closed it and removed its entry: a link that
         // closed as soon as it opened reads as already ended.
@@ -197,8 +208,8 @@ impl Links {
     }
 
     /// Hold a link `peer` dialed, which the server has authenticated and admitted.
-    pub(crate) fn accept(&self, peer: Fingerprint, stream: ByteStream) {
-        self.register(peer, None, stream);
+    pub(crate) fn accept(&self, peer: Fingerprint, stream: ByteStream, arrived: Option<Carried>) {
+        self.register(peer, None, arrived, stream);
     }
 
     /// The stream an end asked for with `token`, which the link's dialer,
@@ -255,7 +266,7 @@ impl Links {
         }
     }
 
-    fn register(&self, peer: Fingerprint, dial: Option<Arc<dyn Dial>>, stream: ByteStream) -> u64 {
+    fn register(&self, peer: Fingerprint, dial: Option<Arc<dyn Dial>>, arrived: Option<Carried>, stream: ByteStream) -> u64 {
         let (requests, asked) = mpsc::unbounded_channel();
         let advertised = watch::channel(None).0;
         let tables = advertised.subscribe();
@@ -269,7 +280,7 @@ impl Links {
             spawn(read_frames(reader, weak, id)).abort_handle(),
         ];
         let ended = watch::channel(false).0;
-        let entry = Entry { peer, dial, advertised, requests, learned: BTreeMap::new(), pending: BTreeMap::new(), ended, tasks };
+        let entry = Entry { peer, dial, arrived, advertised, requests, learned: BTreeMap::new(), pending: BTreeMap::new(), ended, tasks };
         table.links.insert(id, entry);
         self.changed(&mut table);
         id
@@ -357,7 +368,7 @@ impl Links {
     fn changed(&self, table: &mut Table) {
         let routes = choose_routes(&table.links, &table.routes);
         let carried: BTreeMap<_, _> =
-            table.links.values().filter_map(|entry| Some((entry.peer.clone(), table.outbound(&entry.peer)?.1.carried()?))).collect();
+            table.links.values().filter_map(|entry| Some((entry.peer.clone(), table.carries(&entry.peer)?))).collect();
         let changed = routes != table.routes || carried != table.carried;
         table.routes = routes;
         table.carried = carried;
@@ -581,7 +592,7 @@ mod tests {
     fn linked(peer: &str) -> (Links, tokio::io::DuplexStream) {
         let links = Links::new(Identity::from_secret([7; 32]), mpsc::unbounded_channel().0);
         let (near, far) = tokio::io::duplex(1024);
-        links.accept(fp(peer), Box::new(near));
+        links.accept(fp(peer), Box::new(near), None);
         (links, far)
     }
 

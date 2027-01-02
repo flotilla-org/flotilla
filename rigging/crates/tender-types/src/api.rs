@@ -8,7 +8,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed, protection::Protection};
+use crate::{
+    BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
+    hub::{HubAddress, Members},
+    protection::Protection,
+    reason::NoStream,
+};
 
 pub const IDENTITY: &str = "/v1/identity";
 pub const PUBLICATIONS: &str = "/v1/publications";
@@ -25,6 +30,11 @@ pub const APPROVE_REPLY: &str = "/v1/replies/approve";
 pub const DIAGNOSTICS: &str = "/v1/diagnostics";
 pub const BINDINGS: &str = "/v1/bindings";
 pub const SIGN_DEVICE: &str = "/v1/identity/sign-device";
+/// The fleet's hub, where this instance is one of its homes: GET gives a
+/// [`HubStatus`] or null, POST takes a [`SetHub`].
+pub const HUB: &str = "/v1/hub";
+pub const LEAVE_HUB: &str = "/v1/hub/leave";
+pub const LET_BACK: &str = "/v1/hub/let-back";
 /// Followed by a client socket's path: see [`caller_path`].
 pub const CALLERS: &str = "/v1/callers";
 /// A JSON Lines or CBOR sequence of [`Event`]s.
@@ -113,7 +123,7 @@ pub struct PublicationEntry {
 }
 
 /// How this instance reaches a Trusted Group member: over SSH with `ssh`,
-/// else at its peer socket on this machine.
+/// through a hub with `hub`, else at its peer socket on this machine.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PeerRoute {
     /// An SSH destination on the member's machine, whose own `tender bridge`
@@ -132,6 +142,10 @@ pub struct PeerRoute {
     pub tender: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<PinnedSsh>,
+    /// The fleet's place on a hub that the member is connected to, in place of
+    /// the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubAddress>,
 }
 
 impl PeerRoute {
@@ -142,6 +156,10 @@ impl PeerRoute {
 
     pub fn ssh(destination: String) -> Self {
         Self { ssh: Some(destination), ..Self::default() }
+    }
+
+    pub fn hub(address: HubAddress) -> Self {
+        Self { hub: Some(address), ..Self::default() }
     }
 }
 
@@ -480,4 +498,44 @@ mod tests {
             assert_eq!(caller_socket(unknown), None, "{unknown}");
         }
     }
+}
+
+/// Be a home of the fleet whose place on a hub is `address`: stay connected to
+/// it, take the streams that others ask for there, and keep it told of `members`.
+/// It is kept across a restart, and replaces what was set before.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct SetHub {
+    pub address: HubAddress,
+    /// The fleet's homes, this instance among them, and its devices.
+    pub members: Members,
+}
+
+/// A person says that a key which was taken out may come back.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct LetBack {
+    /// The fingerprint of a key that the fleet lists.
+    pub key: Fingerprint,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct HubStatus {
+    pub address: HubAddress,
+    pub state: HubState,
+    /// Whether the hub has been told of all the members.
+    pub told: bool,
+    /// Keys that the fleet lists and the hub keeps out, because someone took them
+    /// out before. [`LetBack`] is the remedy, where that was not meant to last.
+    #[serde(default)]
+    pub kept_out: BTreeSet<Fingerprint>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum HubState {
+    Connecting,
+    Connected,
+    /// It tries again by itself.
+    Unconnected {
+        cause: NoStream,
+    },
 }

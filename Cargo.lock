@@ -11596,6 +11596,11 @@ name = "tender-hub-testkit"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "rigging-process",
+ "rigging-stream",
+ "tempfile",
+ "tender",
+ "tender-client",
  "tender-hub",
  "tender-protocol",
  "tender-types",

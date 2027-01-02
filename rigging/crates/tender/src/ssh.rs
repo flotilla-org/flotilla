@@ -122,6 +122,11 @@ impl Identity {
         self.0.public_key()
     }
 
+    /// The key itself, for what proves it to a hub.
+    pub(crate) fn key(&self) -> Key {
+        self.0.clone()
+    }
+
     pub fn key_bytes(&self) -> [u8; 32] {
         self.0.public_bytes()
     }
@@ -377,6 +382,11 @@ impl Server {
         Arc::new(InProcess(self.incoming.clone()))
     }
 
+    /// Serves a stream that came by another way than the listener, and what carried it.
+    pub(crate) fn serve(&self, stream: ByteStream, carried: Carried) {
+        let _ = self.incoming.send((stream, Some(carried)));
+    }
+
     /// This instance's links and the routes learned over them. Relays follow
     /// these routes unless [`Self::route_relays`] supplies others.
     pub fn links(&self) -> &Links {
@@ -591,7 +601,7 @@ async fn serve(
         Request::Link => match policy.check_forward(&session) {
             Ok(()) => {
                 write_control(&mut stream, &Response::Open).await?;
-                links.accept(session.caller, stream);
+                links.accept(session.caller, stream, carried);
                 return Ok(());
             }
             Err(error) => Response::Error(error),
@@ -660,6 +670,11 @@ async fn forward(
 
 /// Whether a route can be dialed at all, before anything keeps it.
 pub fn check_route(route: &PeerRoute) -> Result<(), String> {
+    if route.hub.is_some() {
+        // An empty socket is how a route without one is written.
+        let other = route.ssh.is_some() || route.pinned.is_some() || route.socket.is_some();
+        return if other { Err("a route goes through a hub, over SSH or to a socket, not two of them".into()) } else { Ok(()) };
+    }
     match (&route.ssh, &route.pinned, &route.socket) {
         (Some(destination), pinned, _) => {
             if let Some(pinned) = pinned {
@@ -673,7 +688,7 @@ pub fn check_route(route: &PeerRoute) -> Result<(), String> {
         }
         (None, None, Some(_)) => Ok(()),
         (None, Some(_), _) => Err("a route's SSH key needs an SSH destination".into()),
-        (None, None, None) => Err("a route names a socket or an SSH destination".into()),
+        (None, None, None) => Err("a route names a socket, an SSH destination or a hub".into()),
     }
 }
 
@@ -1308,6 +1323,9 @@ mod tests {
         assert!(check_route(&ssh(None)).is_ok());
         assert!(check_route(&ssh(pinned("/k", "ssh-ed25519 AAAA"))).is_ok());
         assert!(check_route(&PeerRoute::default()).is_err());
+        let hub = PeerRoute::hub(format!("https://hub.example/{}", "5e".repeat(32)).parse().expect("an address"));
+        assert!(check_route(&hub).is_ok());
+        assert!(check_route(&PeerRoute { ssh: Some("f@b0".into()), ..hub }).is_err());
         assert!(check_route(&PeerRoute { ssh: None, ..ssh(pinned("/k", "ssh-ed25519 AAAA")) }).is_err());
         assert!(check_route(&ssh(pinned("k", "ssh-ed25519 AAAA"))).is_err(), "relative to the daemon");
         assert!(check_route(&ssh(pinned("/k", "b0 ssh-ed25519 AAAA"))).is_err(), "a known_hosts line");

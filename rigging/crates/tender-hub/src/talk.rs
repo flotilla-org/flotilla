@@ -52,17 +52,13 @@ pub enum Tell {
 pub enum Answer {
     /// The first answer to a home. Another `store` than before means that the hub
     /// has forgotten what it was told.
-    Welcome {
-        store: String,
-    },
+    Welcome { store: String },
     /// Every key of the fleet that is out, to its homes: now and at each change.
     Out(BTreeSet<Fingerprint>),
     /// The last [`Tell`] is kept.
     Told,
     /// Someone wants a stream to this home: [`Ask::Take`] gives it.
-    Wanted {
-        ticket: u64,
-    },
+    Wanted { ticket: u64 },
     /// Those of a watch's homes that are connected.
     Connected(BTreeSet<Fingerprint>),
     /// The last thing said before the hub closes the connection.

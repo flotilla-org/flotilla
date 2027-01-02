@@ -3,6 +3,7 @@ mod callers;
 mod config;
 mod control;
 mod events;
+mod hub;
 mod joining;
 
 use std::{
@@ -48,6 +49,7 @@ use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
     callers::{Callers, Entry, can_name},
     events::Snapshot,
+    hub::{Attendance, Hubs, NotLetBack},
 };
 #[cfg(target_os = "linux")]
 use crate::runtime::BootClock;
@@ -58,11 +60,11 @@ use crate::{
     Session, Tender, Unnamed,
     api::{
         BindingEntry, Caller, DeviceSignature, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus,
-        SetAudience, SignDevice, TrustedInstance, TrustedMember,
+        SetAudience, SetHub, SignDevice, TrustedInstance, TrustedMember,
     },
     memory::MemoryTender,
     paths,
-    protection::Protection,
+    protection::{Carried, Protection},
     runtime::Clock,
     ssh::{Identity, Server, check_route},
     until,
@@ -181,6 +183,7 @@ pub(crate) struct Inner {
     joining: Mutex<()>,
     endpoints: Endpoints,
     bindings: Bindings,
+    hub: Attendance,
     callers: Callers,
     /// Told when a publication is reserved because its endpoint did not
     /// answer, so maintenance starts probing it.
@@ -248,6 +251,7 @@ impl Daemon {
         let endpoints = Endpoints::default();
         let own = server.policy.watch(&session).await.map_err(io::Error::other)?;
         let grace = config.binding_grace_seconds.map_or(BINDING_GRACE, Duration::from_secs);
+        let hubs = Hubs::new(identity.clone());
         let bindings = Bindings::start(
             &paths.runtime,
             identity.clone(),
@@ -256,6 +260,7 @@ impl Daemon {
             endpoints.clone(),
             own,
             grace,
+            hubs.clone(),
         )?;
         bindings.trust(state.trusted.clone());
         let callers = Callers::start(&paths.runtime)?;
@@ -266,6 +271,8 @@ impl Daemon {
         let leases = server.policy.lease_changes();
         let (reserving, reserved) = watch::channel(());
         let (stopping, stopped) = watch::channel(());
+        let (take, mut taken) = mpsc::unbounded_channel();
+        let hub = Attendance::start(&paths.state, hubs, take);
         let inner = Arc::new(Inner {
             paths,
             epoch: epoch.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -277,6 +284,7 @@ impl Daemon {
             joining: Mutex::new(()),
             endpoints,
             bindings,
+            hub,
             callers,
             reserved: reserving,
             stopped,
@@ -304,6 +312,14 @@ impl Daemon {
         let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Unix, stopped));
         #[cfg(windows)]
         let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Custom(()), stopped));
+        let serving = Arc::downgrade(&inner);
+        // Ends with the hub's side of it, which goes with the daemon.
+        spawn(async move {
+            while let Some(stream) = taken.recv().await {
+                let Some(inner) = serving.upgrade() else { return };
+                inner.server.serve(stream, Carried::hub());
+            }
+        });
         let maintenance = spawn(maintain(Arc::downgrade(&inner), leases, reserved));
         Ok(Self { inner, stopping: Some(stopping), stop_control: Some(stop_control), control, maintenance })
     }
@@ -647,6 +663,14 @@ impl Inner {
         applied
     }
 
+    /// A list that doesn't have this instance among its homes is not one that it may speak for.
+    pub(crate) fn set_hub(&self, set: SetHub) -> Result<(), NotSet> {
+        if !set.members.homes.contains(self.fingerprint()) {
+            return Err(NotSet::NotAHome);
+        }
+        self.hub.set(set).map_err(NotSet::Storage)
+    }
+
     pub(crate) async fn trusted_count(&self) -> usize {
         self.state.lock().await.trusted.len()
     }
@@ -698,6 +722,13 @@ impl Inner {
         }
         waiting
     }
+}
+
+/// Why this instance's hub was not set.
+#[derive(Debug)]
+pub(crate) enum NotSet {
+    NotAHome,
+    Storage(io::Error),
 }
 
 /// Why this instance did not sign for a Muster device.

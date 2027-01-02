@@ -10,9 +10,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Fingerprint, Publication, PublicationId,
     api::{
-        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, IDENTITY, Instance,
-        PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience, SignDevice, TRUSTED, TrustedInstance,
-        TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
+        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, HUB, HubStatus, IDENTITY,
+        Instance, LEAVE_HUB, LET_BACK, LetBack, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience, SetHub,
+        SignDevice, TRUSTED, TrustedInstance, TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
@@ -93,6 +93,24 @@ impl TenderControl {
             Err(ControlError::Refused { status: StatusCode::NOT_FOUND, code, .. }) if code == "not_member" => Ok(false),
             answered => answered.map(|()| true),
         }
+    }
+
+    pub async fn hub(&self) -> Result<Option<HubStatus>, ControlError> {
+        self.call(Method::GET, HUB, None::<&()>).await
+    }
+
+    /// Makes this instance a home of a fleet on a hub, or changes the members it tells it of.
+    pub async fn set_hub(&self, set: &SetHub) -> Result<(), ControlError> {
+        self.call(Method::POST, HUB, Some(set)).await
+    }
+
+    pub async fn leave_hub(&self) -> Result<(), ControlError> {
+        self.call(Method::POST, LEAVE_HUB, Some(&())).await
+    }
+
+    /// Lets a key back that someone took out, and returns once the hub has.
+    pub async fn let_back(&self, key: &Fingerprint) -> Result<(), ControlError> {
+        self.call(Method::POST, LET_BACK, Some(&LetBack { key: key.clone() })).await
     }
 
     /// Who is behind the open connection Tender made from client socket `socket` to an endpoint

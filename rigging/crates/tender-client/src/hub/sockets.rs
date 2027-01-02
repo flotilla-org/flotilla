@@ -63,7 +63,9 @@ impl TokioPlatform {
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (user, mut users) = mpsc::channel(0);
         let handle = runtime.handle().clone();
-        thread::Builder::new().name("hub-sockets".into()).spawn(move || runtime.block_on(async { while users.next().await.is_some() {} }))?;
+        thread::Builder::new()
+            .name("hub-sockets".into())
+            .spawn(move || runtime.block_on(async { while users.next().await.is_some() {} }))?;
         Ok(Self { runtime: handle, user, tls: Arc::default() })
     }
 

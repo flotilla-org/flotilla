@@ -109,6 +109,10 @@ impl Members {
         self.homes.contains(key) || self.devices.contains(key)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.homes.is_empty() && self.devices.is_empty()
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &Fingerprint> {
         self.homes.iter().chain(&self.devices)
     }

@@ -32,6 +32,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+use super::hub::{self, Hubs, Seen};
 use crate::{
     Availability, BindingState, Dial, Fingerprint, Publication, PublicationId, Route, Session, Tender, UnavailableReason, Watch,
     api::{BindingEntry, PeerRoute, PeerState, PeerStatus, TrustedInstance},
@@ -47,7 +48,7 @@ use crate::{
 pub(super) const BINDING_GRACE: Duration = Duration::from_secs(60);
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_LONGEST: Duration = Duration::from_secs(8);
-const ROUTE_SETTLED: Duration = Duration::from_secs(10);
+pub(super) const ROUTE_SETTLED: Duration = Duration::from_secs(10);
 
 pub(super) enum Event {
     Local(Vec<Publication>),
@@ -113,6 +114,7 @@ impl Bindings {
         endpoints: Endpoints,
         local: Watch,
         grace: Duration,
+        hubs: Hubs,
     ) -> io::Result<Self> {
         // Bindings belong to a running daemon; a previous run's are stale.
         // The daemon has already checked that the runtime directory is this
@@ -143,6 +145,7 @@ impl Bindings {
             links,
             endpoints,
             grace,
+            hubs,
             local: Vec::new(),
             peers: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -192,6 +195,7 @@ struct Binder {
     links: Links,
     endpoints: Endpoints,
     grace: Duration,
+    hubs: Hubs,
     local: Vec<Publication>,
     peers: BTreeMap<Fingerprint, Peer>,
     bound: BTreeMap<PublicationId, Bound>,
@@ -375,7 +379,21 @@ impl Binder {
             members.into_iter().filter_map(|member| Some((member.key.fingerprint()?, member))).filter(|(fp, _)| fp != &self.own).collect();
         self.peers.retain(|fingerprint, _| members.contains_key(fingerprint));
         for (fingerprint, member) in members {
-            let linker = |route: &PeerRoute| spawn(link(fingerprint.clone(), route.clone(), self.links.clone(), self.events.clone()));
+            let linker = |route: &PeerRoute| {
+                let (links, events) = (self.links.clone(), self.events.clone());
+                let Some(address) = route.hub.clone() else {
+                    return spawn(link(fingerprint.clone(), route.clone(), links, events));
+                };
+                let member = fingerprint.clone();
+                spawn(hub::link(self.hubs.clone(), address, fingerprint.clone(), links, move |seen| {
+                    let state = match seen {
+                        Seen::Dialing => LinkState::Dialing,
+                        Seen::Up => LinkState::Up,
+                        Seen::Failed(reason) => LinkState::Failed(reason),
+                    };
+                    events.send(Event::Peer(member.clone(), PeerUpdate::Link(state))).is_ok()
+                }))
+            };
             if let Some(peer) = self.peers.get_mut(&fingerprint) {
                 peer.name = member.name;
                 if peer.route != member.route {
@@ -789,8 +807,17 @@ mod tests {
         let (local, own) = unbounded_channel();
         let grace = Duration::from_secs(60);
         let server = crate::ssh::Server::in_process(identity.clone(), policy.clone()).expect("server");
-        let bindings =
-            Bindings::start(&runtime, identity, policy, server.links().clone(), Endpoints::default(), own, grace).expect("bindings");
+        let bindings = Bindings::start(
+            &runtime,
+            identity.clone(),
+            policy,
+            server.links().clone(),
+            Endpoints::default(),
+            own,
+            grace,
+            Hubs::new(identity),
+        )
+        .expect("bindings");
         local.send(vec![publication(Availability::Available)]).expect("binder follows");
         settled("the publication is bound", || bindings.bindings().len() == 1).await;
         local.send(vec![publication(Availability::Withdrawn)]).expect("binder follows");

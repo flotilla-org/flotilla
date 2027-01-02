@@ -138,9 +138,7 @@ impl<C: Copy + Ord> Place<C> {
         Some(match self.connections.get(&connection)? {
             Doing::Greeting(_) | Doing::Proving(_) | Doing::Asking(_) => return None,
             Doing::Home { by, .. } => Standing::Home { by: by.clone() },
-            Doing::Watch { by, machines, unheard } => {
-                Standing::Watch { by: by.clone(), machines: machines.clone(), unheard: *unheard }
-            }
+            Doing::Watch { by, machines, unheard } => Standing::Watch { by: by.clone(), machines: machines.clone(), unheard: *unheard },
             Doing::Reaching(pair, ticket) => Standing::Reaching { pair: pair.clone(), ticket: *ticket },
             Doing::Joined(pair, asked) => {
                 let (other, ended) = self.joins.standing(connection)?;
@@ -213,7 +211,9 @@ impl<C: Copy + Ord> Place<C> {
                 Ok(vec![Act::Say(from, answer)])
             }
             Doing::Proving(_) => {
-                let Some(Doing::Proving(challenge)) = self.connections.insert(from, Doing::Greeting([0; 32])) else { return Err(NotUnderstood) };
+                let Some(Doing::Proving(challenge)) = self.connections.insert(from, Doing::Greeting([0; 32])) else {
+                    return Err(NotUnderstood);
+                };
                 let by = challenge.verify(message).map_err(|_| NotUnderstood)?;
                 self.connections.insert(from, Doing::Asking(by));
                 Ok(Vec::new())
@@ -376,7 +376,8 @@ impl<C: Copy + Ord> Place<C> {
 
     /// Closes all that `key` has open.
     fn take_out(&mut self, key: &Fingerprint) -> Vec<Act<C>> {
-        let mine: Vec<C> = self.connections.iter().filter(|(_, doing)| doing.by() == Some(key)).map(|(connection, _)| *connection).collect();
+        let mine: Vec<C> =
+            self.connections.iter().filter(|(_, doing)| doing.by() == Some(key)).map(|(connection, _)| *connection).collect();
         let mut acts = Vec::new();
         for connection in mine {
             acts.extend(match self.connections.get(&connection) {
@@ -391,10 +392,8 @@ impl<C: Copy + Ord> Place<C> {
 
     fn refuse(&mut self, connection: C, refused: Refused) -> Vec<Act<C>> {
         let Some(by) = self.connections.get(&connection).and_then(Doing::by).cloned() else { return Vec::new() };
-        let mut acts = vec![
-            Act::Say(connection, Answer::Refused(refused).write()),
-            Act::Log(Event::Refused { key: (&by).into(), why: refused }),
-        ];
+        let mut acts =
+            vec![Act::Say(connection, Answer::Refused(refused).write()), Act::Log(Event::Refused { key: (&by).into(), why: refused })];
         acts.extend(self.close(connection, Why::Refused));
         acts
     }

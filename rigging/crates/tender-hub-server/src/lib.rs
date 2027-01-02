@@ -137,8 +137,8 @@ impl Hub {
         let mut places = BTreeMap::new();
         for name in settings.places() {
             let Some(vouched) = settings.place(name) else { continue };
-            let store =
-                File::open(&directory.join("fleets").join(format!("{}.sqlite", name.0)), &STORE, Options::default()).map_err(io::Error::other)?;
+            let store = File::open(&directory.join("fleets").join(format!("{}.sqlite", name.0)), &STORE, Options::default())
+                .map_err(io::Error::other)?;
             let kept = open(&store, name, &hex(&random()?)).map_err(io::Error::other)?;
             let place = Place::new(vouched, kept.store, kept.rows);
             places.insert(name.clone(), Mutex::new(State { next: 0, place, store, connections: BTreeMap::new() }));

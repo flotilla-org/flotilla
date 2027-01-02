@@ -11,8 +11,8 @@ use tender_hub_store::{STORE, keep, open, place};
 use tender_types::Fingerprint;
 use wasm_bindgen::prelude::wasm_bindgen;
 use worker::{
-    Context, DurableObject, Env, Error, Request, Response, Result, State, WebSocket, WebSocketIncomingMessage, WebSocketPair, console_error,
-    console_log, durable_object, event,
+    Context, DurableObject, Env, Error, Request, Response, Result, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
+    console_error, console_log, durable_object, event,
 };
 
 #[wasm_bindgen]

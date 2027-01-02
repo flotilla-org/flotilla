@@ -1,8 +1,11 @@
 //! What a hub does, whichever program it is: [`CASES`] over real WebSockets.
 //! `tender-hub-server`'s tests run it on the ordinary server, and
-//! `durable/run.py` on the Cloudflare one in `workerd`.
+//! `durable/run.py` on the Cloudflare one in `workerd`. [`tenders`] is what it is for:
+//! real Tenders that reach each other through it.
 //!
-//! Every wait is for a message or a close, never for a time.
+//! Each wait is for a message or a close, never for a time.
+
+mod tenders;
 
 use std::collections::BTreeSet;
 
@@ -16,6 +19,8 @@ use tokio::{
     net::TcpStream,
 };
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
+
+pub use self::tenders::tenders;
 
 /// Each case has a fleet of its own.
 pub const CASES: &[&str] = &[
@@ -41,7 +46,7 @@ pub const SECRET: &str = "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e7
 
 /// What the hub's settings must name.
 pub fn first_homes() -> impl Iterator<Item = Fingerprint> {
-    CASES.iter().chain(&["elsewhere"]).map(|case| key(case, ATTIC).fingerprint())
+    CASES.iter().chain(&["elsewhere", tenders::FLEET]).map(|case| key(case, ATTIC).fingerprint())
 }
 
 pub fn settings() -> Settings {
@@ -56,11 +61,15 @@ const STRANGER: u8 = 9;
 
 /// A key of the fleet called `fleet`.
 fn key(fleet: &str, who: u8) -> Key {
+    Key::from_secret(secret(fleet, who))
+}
+
+fn secret(fleet: &str, who: u8) -> [u8; 32] {
     let mut secret = [who; 32];
     for (index, byte) in fleet.bytes().enumerate() {
         secret[index % 31] ^= byte.rotate_left(index as u32 / 31);
     }
-    Key::from_secret(secret)
+    secret
 }
 
 /// Runs one of [`CASES`] or [`AFTER_A_RESTART`] against the hub at `address`, and
@@ -79,7 +88,9 @@ pub async fn run(case: &str, address: &str) {
         "a_key_taken_out_is_closed_and_stays_out" => a_key_taken_out_is_closed_and_stays_out(hub).await,
         "a_watch_follows_the_homes" => a_watch_follows_the_homes(hub).await,
         "the_hub_says_where_a_fleet_is" => the_hub_says_where_a_fleet_is(hub).await,
-        "a_key_taken_out_is_still_out" => a_key_taken_out_is_still_out(Hub { address, fleet: "a_key_taken_out_is_closed_and_stays_out" }).await,
+        "a_key_taken_out_is_still_out" => {
+            a_key_taken_out_is_still_out(Hub { address, fleet: "a_key_taken_out_is_closed_and_stays_out" }).await
+        }
         _ => panic!("no case {case}"),
     }
 }

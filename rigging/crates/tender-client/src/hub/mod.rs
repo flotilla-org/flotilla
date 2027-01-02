@@ -18,20 +18,13 @@ mod line;
 mod sockets;
 mod stream;
 
-use std::{
-    collections::BTreeSet,
-    future::Future,
-    io,
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeSet, future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::{Sink, Stream};
 use rigging_stream::ByteStream;
-use tender_hub::{Ask, JOINED};
 pub use tender_hub::{Answer, Tell};
+use tender_hub::{Ask, JOINED};
 use tender_protocol::Key;
 pub use tender_types::hub::{HubAddress, Members, NotAHubAddress};
 use tender_types::{
