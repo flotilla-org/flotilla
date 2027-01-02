@@ -1,23 +1,24 @@
 //! Retiring this home's ended AgentSessions (#4604): the session home is Retire's one writer. It
-//! tries a session when it ends, and again whenever a record of a hold kind naming it is written,
-//! so no timer runs. The ended sessions still held are kept by name with their seat, and a write
-//! of a hold kind is mapped to the held sessions its record names; when nothing is held, no record
-//! is read for it. A dependent deleted outright names nothing any more, so its deletion tries every
+//! tries a session when it ends, and again whenever a record of a hold kind naming it is written.
+//! The ended sessions still held are kept by name with their seat, and a write of a hold kind is
+//! mapped to the held sessions its record names; when nothing is held, no record is read for it. A dependent deleted outright names nothing any more, so its deletion tries every
 //! held session, as does a change of the homes the fleet is known to list. A rescan of the log,
 //! which passes over the entries written since the last pass, tries every ended session at this
 //! home, as the start does.
 //!
 //! A session flotilla did not start (#5323) ends here too: nothing else observes its end. Once
-//! disconnected it is tried as an ended one is, and ends, then retires, when no convoy it started
-//! is open and no message to it waits.
+//! disconnected it is tried as an ended one is, and ends, then retires, when its client did not come
+//! back in time ([`flotilla_engine_messages::outside::RETURNS_WITHIN`]), no convoy it started is open,
+//! no message to it waits and it awaits no reply. The one timer here runs to the next such time.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_messages::{outside_address, SessionRetirement, Sessions};
+use flotilla_engine_messages::{outside::Kept, outside_address, SessionRetirement, Sessions};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     archive::archived,
@@ -119,6 +120,12 @@ pub fn follow(
         loop {
             tokio::select! {
                 () = watch.woken() => unread.extend(watch.take()),
+                () = held.next_due(clock.as_ref()) => {
+                    let due = Found::of(held.take_due(Timestamp::from_datetime(&clock.now())));
+                    let known = fleet.borrow().clone();
+                    try_retire(&sessions, &service, &clock, known, due, &mut held).await;
+                    continue;
+                }
                 Ok(()) = fleet.changed() => {
                     let every_held = Found { every_held: true, ..Found::default() };
                     let known = fleet.borrow_and_update().clone();
@@ -151,21 +158,28 @@ const FOLLOWER: &str = "AgentSession retirement";
 /// The ended and disconnected sessions still held, by name, with their seats.
 struct Held {
     seats: BTreeMap<String, Option<Seat>>,
+    /// Those whose clients may still come back, with until when.
+    returning: BTreeMap<String, Timestamp>,
 }
 
 impl Held {
     fn new() -> Self {
-        Self { seats: BTreeMap::new() }
+        Self { seats: BTreeMap::new(), returning: BTreeMap::new() }
     }
 
     /// Keeps the sessions `tried` found still held.
     fn keep(&mut self, tried: Vec<Tried>) {
         for Tried { name, seat, outcome } in tried {
+            self.returning.remove(&name);
             match outcome {
-                Ok(Some(SessionRetirement::Held(_))) | Ok(None) => {
+                Ok(Outcome::Returning(until)) => {
+                    self.returning.insert(name.clone(), until);
                     self.seats.insert(name, seat);
                 }
-                Ok(Some(SessionRetirement::NotEnded | SessionRetirement::Retired)) => {
+                Ok(Outcome::Unread | Outcome::Tried(SessionRetirement::Held(_))) => {
+                    self.seats.insert(name, seat);
+                }
+                Ok(Outcome::Tried(SessionRetirement::NotEnded | SessionRetirement::Retired)) => {
                     self.seats.remove(&name);
                 }
                 // Kept: the next write of a hold kind tries it again.
@@ -176,14 +190,34 @@ impl Held {
             }
         }
     }
+
+    /// Resolves when the first client still to come back is out of time; never while there is none.
+    async fn next_due(&self, clock: &dyn Clock) {
+        let Some(until) = self.returning.values().min() else { return std::future::pending().await };
+        let left = until.since(Timestamp::from_datetime(&clock.now()));
+        tokio::time::sleep(Duration::from_micros(left.try_into().unwrap_or_default())).await;
+    }
+
+    /// The sessions whose clients are out of time at `now`.
+    fn take_due(&mut self, now: Timestamp) -> Vec<String> {
+        self.returning.extract_if(.., |_, until| *until <= now).map(|(name, _)| name).collect()
+    }
 }
 
-/// One session tried: `None` when its holds could not be read here (its convoy's record is not, and was
-/// not archived).
+/// One session tried.
 struct Tried {
     name: String,
     seat: Option<Seat>,
-    outcome: Result<Option<SessionRetirement>, String>,
+    outcome: Result<Outcome, String>,
+}
+
+/// What trying a session came to.
+enum Outcome {
+    Tried(SessionRetirement),
+    /// It is disconnected, and its client may come back until then.
+    Returning(Timestamp),
+    /// Its holds could not be read here: its convoy's record is not, and was not archived.
+    Unread,
 }
 
 /// What one pass of the log found to try.
@@ -255,7 +289,8 @@ async fn try_retire(
     }
 }
 
-/// Ends each disconnected session flotilla did not start that nothing holds, then reads each ended
+/// Ends each disconnected session flotilla did not start that nothing holds and whose client is out of
+/// time, then reads each ended
 /// session's holds and retires it when none remain: those `found` names, of which `held` are held.
 fn retire_each(
     sessions: &Sessions,
@@ -269,17 +304,18 @@ fn retire_each(
     let mut tried = Vec::new();
     for name in found.names(held, sessions, service) {
         if let Some(address) = outside_address(&home, &name) {
-            let held = sessions.end_disconnected(
+            let kept = sessions.end_disconnected(
                 &name,
                 |_| in_place(service, |read| holds_disconnected(read, &address))?.map_err(|error| error.to_string()),
                 now,
             );
-            let outcome = match held {
-                Ok(held) if held.is_empty() => None,
-                Ok(held) => Some(Ok(Some(SessionRetirement::Held(held)))),
-                Err(error) => Some(Err(error)),
-            };
-            if let Some(outcome) = outcome {
+            let kept = kept.map(|kept| {
+                kept.map(|kept| match kept {
+                    Kept::Until(until) => Outcome::Returning(until),
+                    Kept::Held(holds) => Outcome::Tried(SessionRetirement::Held(holds)),
+                })
+            });
+            if let Some(outcome) = kept.transpose() {
                 tried.push(Tried { name, seat: Some(Seat::Outside(address)), outcome });
                 continue;
             }
@@ -287,7 +323,7 @@ fn retire_each(
         let session = match sessions.ended_one(&name) {
             Ok(Some(session)) => session,
             Ok(None) => {
-                tried.push(Tried { name, seat: None, outcome: Ok(Some(SessionRetirement::NotEnded)) });
+                tried.push(Tried { name, seat: None, outcome: Ok(Outcome::Tried(SessionRetirement::NotEnded)) });
                 continue;
             }
             Err(error) => {
@@ -311,7 +347,10 @@ fn retire_each(
                 apart.map(Some).map_err(|error| error.to_string())
             })
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
-            .and_then(|read| read.map(|held| sessions.retire(&name, held, now)).transpose());
+            .and_then(|read| match read {
+                Some(held) => sessions.retire(&name, held, now).map(Outcome::Tried),
+                None => Ok(Outcome::Unread),
+            });
         tried.push(Tried { name, seat, outcome });
     }
     tried

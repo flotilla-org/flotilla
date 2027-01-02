@@ -70,8 +70,8 @@ use flotilla_resources::{
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
-    CheckoutSpec, EnvironmentSpec, FreshCloneCheckoutSpec, HostDirectEnvironmentSpec, MessageRelation, Observation,
-    ObservedChangeRequestState, RepositoryKey, StandingAdmission, WorkflowSnapshot,
+    CheckoutSpec, Clock, EnvironmentSpec, FreshCloneCheckoutSpec, HostDirectEnvironmentSpec, MessageRelation, Observation,
+    ObservedChangeRequestState, RepositoryKey, StandingAdmission, SystemClock, WorkflowSnapshot,
 };
 use flotilla_schema::{read::EngineRead, Address, By, ChangeItem, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
@@ -1034,6 +1034,55 @@ async fn a_session_whose_convoy_the_archive_removed_retires() {
         processes.step(&session, &Step::Released, Timestamp(8_500_000)).expect("released");
         settled(&fixture.service).await;
         assert_eq!(label(), AgentSessionLabel::Retired, "started after the delete: {starts_after_the_delete}");
+        follower.abort();
+    }
+}
+
+// Behaviour (#6205): a disconnected session flotilla did not start is held while it awaits a reply, and
+// ends once the message it awaits an answer to is withdrawn, or the wait expires.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_awaits_a_reply_is_held_until_the_wait_is_over() {
+    for expires in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::new(&dir);
+        let definitions = EngineReads::open_in(HOME, NAMESPACE);
+        designate_fleet(&definitions, NAMESPACE).await;
+        let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
+        let conversation = Conversation { harness: "claude".into(), id: "thread".into() };
+        let connection = messages.primitives().connect_outside(conversation, None).await.expect("connected");
+        let sender = connection.address.clone();
+        let now = || Timestamp::from_datetime(&SystemClock.now());
+        let deadline = now().saturating_add(3_600_000_000);
+        let message = MessageRef::new(format!("{}/message:m1", operator()), HOME);
+        let awaited = AwaitingReplySpec {
+            message: message.clone(),
+            sender: sender.clone(),
+            recipient: operator(),
+            subject: None,
+            kind: "reply".into(),
+            awaited: Awaited::Reply,
+            deadline: expires.then_some(deadline),
+            report: None,
+            stall_reason: None,
+            proposed_disposition: None,
+        };
+        let awaiting = AwaitingReplies::open(HOME, &fixture.service).expect("awaiting");
+        assert!(awaiting.record(awaited, now()).expect("recorded"));
+        drop(connection);
+        let sessions = messages.primitives().sessions();
+        let label = || sessions.get(sender.name()).expect("read").expect("the session").label();
+        let (_fleet, unknown) = tokio::sync::watch::channel(None);
+        let follower =
+            session_retire::follow(Arc::clone(sessions), Arc::clone(&fixture.service), Arc::new(SystemClock), unknown).expect("follow");
+        tokio::time::sleep(std::time::Duration::from_secs(2 * 60 * 60)).await;
+        assert_eq!(label(), AgentSessionLabel::Live, "held by the reply it awaits");
+        if expires {
+            assert_eq!(awaiting.expire_due(now()).expect("expired").len(), 1);
+        } else {
+            assert!(awaiting.withdraw(&message, &sender, "asked elsewhere", now()).expect("withdrawn"));
+        }
+        settled(&fixture.service).await;
+        assert_eq!(label(), AgentSessionLabel::Retired, "expires: {expires}");
         follower.abort();
     }
 }

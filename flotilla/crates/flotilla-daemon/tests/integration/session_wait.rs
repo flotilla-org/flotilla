@@ -13,7 +13,7 @@ use flotilla_resources::{convoy_reads::ConvoyRead, Project, RoleDefinition};
 use serde_json::{json, Value};
 
 use crate::crew_away_from_home::{away, away_with, crew_on, task, Away};
-use crate::outside_sessions::{text, Agent, Fleet};
+use crate::outside_sessions::{text, Agent, Ending, Fleet};
 use crate::stalls_over_restarts;
 
 /// The fleet operator's inbox, where a person hears of what no project role is declared for.
@@ -342,6 +342,29 @@ async fn a_reply_to_a_message_the_session_sent_comes_back_to_it() {
     // The inbox table serves a session's inbox as it does a crew's.
     let waiting = fleet.fleet.rows("inbox", &format!("to == {}", json!(one_at))).await;
     assert!(waiting.iter().any(|row| text(row, "address") == lunch["message"].as_str().unwrap_or_default()), "{waiting:#?}");
+}
+
+// Behaviour (#6205): a session that awaits a reply is held until it comes, over a restart of the daemon
+// and with its app closed for longer than an idle session is kept. The reply is sent to the address
+// it had, and waits for it there.
+#[tokio::test(start_paused = true)]
+async fn a_reply_awaited_over_a_restart_reaches_the_session_that_asked() {
+    let fleet = Fleet::start().await;
+    let (one, two) = (Session::of(&fleet, "one", None), Session::of(&fleet, "two", None));
+    let (one_at, two_at) = (one.address(&fleet).await, two.address(&fleet).await);
+    let asked = one.done("session_send", json!({"subject": two_at, "text": "Which port?", "expects": "reply"})).await;
+    let away = async { drop(one) };
+    let fleet = fleet.restarted_after(Ending::Stop, away).await;
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    two.done("message_answer", json!({"subject": asked["message"], "text": "8080."})).await;
+
+    let one = Session::of(&fleet, "one", None);
+    let [reply] = one.wait(json!({})).await.try_into().expect("the reply");
+    assert_eq!((said(&reply), &reply["in_reply_to"]), ("8080.", &asked["message"]), "{reply}");
+    assert_eq!(one.address(&fleet).await, one_at, "the same session");
+    assert_eq!(one.wait(json!({"received": [reply["message"]], "timeout": "1s"})).await, Vec::<Value>::new());
+    drop(one);
+    fleet.until_gone(&one_at).await;
 }
 
 // Behaviour (#5459): `session.wait` is for a session alone. A person at a shell, and an agent whose

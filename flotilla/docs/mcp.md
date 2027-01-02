@@ -49,9 +49,21 @@ it, reach it through [`session_wait`](#hearing-from-flotilla).
 
 The server holds one stream open to the daemon from the first call until it exits
 (`POST /v1/session`). The session's `channel` is `Attached` while a stream of its conversation is
-open and `Detached` once the last one closes. When the daemon restarts, the agent's next call opens
-the stream again. A detached session stays, and can come back, while a convoy it started is open or
-its end is still to be told, or a message to it waits; after that it ends.
+open and `Detached` once the last one closes. When the daemon stops, the server tries until it is back,
+at most 30 seconds apart, and opens the stream again, though the agent makes no call: its session and
+address are the ones it had, however long the daemon was away.
+
+A detached session stays, and the same conversation finds it again:
+
+- while a convoy it started is open or its end is still to be told;
+- while a message to it waits;
+- while it awaits the reply to a message it sent, until the reply comes, or the message is withdrawn or
+  expires;
+- in any case for five minutes after its last stream closed, or after the daemon started if that is
+  later.
+
+After that it ends, and the conversation's next call makes a new session with a new address. An agent
+that does not come back is ended so too.
 
 ### Hearing from flotilla
 
@@ -93,11 +105,9 @@ flotilla wait --received host:kiwi/session:outside-7f3a/message:m1
 ```
 
 It waits as the session `flotilla mcp` has from the same shell, known by `CLAUDE_CODE_SESSION_ID` or
-`CODEX_THREAD_ID`, through a restart of the daemon, and for ever unless `--timeout` gives seconds. A
-restart ends a session with no open convoy and no message waiting: the wait goes on as a new session,
-and a reply to the old one does not reach it. It
-exits 0 with news, 3 with none by the timeout, and 1 or 2 when it fails. It refuses a person at a shell,
-an agent whose harness names no conversation, and a crew, whose messages are typed to it. `flotilla wait
+`CODEX_THREAD_ID`, and for ever unless `--timeout` gives seconds. It goes on through a restart of the
+daemon as the same session, so a reply to a message sent before the restart ends it. It exits 0 with
+news, 3 with none by the timeout, and 1 or 2 when it fails. It refuses a person at a shell, an agent whose harness names no conversation, and a crew, whose messages are typed to it. `flotilla wait
 --for`, which waits for a condition, is going; this form stays.
 
 | Harness | When a background command ends |
