@@ -201,7 +201,7 @@ impl PtyChild {
         }
         match first_child(leader) {
             Some(None) => ShellState::AtPrompt,
-            Some(Some(child)) => ShellState::HasJobs(process_name(child)),
+            Some(Some(child)) => ShellState::Busy(process_name(child)),
             None => ShellState::Busy(None),
         }
     }

@@ -653,8 +653,9 @@ uint32_t cleat_session_program_state(const cleat_session *session, int32_t *exit
  * running under it, background jobs included. False too where the host can't
  * tell (Windows, a shell that leaves line editing to the terminal), when the
  * daemon predates this, while disconnected, and once the program exited. It
- * follows what the shell does by up to two seconds, and a change comes with
- * the wake callback. Additive export; no ABI version change.
+ * is read a quarter of a second after output, so a background job that ends
+ * without any counts until the next. A change comes with the wake callback.
+ * Additive export; no ABI version change.
  */
 bool cleat_session_at_prompt(const cleat_session *session);
 /*
