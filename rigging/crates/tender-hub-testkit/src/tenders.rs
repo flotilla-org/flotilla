@@ -179,7 +179,7 @@ async fn open(tender: &Tender, from: u8, to: u8) -> Echo {
                     return echo;
                 }
             }
-            changes.next().await.expect("it goes on");
+            let _ = changes.next().await.expect("it goes on");
         }
     };
     timeout(HANGS, opening).await.unwrap_or_else(|_| panic!("{from} can't open what {to} offers"))
@@ -200,7 +200,7 @@ impl Echo {
     }
 
     /// Nothing is asked of it: whoever closed it did.
-    async fn is_closed(mut self) {
+    async fn closes(mut self) {
         let read = timeout(HANGS, self.0.read(&mut [0])).await.expect("it is closed");
         assert!(!matches!(read, Ok(1..)));
     }
@@ -262,8 +262,8 @@ pub async fn tenders(address: &str, mut restart: impl AsyncFnMut() -> String) {
 
     println!("a key that one home stops trusting is closed there at once, and not at the other");
     attic.control.untrust(&print(IPAD)).await.expect("no longer trusted");
-    to_ipad.is_closed().await;
-    to_attic.is_closed().await;
+    to_ipad.closes().await;
+    to_attic.closes().await;
     assert!(to_cellar.answers().await);
     let ipads = Hub::new(hub.clone(), key(FLEET, IPAD), Arc::new(TokioPlatform::new().expect("sockets")));
     assert_eq!(ipads.reach(&print(ATTIC)).await.err(), Some(NoStream::NotApproved));
@@ -279,9 +279,9 @@ pub async fn tenders(address: &str, mut restart: impl AsyncFnMut() -> String) {
 
     println!("all come back after the hub started again");
     door.hub.send_replace(restart().await);
-    to_ipad.is_closed().await;
-    to_attic.is_closed().await;
-    to_cellar.is_closed().await;
+    to_ipad.closes().await;
+    to_attic.closes().await;
+    to_cellar.closes().await;
     for (from, to) in [(&attic, IPAD), (&ipad, ATTIC), (&attic, CELLAR), (&cellar, ATTIC), (&ipad, CELLAR)] {
         assert!(from.open(to).await.answers().await);
     }

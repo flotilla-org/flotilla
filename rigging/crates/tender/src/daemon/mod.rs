@@ -260,16 +260,8 @@ impl Daemon {
         let own = server.policy.watch(&session).await.map_err(io::Error::other)?;
         let grace = config.binding_grace_seconds.map_or(BINDING_GRACE, Duration::from_secs);
         let hubs = Hubs::new(identity.clone());
-        let bindings = Bindings::start(
-            &paths.runtime,
-            identity.clone(),
-            server.policy.clone(),
-            server.links().clone(),
-            endpoints.clone(),
-            own,
-            grace,
-            hubs.clone(),
-        )?;
+        let bindings =
+            Bindings::start(&paths.runtime, server.policy.clone(), server.links().clone(), endpoints.clone(), own, grace, hubs.clone())?;
         bindings.trust(state.trusted.clone());
         let callers = Callers::start(&paths.runtime)?;
         let mut epoch = [0; 16];

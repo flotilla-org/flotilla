@@ -34,7 +34,7 @@ use crate::{
 /// there once something uses one.
 #[derive(Clone)]
 pub(super) struct Hubs {
-    identity: Identity,
+    pub identity: Identity,
     platform: Arc<OnceLock<TokioPlatform>>,
 }
 
@@ -311,7 +311,10 @@ fn there(now: Option<Result<BTreeSet<Fingerprint>, NoStream>>, member: &Fingerpr
 pub(super) async fn link(hubs: Hubs, address: HubAddress, member: Fingerprint, links: Links, tell: impl Fn(Seen) -> bool) {
     let hub = match hubs.hub(&address) {
         Ok(hub) => hub,
-        Err(error) => return drop(tell(Seen::Failed(error.to_string()))),
+        Err(error) => {
+            tell(Seen::Failed(error.to_string()));
+            return;
+        }
     };
     let dial = Arc::new(HubDial { hub: hub.clone(), failed: Mutex::default() });
     let mut refused = 0;

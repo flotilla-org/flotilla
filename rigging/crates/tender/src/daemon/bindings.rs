@@ -108,7 +108,6 @@ pub(super) type Endpoints = Arc<Mutex<BTreeMap<PublicationId, (u64, PathBuf)>>>;
 impl Bindings {
     pub(super) fn start(
         runtime: &Path,
-        identity: Identity,
         policy: MemoryTender,
         links: Links,
         endpoints: Endpoints,
@@ -136,6 +135,7 @@ impl Bindings {
         let (events, receiver) = unbounded_channel();
         let view = Arc::new(Mutex::new(View::default()));
         let changes = watch::channel(()).0;
+        let identity = hubs.identity.clone();
         let own = identity.fingerprint();
         let binder = Binder {
             runtime: runtime.to_owned(),
@@ -807,17 +807,8 @@ mod tests {
         let (local, own) = unbounded_channel();
         let grace = Duration::from_secs(60);
         let server = crate::ssh::Server::in_process(identity.clone(), policy.clone()).expect("server");
-        let bindings = Bindings::start(
-            &runtime,
-            identity.clone(),
-            policy,
-            server.links().clone(),
-            Endpoints::default(),
-            own,
-            grace,
-            Hubs::new(identity),
-        )
-        .expect("bindings");
+        let bindings = Bindings::start(&runtime, policy, server.links().clone(), Endpoints::default(), own, grace, Hubs::new(identity))
+            .expect("bindings");
         local.send(vec![publication(Availability::Available)]).expect("binder follows");
         settled("the publication is bound", || bindings.bindings().len() == 1).await;
         local.send(vec![publication(Availability::Withdrawn)]).expect("binder follows");

@@ -107,7 +107,11 @@ impl Line {
         if !matches!(answer, Answer::Refused(_)) {
             self.say(HEARD.to_vec());
             // As far as it goes at once: the program may not ask for the next for a while.
-            poll_fn(|context| Poll::Ready(drop(self.poll_said(context)))).await;
+            poll_fn(|context| {
+                let _ = self.poll_said(context);
+                Poll::Ready(())
+            })
+            .await;
         }
         Ok(answer)
     }

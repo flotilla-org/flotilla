@@ -17,8 +17,11 @@ pub(super) struct Ends {
     say: mpsc::Sender<Vec<u8>>,
 }
 
+/// Where the socket's holder puts what it hears.
+pub(super) type Hear = mpsc::Sender<io::Result<Vec<u8>>>;
+
 /// The program's ends, and the socket's.
-pub(super) fn ends() -> (Ends, mpsc::Sender<io::Result<Vec<u8>>>, mpsc::Receiver<Vec<u8>>) {
+pub(super) fn ends() -> (Ends, Hear, mpsc::Receiver<Vec<u8>>) {
     let (hear, heard) = mpsc::channel(WAITING);
     let (say, said) = mpsc::channel(WAITING);
     (Ends { heard, say }, hear, said)
