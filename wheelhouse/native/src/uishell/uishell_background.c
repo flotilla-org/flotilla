@@ -768,11 +768,10 @@ uishell_fill_over(UIShell_Look *l, UI_Fill *fill, Vec4F32 color)
 internal Vec4F32
 uishell_fill_seen(UI_Fill *fill, Vec4F32 color)
 {
-  UI_Fill *over = uishell_fill_over(0, fill, color);
-  if(!over) { return color; }
+  if(!fill) { return color; }
   F32 own = uishell_look_luminance(color);
-  F32 end = own > 0.2f ? Min(own, over->slot->darkest) : Max(own, over->slot->brightest);
-  return mix_4f32(v4f32(end, end, end, 1.f), color, over->tint);
+  F32 end = own > 0.2f ? Min(own, fill->slot->darkest) : Max(own, fill->slot->brightest);
+  return mix_4f32(v4f32(end, end, end, 1.f), color, uishell_fill_tint(0, fill->slot, color, fill->tint));
 }
 
 internal U32

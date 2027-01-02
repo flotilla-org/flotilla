@@ -3416,14 +3416,17 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   { column = ui_build_box_from_stringf(0, "###row_column_%S", r->key); }
   ui_push_parent(column);
   ui_spacer(ui_px(2.f, 1));
-  Vec4F32 ground = uishell_fill_seen(ui_state->fill, r->background);
-  if(r->selected)
+  if(r->selected || r->contains_current)
   {
-    r->background = uishell_selected_fill(ground, r->accent, 0);
-    r->text_color = uishell_selected_text(ground, r->background);
-    ui_set_next_background_color(r->background);
+    Vec4F32 ground = uishell_fill_seen(ui_state->fill, r->background);
+    if(r->selected)
+    {
+      r->background = uishell_selected_fill(ground, r->accent, 0);
+      r->text_color = uishell_selected_text(ground, r->background);
+      ui_set_next_background_color(r->background);
+    }
+    if(r->contains_current) { ui_set_next_border_color(uishell_selected_fill(ground, r->accent, 1)); }
   }
-  if(r->contains_current) { ui_set_next_border_color(uishell_selected_fill(ground, r->accent, 1)); }
   // A group header (r->project) takes clicks and drags across its width
   // without lighting up as a row does.
   UI_BoxFlags flags = (r->selected ? UI_BoxFlag_DrawBackground : 0)|(r->contains_current ? UI_BoxFlag_DrawBorder : 0)|
