@@ -1,7 +1,7 @@
 //! An agent flotilla did not start, calling through `flotilla mcp`, is known by a session of its
 //! own (#5323). Every test drives a real daemon through the MCP server over its main socket and
 //! reads the tables, on virtual time.
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, time::Duration};
 
 use flotilla_client::DaemonEndpoint;
 use flotilla_daemon_testkit::{
@@ -20,6 +20,13 @@ use flotilla_mcp::{
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FleetDesignation, FleetPerson, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
+
+/// How a fleet's daemon ends.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Ending {
+    Stop,
+    Crash,
+}
 
 pub(crate) struct Fleet {
     pub(crate) fleet: TestDaemon,
@@ -47,9 +54,19 @@ impl Fleet {
 
     /// The same fleet after its daemon stopped and started again on the same store.
     pub(crate) async fn restarted(self) -> Self {
+        self.restarted_after(Ending::Stop, async {}).await
+    }
+
+    /// [`Self::restarted`], its daemon having ended so, with `away` done before it starts again.
+    pub(crate) async fn restarted_after(self, ending: Ending, away: impl Future<Output = ()>) -> Self {
         let Self { fleet, socket, serving, directory } = self;
         drop(serving);
-        let fleet = fleet.restart().await;
+        let ended = match ending {
+            Ending::Stop => fleet.stop().await,
+            Ending::Crash => fleet.crash().await,
+        };
+        away.await;
+        let fleet = ended.start().await;
         let _ = std::fs::remove_file(&socket);
         let serving = fleet.serve_socket(&socket);
         Self { fleet, socket, serving, directory }
@@ -229,9 +246,7 @@ async fn a_conversation_that_returns_is_the_same_session_until_nothing_holds_it(
     let who = (text(&session, "address"), text(&session, "channel"), text(&session, "on_behalf_of"));
     assert_eq!(who, (address.clone(), "Attached".to_owned(), "person:robert".to_owned()), "the same session: {session:?}");
 
-    // The daemon's restart closes the stream, which the agent's next call opens again.
     let fleet = fleet.restarted().await;
-    fleet.until(&address, "channel", "Detached").await;
     let read = back.read(Some("thread-1")).await;
     assert_eq!(read["isError"], json!(false), "{read}");
     assert_eq!(text(&fleet.session().await, "address"), address, "the same session after a restart");
@@ -247,6 +262,58 @@ async fn a_conversation_that_returns_is_the_same_session_until_nothing_holds_it(
     assert_eq!(read["isError"], json!(false), "{read}");
     drop(last);
     fleet.until_gone(&address).await;
+}
+
+// Behaviour (#6205): an agent connected when the daemon ended has its own session again once the
+// daemon is back, however long it was away, though nothing holds the session and the agent makes no
+// call: a message sent to the address it had reaches it.
+#[tokio::test(start_paused = true)]
+async fn an_idle_agent_keeps_its_session_over_a_restart() {
+    for ending in [Ending::Stop, Ending::Crash] {
+        let fleet = Fleet::start().await;
+        let agent = fleet.agent(None);
+        agent.read(Some("thread-1")).await;
+        let address = text(&fleet.session().await, "address");
+        let fleet = fleet.restarted_after(ending, tokio::time::sleep(Duration::from_secs(60 * 60))).await;
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        let session = fleet.session().await;
+        assert_eq!((text(&session, "address"), text(&session, "channel")), (address.clone(), "Attached".to_owned()), "{ending:?}");
+        let (status, sent) = invoke_verb(&fleet.socket, "session.send", &address, json!({"text": "Lunch."})).await;
+        assert_eq!((status, &sent["outcomes"][0]["status"]), (200, &json!("done")), "{sent}");
+        let heard = agent.call(Some("thread-1"), "session_wait", json!({})).await;
+        assert!(heard["structuredContent"].to_string().contains("Lunch."), "{ending:?}: {heard}");
+    }
+}
+
+// Behaviour (#6205): a session whose agent went while the daemon was away, and which nothing holds,
+// ends five minutes after the daemon started, and not before. One whose agent goes while the daemon
+// runs ends five minutes after that.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_agent_never_returns_ends() {
+    for ending in [Some(Ending::Stop), Some(Ending::Crash), None] {
+        let fleet = Fleet::start().await;
+        let agent = fleet.agent(None);
+        agent.read(Some("thread-1")).await;
+        let address = text(&fleet.session().await, "address");
+        let fleet = match ending {
+            Some(ending) => {
+                let away = async {
+                    drop(agent);
+                    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+                };
+                fleet.restarted_after(ending, away).await
+            }
+            None => {
+                drop(agent);
+                fleet
+            }
+        };
+        let began = tokio::time::Instant::now();
+        fleet.until(&address, "channel", "Detached").await;
+        fleet.until_gone(&address).await;
+        let lasted = began.elapsed();
+        assert!((Duration::from_secs(290)..Duration::from_secs(310)).contains(&lasted), "{ending:?}: {lasted:?}");
+    }
 }
 
 // Behaviour (#5323): a message waiting for a disconnected session keeps it, and the session takes

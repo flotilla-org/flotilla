@@ -4,9 +4,13 @@
 //! header, as the vessel CLI states them (#4967). The daemon records whoever that resolves to as
 //! the caller. Nothing here assumes flotillad is the only service serving verbs.
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
+#[cfg(unix)]
+use flotilla_client::{crew_verbs::Failed, reconnect::connect_with_retry};
 use flotilla_client::{
     crew_verbs::{self, Ask, Seat},
     DaemonEndpoint,
@@ -18,6 +22,7 @@ use flotilla_protocol::{
 #[cfg(unix)]
 use rigging_stream::ByteStream;
 use serde_json::Value;
+#[cfg(unix)]
 use tokio::{sync::Mutex, task::JoinHandle};
 
 use crate::server::{Caller, Conversation, Verbs};
@@ -29,28 +34,91 @@ pub struct SocketVerbs {
     claims: BTreeMap<String, String>,
     /// The name of the person the agent says it works for (`--for`).
     works_for: Option<String>,
-    /// The session the daemon knows the agent by, while its stream is open.
-    session: Mutex<Option<OpenSession>>,
+    /// The session the daemon knows the agent by, from the first call.
+    #[cfg(unix)]
+    session: Mutex<Option<KeptSession>>,
 }
 
-/// A session's stream, open until this is dropped or the daemon closes it.
-struct OpenSession {
-    /// None for a crew, which the daemon knows by its own session.
+/// A session kept until this is dropped: its stream is held open, and opened again when the daemon
+/// closes it, as one that restarts does. The daemon ends a session whose client stays away, and an
+/// agent may make no call for hours.
+#[cfg(unix)]
+struct KeptSession {
+    stream: Arc<StdMutex<SessionStream>>,
+    keeper: JoinHandle<()>,
+}
+
+#[cfg(unix)]
+struct SessionStream {
+    /// As last opened. None for a crew, which the daemon knows by its own session.
     address: Option<String>,
-    /// Ends when the daemon closes the stream; holds it open until then.
-    open: JoinHandle<()>,
+    open: bool,
 }
 
-impl Drop for OpenSession {
-    fn drop(&mut self) {
-        self.open.abort();
+#[cfg(unix)]
+impl KeptSession {
+    async fn open(daemon: DaemonEndpoint, open: SessionOpen, claims: BTreeMap<String, String>) -> Result<Self, Failed> {
+        let (address, mut held) = open_stream(&daemon, &open, &claims).await?;
+        let stream = Arc::new(StdMutex::new(SessionStream { address, open: true }));
+        let kept = Arc::clone(&stream);
+        let keeper = tokio::spawn(async move {
+            loop {
+                // Nothing more arrives: a read ends when the daemon closes the stream.
+                let _ = tokio::io::copy(&mut held, &mut tokio::io::sink()).await;
+                kept.lock().expect("the session's stream").open = false;
+                // Only a daemon that is away is tried again: the next call tells the agent of a refusal.
+                let opening = || async {
+                    match open_stream(&daemon, &open, &claims).await {
+                        Ok(opened) => Ok(Some(opened)),
+                        Err(Failed::Unsent(why) | Failed::Unanswered(why)) => Err(why),
+                        Err(Failed::Refused { .. } | Failed::Unreadable(_)) => Ok(None),
+                    }
+                };
+                let Ok(Some((address, again))) = connect_with_retry(opening, |_| {}).await else { return };
+                held = again;
+                *kept.lock().expect("the session's stream") = SessionStream { address, open: true };
+            }
+        });
+        Ok(Self { stream, keeper })
     }
+
+    fn is_open(&self) -> bool {
+        self.stream.lock().expect("the session's stream").open
+    }
+
+    fn address(&self) -> Option<String> {
+        self.stream.lock().expect("the session's stream").address.clone()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KeptSession {
+    fn drop(&mut self) {
+        self.keeper.abort();
+    }
+}
+
+/// Opens a session's stream: the session's address, and the stream.
+#[cfg(unix)]
+async fn open_stream(
+    daemon: &DaemonEndpoint,
+    open: &SessionOpen,
+    claims: &BTreeMap<String, String>,
+) -> Result<(Option<String>, ByteStream), Failed> {
+    let (opened, stream) = crew_verbs::open_session(daemon.open().await.map_err(Failed::Unsent)?, open, claims).await?;
+    Ok((opened.session, stream))
 }
 
 impl SocketVerbs {
     /// The verbs of `daemon`, called stating `claims` (empty for the user).
     pub fn new(daemon: DaemonEndpoint, claims: BTreeMap<String, String>) -> Self {
-        Self { daemon, claims, works_for: None, session: Mutex::default() }
+        Self {
+            daemon,
+            claims,
+            works_for: None,
+            #[cfg(unix)]
+            session: Mutex::default(),
+        }
     }
 
     /// These verbs, called by an agent that says it works for person `name`.
@@ -71,22 +139,16 @@ impl Verbs for SocketVerbs {
         #[cfg(unix)]
         {
             let mut session = self.session.lock().await;
-            if session.as_ref().is_some_and(|session| !session.open.is_finished()) {
+            if session.as_ref().is_some_and(KeptSession::is_open) {
                 return Ok(());
             }
-            // Dropped first: a daemon that restarted closed the last one's stream.
-            *session = None;
             let open = SessionOpen {
                 harness: conversation.harness.clone(),
                 conversation: conversation.id.clone(),
                 on_behalf_of: self.works_for.clone(),
             };
-            let (opened, mut stream) = crew_verbs::open_session(self.stream().await?, &open, &self.claims).await?;
-            let open = tokio::spawn(async move {
-                // Nothing more arrives: a read ends when the daemon closes the stream.
-                let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
-            });
-            *session = Some(OpenSession { address: opened.session, open });
+            // Opened before the last one is dropped, whose keeper goes on trying if this fails.
+            *session = Some(KeptSession::open(self.daemon.clone(), open, self.claims.clone()).await?);
             Ok(())
         }
         #[cfg(not(unix))]
@@ -110,7 +172,7 @@ impl Verbs for SocketVerbs {
     async fn invoke(&self, verb: &str, invocation: &Invocation, thread: Option<&str>) -> Result<Invoked, String> {
         #[cfg(unix)]
         {
-            let session = self.session.lock().await.as_ref().and_then(|session| session.address.clone());
+            let session = self.session.lock().await.as_ref().and_then(KeptSession::address);
             let session = session.zip(thread).map(|(session, thread)| SessionCall { session, thread: thread.to_owned() });
             crew_verbs::post_as(self.stream().await?, verb, invocation, &self.claims, session.as_ref()).await
         }

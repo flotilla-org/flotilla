@@ -1,11 +1,15 @@
 //! Sessions flotilla did not start (#5323): an agent such as a conversation in Claude desktop or
 //! Codex, whose MCP server holds a connection open here while it runs. The first connection a
 //! conversation makes creates its session, and the harness's own id for the conversation finds it
-//! again. A session is attached while it has a connection and detached once its last one closes;
-//! nothing polls or times it. Its inbox is its own address, bound while it is attached. A detached
-//! session ends once nothing holds it ([`Sessions::end_disconnected`]).
+//! again. A session is attached while it has a connection and detached once its last one closes.
+//! Its inbox is its own address, bound while it is attached. A detached session ends once nothing
+//! holds it and its client has had [`RETURNS_WITHIN`] to come back ([`Sessions::end_disconnected`]).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use flotilla_address::Address;
 use flotilla_inbox::{InboxBackend, Observations};
@@ -22,6 +26,30 @@ use flotilla_state_machines::{
 };
 
 use crate::{outside_address, MessagePrimitives, Sessions};
+
+/// How long a session that nothing holds keeps its address for a client that lost its connection,
+/// counted from when it closed, or from this daemon's start if that is later. A daemon that stops
+/// closes every connection, so its clients, which try again at most 30 seconds apart, find their own
+/// sessions when it is back, however long it was away.
+pub const RETURNS_WITHIN: Duration = Duration::from_secs(5 * 60);
+
+/// What this daemon knows of the connections of sessions flotilla did not start, by session.
+#[derive(Default)]
+pub(crate) struct Connections {
+    /// How many each has open.
+    open: BTreeMap<String, usize>,
+    /// When each that has none was first known to have none.
+    closed: BTreeMap<String, Timestamp>,
+}
+
+/// Why a disconnected session goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Its client may come back until then.
+    Until(Timestamp),
+    /// These hold it.
+    Held(BTreeSet<String>),
+}
 
 /// A conversation as its harness names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,30 +84,32 @@ impl Sessions {
                 name
             }
         };
-        if !connections.contains_key(&name) {
+        if !connections.open.contains_key(&name) {
             self.observe_channel(&name, Channel::Attached, now)?;
         }
-        *connections.entry(name.clone()).or_default() += 1;
+        connections.closed.remove(&name);
+        *connections.open.entry(name.clone()).or_default() += 1;
         self.get(&name)?.ok_or_else(|| format!("AgentSession `{name}` is gone"))
     }
 
     /// One connection of session `name` closed: whether it was the last, which detaches it.
     fn disconnect(&self, name: &str, now: Timestamp) -> Result<bool, String> {
         let mut connections = self.connections.lock().expect("session connections");
-        match connections.get_mut(name) {
+        match connections.open.get_mut(name) {
             Some(count) if *count > 1 => {
                 *count -= 1;
                 return Ok(false);
             }
-            _ => connections.remove(name),
+            _ => connections.open.remove(name),
         };
+        connections.closed.insert(name.to_owned(), now);
         self.observe_channel(name, Channel::Detached, now)?;
         Ok(true)
     }
 
     /// Whether session `name` is one flotilla did not start with a connection open here now.
     pub fn connected(&self, name: &str) -> bool {
-        self.connections.lock().expect("session connections").contains_key(name)
+        self.connections.lock().expect("session connections").open.contains_key(name)
     }
 
     /// Records each session a daemon that stopped left attached as detached: its connection was to
@@ -87,7 +117,7 @@ impl Sessions {
     pub fn detach_unconnected(&self, now: Timestamp) -> Result<(), String> {
         let connections = self.connections.lock().expect("session connections");
         for session in self.live_outside()? {
-            if session.state().channel() == Some(Channel::Attached) && !connections.contains_key(session.name()) {
+            if session.state().channel() == Some(Channel::Attached) && !connections.open.contains_key(session.name()) {
                 self.observe_channel(session.name(), Channel::Detached, now)?;
             }
         }
@@ -104,26 +134,34 @@ impl Sessions {
             .collect())
     }
 
-    /// Ends disconnected session `name` as completed when `holds`, read once it cannot come back,
-    /// finds nothing holding it; else what holds it. A session with a connection is left alone.
+    /// Ends disconnected session `name` as completed when its client did not come back in time
+    /// and `holds`, read while it cannot, finds nothing holding it; else why it goes on. None once
+    /// it has ended, and for a session with a connection, which is left alone.
     pub fn end_disconnected<E: ToString>(
         &self,
         name: &str,
         holds: impl FnOnce(&Resource<AgentSession>) -> Result<BTreeSet<String>, E>,
         now: Timestamp,
-    ) -> Result<BTreeSet<String>, String> {
-        let connections = self.connections.lock().expect("session connections");
-        let Some(session) = self.get(name)?.filter(|_| is_outside(name) && !connections.contains_key(name)) else {
-            return Ok(BTreeSet::new());
+    ) -> Result<Option<Kept>, String> {
+        let mut connections = self.connections.lock().expect("session connections");
+        let Some(session) = self.get(name)?.filter(|_| is_outside(name) && !connections.open.contains_key(name)) else {
+            return Ok(None);
         };
         if session.state().channel() != Some(Channel::Detached) {
-            return Ok(BTreeSet::new());
+            return Ok(None);
+        }
+        let closed = *connections.closed.entry(name.to_owned()).or_insert(now);
+        let until = closed.saturating_add(RETURNS_WITHIN.as_micros() as i64);
+        if now < until {
+            return Ok(Some(Kept::Until(until)));
         }
         let holds = holds(&session).map_err(|error| format!("session `{name}`'s holds: {}", error.to_string()))?;
-        if holds.is_empty() {
-            self.end(name, EndReason::Completed, now)?;
+        if !holds.is_empty() {
+            return Ok(Some(Kept::Held(holds)));
         }
-        Ok(holds)
+        self.end(name, EndReason::Completed, now)?;
+        connections.closed.remove(name);
+        Ok(None)
     }
 
     fn live_outside(&self) -> Result<Vec<Resource<AgentSession>>, String> {

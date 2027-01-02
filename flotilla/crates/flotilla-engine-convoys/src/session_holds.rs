@@ -139,9 +139,9 @@ pub fn received_by<H: HeldRecord>(message: &Record<MessageSpec, H>) -> Result<Op
 }
 
 /// What keeps `address`, a disconnected session flotilla did not start, live: a convoy it started
-/// that is open, at whichever home, or whose end it is still to be told (#5459), and a message in its
-/// inbox that is not over. No index names a convoy's starter, so every convoy not yet retired is
-/// asked, only while such a session waits.
+/// that is open, at whichever home, or whose end it is still to be told (#5459), a message in its
+/// inbox that is not over, and a reply it awaits, which comes to its address. No index
+/// names a convoy's starter, so every convoy not yet retired is asked, only while such a session waits.
 pub fn holds_disconnected(read: &impl EngineRead, address: &Address) -> Result<BTreeSet<String>, ReadError> {
     let mut holds = BTreeSet::new();
     for convoy in read.walk(ConvoySpec::unretired())? {
@@ -158,5 +158,6 @@ pub fn holds_disconnected(read: &impl EngineRead, address: &Address) -> Result<B
     for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
         first(read, MessageSpec::by_inbox(address, &label), &mut holds, "message")?;
     }
+    first(read, AwaitingReplySpec::open_by_sender(address), &mut holds, "awaiting-reply")?;
     Ok(holds)
 }
