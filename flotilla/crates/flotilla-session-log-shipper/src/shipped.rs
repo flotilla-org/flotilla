@@ -4,21 +4,21 @@ use std::{collections::BTreeMap, io, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_agent_connector::StreamKey;
-use futures::TryStreamExt;
 use object_store::ObjectStore;
 use tokio::sync::Mutex;
 
 use crate::{
+    ahead::{Ahead, Fetched, Wanted},
     chunk::Header,
-    page::{fetch, malformed, Cursor},
+    page::{chunks, fetch, malformed, Cursor},
     read::ReadError,
     source::{ByteSource, SourceFile},
-    stream::path,
 };
 
 /// The transcript the newest generation `launch` wrote ends, through the generations it carries
 /// on from. A listing says where the chunks are but not what they hold, so a read finds its first
-/// chunk by the sizes of those around one already read, and reads no other but by a near miss.
+/// chunk by the sizes of those around one already read, and reads no other before it but by a near
+/// miss; those after it follow on.
 pub struct Shipped {
     store: Arc<dyn ObjectStore>,
     key: StreamKey,
@@ -37,27 +37,22 @@ pub struct Shipped {
 impl Shipped {
     /// None where the store holds nothing `launch` wrote of `key`'s stream.
     pub async fn open(store: Arc<dyn ObjectStore>, key: &StreamKey, launch: &str) -> Result<Option<Self>, ReadError> {
-        let prefix = path(&key.prefix()).map_err(|error| malformed(&key.prefix(), error.to_string()))?;
-        let mut sizes = BTreeMap::new();
-        let mut listing = store.list(Some(&prefix));
-        while let Some(meta) = listing.try_next().await? {
-            let location = meta.location.to_string();
-            let (generation, seq) = key.parse_chunk(&location).ok_or_else(|| malformed(&location, "not a chunk key".into()))?;
-            sizes.insert(Cursor { generation, seq }, meta.size);
-        }
+        let sizes: BTreeMap<Cursor, u64> = chunks(store.as_ref(), key).await?.into_iter().map(|(at, held)| (at, held.size)).collect();
         let last = sizes.last_key_value().map(|(at, _)| *at);
-        let mut newest = last;
-        while let Some(at) = newest {
-            let (header, _) = fetch(store.as_ref(), &key.chunk(at.generation, at.seq)).await?;
-            if header.launch == launch {
-                let file = SourceFile { path: header.file.clone(), len: header.end };
-                let (closed, newest) = (header.close, last == Some(at));
-                let parts = Mutex::new(vec![(at.generation, header)]);
-                return Ok(Some(Self { store, key: key.clone(), sizes, parts, chunk: Mutex::default(), file, closed, newest }));
+        let (at, header) = {
+            let mut tails = Tails::new(store.as_ref(), key, &sizes, u64::MAX);
+            loop {
+                match tails.next().await? {
+                    Some((at, header)) if header.launch == launch => break (at, header),
+                    Some(_) => {}
+                    None => return Ok(None),
+                }
             }
-            newest = sizes.range(..Cursor { generation: at.generation, seq: 0 }).next_back().map(|(at, _)| *at);
-        }
-        Ok(None)
+        };
+        let file = SourceFile { path: header.file.clone(), len: header.end };
+        let (closed, newest) = (header.close, last == Some(at));
+        let parts = Mutex::new(vec![(at.generation, header)]);
+        Ok(Some(Self { store, key: key.clone(), sizes, parts, chunk: Mutex::default(), file, closed, newest }))
     }
 
     pub fn file(&self) -> &SourceFile {
@@ -77,15 +72,16 @@ impl Shipped {
     /// The generation holding byte `offset`, and its last chunk's header.
     async fn part(&self, offset: u64) -> Result<(u64, Header), ReadError> {
         let mut parts = self.parts.lock().await;
+        let oldest = parts.last().expect("the launch's generation").0;
+        let mut tails = Tails::new(self.store.as_ref(), &self.key, &self.sizes, oldest);
         loop {
             if let Some((generation, header)) = parts.iter().find(|(_, header)| header.start <= offset) {
                 return Ok((*generation, header.clone()));
             }
             let (after, next) = parts.last().expect("the launch's generation");
             let location = self.key.chunk(*after, 0);
-            let before = self.sizes.range(..Cursor { generation: *after, seq: 0 }).next_back().map(|(at, _)| *at);
-            let before = before.ok_or_else(|| malformed(&location, format!("nothing holds the bytes before {}", next.start)))?;
-            let (header, _) = fetch(self.store.as_ref(), &self.key.chunk(before.generation, before.seq)).await?;
+            let before = tails.next().await?;
+            let (before, header) = before.ok_or_else(|| malformed(&location, format!("nothing holds the bytes before {}", next.start)))?;
             if header.file != next.file || header.end != next.start {
                 return Err(malformed(&location, format!("it starts at {} of a file the one before leaves at {}", next.start, header.end)));
             }
@@ -93,15 +89,15 @@ impl Shipped {
         }
     }
 
-    /// The bytes from `offset` to the end of the chunk holding it.
-    async fn chunk(&self, offset: u64) -> Result<Vec<u8>, ReadError> {
+    /// The chunk holding `offset`, and the bytes from there to its end.
+    async fn chunk(&self, offset: u64) -> Result<(Cursor, Vec<u8>), ReadError> {
         let (generation, last) = self.part(offset).await?;
         let mut held = self.chunk.lock().await;
         // Where a chunk of the generation is known to start: the one read last, or its end.
         let (mut seq, mut start) = match held.as_ref() {
             Some((at, header, body)) if at.generation == generation => {
                 if (header.offset..header.end).contains(&offset) {
-                    return Ok(body[(offset - header.offset) as usize..].to_vec());
+                    return Ok((*at, body[(offset - header.offset) as usize..].to_vec()));
                 }
                 (at.seq, header.offset)
             }
@@ -134,7 +130,7 @@ impl Shipped {
             if (header.offset..header.end).contains(&offset) {
                 let bytes = body[(offset - header.offset) as usize..].to_vec();
                 *held = Some((at, header, body));
-                return Ok(bytes);
+                return Ok((at, bytes));
             }
             // A near miss: headers differ in length by a few digits. Go on from what this one says.
             if offset < header.offset {
@@ -147,6 +143,71 @@ impl Shipped {
             }
         }
     }
+
+    /// The transcript's chunks after `at`, through the later generations that carry on from its own. A
+    /// close marker holds none of it.
+    async fn after(&self, at: Cursor) -> impl Iterator<Item = Wanted> + Send + '_ {
+        let parts = self.parts.lock().await;
+        let generations: Vec<(u64, bool)> = parts
+            .iter()
+            .rev()
+            .map(|(generation, last)| (*generation, last.close))
+            .filter(|(generation, _)| *generation >= at.generation)
+            .collect();
+        generations.into_iter().flat_map(move |(generation, closed)| {
+            let first = Cursor { generation, seq: if generation == at.generation { at.seq + 1 } else { 0 } };
+            let mut chunks = self.sizes.range(first..=Cursor { generation, seq: u64::MAX });
+            if closed {
+                chunks.next_back();
+            }
+            chunks.map(|(&at, &size)| Wanted { at, location: self.key.chunk(at.generation, at.seq), size })
+        })
+    }
+
+    /// The bytes `[offset, end)`, which the transcript holds.
+    async fn bytes(&self, offset: u64, end: u64) -> Result<Vec<u8>, ReadError> {
+        let (first, mut bytes) = self.chunk(offset).await?;
+        let mut ahead = Ahead::new(self.store.as_ref(), self.after(first).await);
+        let mut start = offset + bytes.len() as u64;
+        while start < end {
+            let Some(Fetched { at, location, chunk }) = ahead.next(end - start).await else {
+                return Err(malformed(&self.key.prefix(), format!("no chunk holds byte {start}")));
+            };
+            let (header, body) = chunk?;
+            if header.file != self.file.path || header.offset != start || header.end != start + body.len() as u64 {
+                return Err(malformed(&location, format!("a chunk of another file, or not the one holding byte {start}")));
+            }
+            bytes.extend_from_slice(&body);
+            start = header.end;
+            if start >= end {
+                *self.chunk.lock().await = Some((at, header, body));
+            }
+        }
+        bytes.truncate((end - offset) as usize);
+        Ok(bytes)
+    }
+}
+
+/// The last chunk's header of each generation before one, newest first. How far back a reader goes is
+/// known only as it gets there, so as many are fetched ahead as it has gone through.
+struct Tails<'a> {
+    ahead: Ahead<'a, Box<dyn Iterator<Item = Wanted> + Send + 'a>>,
+    seen: u64,
+}
+
+impl<'a> Tails<'a> {
+    fn new(store: &'a dyn ObjectStore, key: &'a StreamKey, sizes: &'a BTreeMap<Cursor, u64>, before: u64) -> Self {
+        let tail = move |generation: u64| sizes.range(..Cursor { generation, seq: 0 }).next_back().map(|(at, _)| *at);
+        let tails = std::iter::successors(tail(before), move |at| tail(at.generation));
+        let wanted = tails.map(|at| Wanted { at, location: key.chunk(at.generation, at.seq), size: 1 });
+        Self { ahead: Ahead::new(store, Box::new(wanted)), seen: 0 }
+    }
+
+    async fn next(&mut self) -> Result<Option<(Cursor, Header)>, ReadError> {
+        self.seen += 1;
+        let Some(Fetched { at, chunk, .. }) = self.ahead.next(self.seen).await else { return Ok(None) };
+        Ok(Some((at, chunk?.0)))
+    }
 }
 
 #[async_trait]
@@ -157,11 +218,9 @@ impl ByteSource for Shipped {
 
     async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let end = file.len.min(self.file.len).min(offset.saturating_add(len as u64));
-        let mut bytes = Vec::new();
-        while offset + (bytes.len() as u64) < end {
-            bytes.extend(self.chunk(offset + bytes.len() as u64).await.map_err(io::Error::other)?);
+        if offset >= end {
+            return Ok(Vec::new());
         }
-        bytes.truncate(end.saturating_sub(offset) as usize);
-        Ok(bytes)
+        self.bytes(offset, end).await.map_err(io::Error::other)
     }
 }
