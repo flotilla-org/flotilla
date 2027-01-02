@@ -86,6 +86,8 @@ jobs:
       - name: Build linux/${{ matrix.arch }} without publishing
         if: env.PUBLISH != 'true'
         run: python3 ci/tools_image.py --revision "$GITHUB_SHA" --platform "linux/${{ matrix.arch }}"
+      - name: TEMPORARY each step's figures
+        run: bash ci/measure_steps.sh
       - name: Select registry host
         if: env.PUBLISH == 'true'
         id: registry
