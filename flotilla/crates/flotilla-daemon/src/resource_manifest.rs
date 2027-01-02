@@ -38,10 +38,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
-use crate::{
-    apply_order::{apply_order, Placed},
-    charter_delegation::BoundCharterReader,
-};
+use crate::{apply_order::apply_order, charter_delegation::BoundCharterReader};
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -87,7 +84,7 @@ fn pending_resolution<'a>(spec: &'a ManifestRootSpec, key: &DocumentKey, previou
 /// The order `declared` is applied in: each document after those of the revision it is refused
 /// without, and otherwise as the files hold them. A suspended document is not written, and one being
 /// adopted takes the live spec, so neither waits for what its file refers to.
-fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec, previous: &BTreeMap<DocumentKey, DocumentState>) -> Vec<Placed> {
+fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec, previous: &BTreeMap<DocumentKey, DocumentState>) -> Vec<usize> {
     let adopting = |key: &DocumentKey| {
         pending_resolution(spec, key, previous.get(key)).is_some_and(|resolution| resolution.action == ResolutionAction::Adopt)
     };
@@ -694,25 +691,16 @@ impl ResourceManifestReconciler {
             }
         }
         let order = revision_order(&declared, &root_resource.spec, &previous);
-        let keys: Vec<_> = declared.iter().map(|declared| declared.key.clone()).collect();
         let mut declared: Vec<_> = declared.into_iter().map(Some).collect();
-        for Placed { document, circle } in order {
+        for place in order {
             let DeclaredDocument { path: relative, index, key, identity, document } =
-                declared[document].take().expect("each document has one place");
+                declared[place].take().expect("each document has one place");
             let document_revision = document
                 .pointer("/metadata/annotations/flotilla.work~1charter-revision")
                 .and_then(Value::as_str)
                 .unwrap_or(&revision)
                 .to_string();
             let result = match identity {
-                Ok(identity) if !circle.is_empty() => {
-                    let others =
-                        circle.iter().map(|other| format!("{}/{}/{}", keys[*other].kind, keys[*other].namespace, keys[*other].name));
-                    Err(format!(
-                        "{identity} and {} refer to each other, so none of them can be applied first",
-                        others.collect::<Vec<_>>().join(", ")
-                    ))
-                }
                 Ok(identity) => {
                     self.reconcile_document(
                         ManifestDocumentContext { path: &relative, revision: &document_revision, key: &key, identity: &identity },

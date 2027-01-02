@@ -2364,8 +2364,7 @@ using raw inputs and the candidate binary's parser.
 
 A document that needs another to be there first, as a `FleetDesignation` needs its Project and a
 Project its `parent`, is applied after it when one revision declares both, whatever their files are
-called. One that needs a record neither the revision nor the store holds is refused, and so are
-documents that need each other.
+called. One that needs a record neither the revision nor the store holds is refused.
 
 Reconciliation remains additive for fleet resource envelopes: removing a file
 does not delete its object. Live drift and unmanaged objects remain subject to

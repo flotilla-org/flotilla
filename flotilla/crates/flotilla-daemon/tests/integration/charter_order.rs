@@ -2,7 +2,7 @@
 //! whatever their files are called. Read as `flotilla manifest status` reads it.
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_protocol::{CommandAction, CommandValue, ManifestResolution};
+use flotilla_protocol::{CommandAction, CommandValue};
 use flotilla_resources::{DocumentPhase, ManifestRootStatus, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
 
@@ -68,46 +68,33 @@ async fn a_first_revision_is_applied_in_the_order_its_documents_need() {
     assert!(first.stalled.is_none() && first.source_error.is_none(), "{first:?}");
 }
 
-// Behaviour: a document whose reference nothing declares is refused for that, and two that
-// refer to each other are refused and each names the other. Neither holds up the rest, and they
-// apply once the charter is mended.
+// Behaviour: a document whose reference nothing declares is refused for that. Of two that an edit
+// has refer to each other, the one it changed is refused and the other stays applied. Neither holds
+// up the rest, and they apply once the charter is mended.
 #[tokio::test(start_paused = true)]
-async fn a_reference_that_cannot_be_met_is_refused_and_says_so() {
+async fn a_reference_that_cannot_be_met_is_refused_alone() {
     let charter = tempfile::tempdir().expect("charter");
     let files = [
-        ("a.json", project("above", Some("one"))),
-        ("b.json", project("one", Some("two"))),
-        ("c.json", project("two", Some("one"))),
-        ("d.json", project("orphan", Some("nowhere"))),
-        ("e.json", project("sound", None)),
+        ("a.json", project("one", None)),
+        ("b.json", project("two", Some("one"))),
+        ("c.json", project("orphan", Some("nowhere"))),
+        ("d.json", project("sound", None)),
     ];
     let daemon = start(&charter, &files).await;
+    let applied = |name| (name, DocumentPhase::Applied, "");
     let first = wait_status(&daemon, "a first pass", |status| !status.documents.is_empty()).await;
-    let told = told(&first);
-    assert!(told[..4].iter().all(|(_, phase, _)| *phase == DocumentPhase::Refused), "{told:?}");
-    assert!(told[0].2.ends_with("Project `above` parent `one` is not declared"), "{told:?}");
-    for (place, (own, other)) in [(1, ("one", "two")), (2, ("two", "one"))] {
-        let expected = format!("Project/{NAMESPACE}/{own} and Project/{NAMESPACE}/{other} refer to each other");
-        assert!(told[place].2.starts_with(&expected), "{told:?}");
-    }
-    assert!(told[3].2.ends_with("Project `orphan` parent `nowhere` is not declared"), "{told:?}");
-    assert_eq!(told[4], ("sound", DocumentPhase::Applied, ""));
+    let first = told(&first);
+    assert_eq!([first[0], first[1], first[3]], ["one", "two", "sound"].map(applied));
+    assert_eq!(first[2].1, DocumentPhase::Refused);
+    assert!(first[2].2.ends_with("Project `orphan` parent `nowhere` is not declared"), "{first:?}");
 
-    std::fs::write(charter.path().join("c.json"), project("two", None)).expect("mended");
-    std::fs::write(charter.path().join("d.json"), project("orphan", Some("sound"))).expect("mended");
-    let applied = |status: &ManifestRootStatus| status.documents.values().all(|state| state.phase == DocumentPhase::Applied);
-    wait_status(&daemon, "applied", applied).await;
+    std::fs::write(charter.path().join("a.json"), project("one", Some("two"))).expect("a cycle");
+    std::fs::write(charter.path().join("c.json"), project("orphan", Some("sound"))).expect("mended");
+    let edited = wait_status(&daemon, "the edit read", |status| told(status)[0].1 == DocumentPhase::Refused).await;
+    let edited = told(&edited);
+    assert!(edited[0].2.contains("Project parent cycle through"), "{edited:?}");
+    assert_eq!(edited[1..], ["two", "orphan", "sound"].map(applied));
 
-    // Adopting one of a circle puts its live spec, which has no parent, in its file.
-    std::fs::write(charter.path().join("c.json"), project("two", Some("one"))).expect("a circle again");
-    wait_status(&daemon, "refused", |status| self::told(status).iter().filter(|told| told.1 == DocumentPhase::Refused).count() == 2).await;
-    let adopt = CommandAction::ResourceManifestResolve {
-        namespace: NAMESPACE.into(),
-        kind: "Project".into(),
-        name: "two".into(),
-        resolution: ManifestResolution::Adopt,
-    };
-    let adopted = daemon.execute(adopt).await;
-    assert!(!matches!(adopted, CommandValue::Error { .. }), "{adopted:?}");
-    wait_status(&daemon, "adopted", applied).await;
+    std::fs::write(charter.path().join("a.json"), project("one", None)).expect("mended");
+    wait_status(&daemon, "applied", |status| told(status)[0] == applied("one")).await;
 }
