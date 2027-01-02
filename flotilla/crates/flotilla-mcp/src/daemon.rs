@@ -66,10 +66,15 @@ impl KeptSession {
                 // Nothing more arrives: a read ends when the daemon closes the stream.
                 let _ = tokio::io::copy(&mut held, &mut tokio::io::sink()).await;
                 kept.lock().expect("the session's stream").open = false;
-                // A refusal is tried again too: the daemon took this session before, and refuses it also
-                // when it fails itself, as at a write of its store.
-                let opening = || async { open_stream(&daemon, &open, &claims).await.map_err(String::from) };
-                let Ok((address, again)) = connect_with_retry(opening, |_| {}).await else { return };
+                // Only a daemon that is away is tried again: the next call tells the agent of a refusal.
+                let opening = || async {
+                    match open_stream(&daemon, &open, &claims).await {
+                        Ok(opened) => Ok(Some(opened)),
+                        Err(Failed::Unsent(why) | Failed::Unanswered(why)) => Err(why),
+                        Err(Failed::Refused { .. } | Failed::Unreadable(_)) => Ok(None),
+                    }
+                };
+                let Ok(Some((address, again))) = connect_with_retry(opening, |_| {}).await else { return };
                 held = again;
                 *kept.lock().expect("the session's stream") = SessionStream { address, open: true };
             }
