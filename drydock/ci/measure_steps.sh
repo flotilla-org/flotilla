@@ -4,10 +4,11 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 head=$(git rev-parse HEAD) base=$(git merge-base origin/main HEAD) out=$RUNNER_TEMP/steps
 mkdir -p "$out"; buck2/fetch-tools.sh
-build() { .tools/bin/buck2 build --materializations all -c flotilla.release=true -c flotilla.incremental=false "$1" --out "$2" 2>&1 | tail -1; }
+build() { .tools/bin/buck2 build --materializations all -c flotilla.release=true -c flotilla.incremental=false "${@:3}" "$1" --out "$2" 2>&1 | tail -40 | cut -c1-400; }
 measure() { strip -o "$out/$1.s" "$out/$1"; "$out/pack" "$out/unpacker" "$out/$1.s" "$out/$1.packed"; echo "SIZE $1 disk $(stat -c %s "$out/$1.s") sent $(stat -c %s "$out/$1.packed")"; }
 build //rigging:rigging-unpacker "$out/unpacker"; build //rigging:rigging-packed-bin-rigging-pack "$out/pack"
-build //drydock:drydock-agent-example-program_speed "$out/speed"
+cpu=$(uname -m); [ "$cpu" = aarch64 ] && cpu=arm64
+build //drydock:drydock-agent-example-program_speed "$out/speed" --target-platforms "toolchains//musl:$cpu"
 build //drydock:drydock-agent-static-linked "$out/final"; measure final
 sed -i 's/ + release_lto()//' drydock/BUCK; sed -i '/"-Ccodegen-units=1",/d' toolchains/BUCK
 build //drydock:drydock-agent-static-linked "$out/regex"; measure regex
