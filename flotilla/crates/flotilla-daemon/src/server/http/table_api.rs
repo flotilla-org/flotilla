@@ -156,9 +156,13 @@ async fn respond(
         Ok(messages) => messages,
         Err(error) => return failure(error, encoding),
     };
-    let stream = messages.map(move |message| {
+    let stream = messages.flat_map(move |message| {
         let _held = &hold;
-        message.map(|sent| sent.bytes).map_err(std::io::Error::other)
+        let (pieces, failed) = match message {
+            Ok(sent) => (Some(sent.pieces()), None),
+            Err(error) => (None, Some(Err(std::io::Error::other(error)))),
+        };
+        futures::stream::iter(pieces.into_iter().flatten().map(Ok).chain(failed))
     });
     wire::vary_accept(
         (

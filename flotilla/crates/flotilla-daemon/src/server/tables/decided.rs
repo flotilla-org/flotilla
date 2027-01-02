@@ -115,7 +115,8 @@ pub(super) fn kind_of(service: &Service, name: &str) -> Result<Option<TableSet>,
 }
 
 fn owner<'a>(kinds: &'a KindRegistry, name: &str) -> Option<&'a TableSet> {
-    kinds.iter().find(|set| set.tables.iter().any(|table| table.name == name) || set.log_projection().name == name)
+    let log_of = name.strip_suffix(".log");
+    kinds.iter().find(|set| set.tables.iter().any(|table| table.name == name) || log_of == Some(&*set.tables[0].name))
 }
 
 /// Every kind with its tables. Blocking.

@@ -1,7 +1,7 @@
 //! What a reader of a kind's log is sent, byte for byte, against what was recorded of the reader that
 //! built every entry whole: both orders and encodings, filters, paging, archived records, another
 //! home's entries, an earlier build's, and watches.
-use super::{Carrier, Failure, Query, Resume, Sent, TableSource};
+use super::{shared_log, Carrier, Failure, Query, Resume, Sent, TableSource};
 use flotilla_engine_store::stream::Service;
 use flotilla_protocol::table::Message;
 use flotilla_provisioning_testkit::replicate_home_tail;
@@ -237,7 +237,7 @@ impl Transcript {
         let mut next = None;
         loop {
             let sent = messages.next().await.expect("the answer").expect("a message");
-            let message = self.message(carrier, &sent.bytes);
+            let message = self.message(carrier, &sent.bytes());
             if let Message::Rows { cursor, .. } = &message {
                 next.clone_from(cursor);
             }
@@ -253,11 +253,11 @@ impl Transcript {
         let mut told = 0;
         while told < count {
             let sent = messages.next().await.expect("the watch").expect("a message");
-            if matches!(decode(carrier, &sent.bytes), Message::Progress { .. }) {
+            if matches!(decode(carrier, &sent.bytes()), Message::Progress { .. }) {
                 std::thread::yield_now();
                 continue;
             }
-            self.message(carrier, &sent.bytes);
+            self.message(carrier, &sent.bytes());
             told += 1;
         }
     }
@@ -319,18 +319,23 @@ async fn a_log_is_sent_as_it_was_byte_for_byte() {
     recorded("log_reads.txt", &transcript.text, include_str!("log_reads.txt"));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_log_of_several_messages_is_sent_as_it_was_byte_for_byte() {
-    let logs = Logs::open();
+/// Four thousand more runs, a hundred to a change, with `long` more letters in each name.
+fn many(here: &Service, long: usize) {
     for round in 0..40 {
-        write(&logs.here, |write, _| {
+        write(here, |write, _| {
             let change = write.open_change(&at(100 + round, By::person(&format!("p{}", round % 7))))?;
             for index in 0..100 {
-                write.insert(&format!("run-{round:03}-{index:03}-{}", "x".repeat(40)), &run("many"), change)?;
+                write.insert(&format!("run-{round:03}-{index:03}-{}", "x".repeat(long)), &run("many"), change)?;
             }
             Ok(())
         });
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_log_of_several_messages_is_sent_as_it_was_byte_for_byte() {
+    let logs = Logs::open();
+    many(&logs.here, 40);
     let source = logs.table();
     let mut transcript = Transcript { brief: true, ..Transcript::default() };
     for order in ["home,sequence", "-at"] {
@@ -380,12 +385,65 @@ async fn a_watch_of_a_log_is_told_as_it_was_byte_for_byte() {
     recorded("log_watches.txt", &transcript.text, include_str!("log_watches.txt"));
 }
 
+/// Every message left of `messages`, to its `synced`.
+async fn rest(messages: &mut Messages) -> Vec<Vec<u8>> {
+    let mut sent = Vec::new();
+    while let Some(message) = messages.next().await {
+        sent.push(message.expect("a message").bytes());
+    }
+    sent
+}
+
+// Behaviour (#6231): subscribers that ask the same at once are sent one writing of one read, each with
+// its own request's id. One that takes nothing holds up no other, and has messages it is too far behind
+// for written again, the same; what they share goes with the last of them. One that asks after the log
+// has gone on is told of that too.
+#[tokio::test(start_paused = true)]
+async fn subscribers_that_ask_the_same_share_one_read() {
+    let logs = Logs::open();
+    // More messages than are kept.
+    many(&logs.here, 900);
+    let source = logs.table();
+    for encoding in [Encoding::Json, Encoding::Cbor] {
+        let carrier = |id: &str| Carrier { encoding, id: Some(serde_json::json!(id)), lines: false };
+        let params = [("limit", "10000")];
+        let open = |id: &str| {
+            let (source, carrier) = (source.clone(), carrier(id));
+            async move { read(&source, &params, None, &carrier).await.expect("a read") }
+        };
+        let alone = rest(&mut open("a").await).await;
+        assert!(alone.len() > 7, "{} messages", alone.len());
+        assert_eq!(shared_log::reads_of(&logs.here), 0);
+
+        let (mut first, mut second, mut slow) = (open("a").await, open("b").await, open("a").await);
+        assert_eq!(shared_log::reads_of(&logs.here), 1);
+        let mut kept = Vec::new();
+        for expected in &alone {
+            let (one, other) = (first.next().await.expect("sent").expect("a message"), second.next().await.expect("sent").expect("a message"));
+            assert_eq!(&one.bytes(), expected);
+            assert_eq!(one.rest.as_ptr(), other.rest.as_ptr(), "one writing");
+            assert_eq!(one.rest.len(), other.rest.len());
+            kept.push(one.rest);
+        }
+        assert!(first.next().await.is_none() && second.next().await.is_none());
+        assert_eq!(shared_log::reads_of(&logs.here), 1);
+        assert_eq!(rest(&mut slow).await, alone);
+        assert_eq!(shared_log::reads_of(&logs.here), 0);
+
+        // The log a moment later is another read.
+        let _before = open("a").await;
+        insert(&logs.here, &format!("later {encoding:?}"), &run("later"), &at(5_000, By::Nobody));
+        let after = rest(&mut open("a").await).await;
+        assert!(after.iter().any(|message| message.windows(6).any(|bytes| bytes == b"later ")));
+    }
+}
+
 /// The incarnation a read of `params` names.
 async fn incarnation(source: &TableSource, params: &[(&str, &str)]) -> String {
     let carrier = Carrier { encoding: Encoding::Json, id: None, lines: false };
     let mut messages = read(source, params, None, &carrier).await.expect("a read");
     let first = messages.next().await.expect("the answer").expect("a message");
-    match decode(&carrier, &first.bytes) {
+    match decode(&carrier, &first.bytes()) {
         Message::Table { incarnation, .. } => incarnation,
         message => panic!("{message:?}"),
     }

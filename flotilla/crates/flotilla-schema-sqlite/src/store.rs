@@ -169,6 +169,12 @@ impl Store {
         table_read::read_log(&View::of(&self.core, &state), &self.core.kinds, name, order, from, filter, limit)
     }
 
+    /// The last position of every home's log: where a [`log_read`](Self::log_read) begun now reads to.
+    pub fn log_positions(&self) -> Positions {
+        let state = self.core.published();
+        table_read::positions(&View::of(&self.core, &state))
+    }
+
     /// What was written to the log projection `name` after the positions `at`, a page at a time.
     pub fn log_since(
         &self,

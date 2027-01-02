@@ -228,7 +228,7 @@ pub(super) async fn woken_by(
         let mut counted = Tree::default();
         let placed = match &reading.rows {
             Rows::Held(state) => Some(Held::Positions(state.positions())),
-            Rows::Logged(read) => Some(Held::Log { at: read.positions.clone(), behind: false }),
+            Rows::Logged(read) => Some(Held::Log { at: read.rows().positions.clone(), behind: false }),
             _ => None,
         };
         let mut digest = |row: &dyn Cells, judged: Judged| {
@@ -364,7 +364,7 @@ impl Flow {
             if let Some(bytes) = live.pending.pop_front() {
                 live.claim.less(bytes.capacity());
                 live.quiet = Instant::now() + PROGRESS;
-                return Some((Ok(Sent { bytes, opening: false }), Some(self)));
+                return Some((Ok(Sent::whole(bytes, false)), Some(self)));
             }
             live.pending.shrink_to_fit();
             live.reckon();
@@ -437,8 +437,17 @@ impl Flow {
 
 /// A claim for one table being watched, of nothing yet.
 pub(super) fn open_table() -> Claim {
+    claim(0, 1)
+}
+
+/// A claim for `bytes` several tables being read share.
+pub(super) fn table_bytes(bytes: usize) -> Claim {
+    claim(bytes, 0)
+}
+
+fn claim(bytes: usize, tables: usize) -> Claim {
     static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("open tables"));
-    FIGURE.claim(0, 1)
+    FIGURE.claim(bytes, tables)
 }
 
 impl Live {

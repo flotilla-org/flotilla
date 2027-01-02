@@ -555,6 +555,11 @@ impl Page<'_> {
     }
 }
 
+/// The last position of every home's log.
+pub(crate) fn positions(view: &View<'_>) -> Positions {
+    view.state.log_names().map(|log| (log.to_string(), view.last_sequence(log))).collect()
+}
+
 /// A page of the log table `name`, from its start or from `from`, an earlier page's
 /// [`TableRead::next`].
 pub(crate) fn read_log(
@@ -570,7 +575,7 @@ pub(crate) fn read_log(
         return Err(StoreError::Stream("log read requires a bounded limit".into()));
     }
     let projection = Projection::of(kinds, name)?;
-    let positions: Positions = view.state.log_names().map(|log| (log.to_string(), view.last_sequence(log))).collect();
+    let positions = positions(view);
     let first = |(home, through): (&String, &u64)| {
         let start = match order {
             LogOrder::Oldest => 1,
