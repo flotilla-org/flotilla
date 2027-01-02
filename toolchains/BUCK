@@ -106,7 +106,7 @@ system_rust_toolchain(
     # A wasm module is optimized in every build, as `wasm-pack --release` built
     # it: unoptimized, it made binnacle's web tests cost twice the CPU, and one
     # ran past Vitest's 5 s on a busy runner (#5178). It keeps its assertions.
-    rustc_flags = RELEASE_RUSTC_FLAGS + select({
+    rustc_flags = select({
         "DEFAULT": [],
         "prelude//cpu:wasm32": [
             "-Copt-level=3",
@@ -114,14 +114,14 @@ system_rust_toolchain(
             "-Coverflow-checks=on",
         ],
         "prelude//os:iphoneos": ["-L$(location toolchains//ios:rust-std)/lib/rustlib/aarch64-apple-ios-sim/lib"],
-    }) + select({
+    }) + RELEASE_RUSTC_FLAGS + select({
         "DEFAULT": [],
         "prelude//abi:musl": select({
             "prelude//cpu:" + cpu: [
                 "-Ctarget-feature=+crt-static",
                 "-L$(location toolchains//musl:rust-std-{})".format(cpu),
                 "-L$(location toolchains//musl:rust-std-{})/self-contained".format(cpu),
-            ] + RELEASE_RUSTC_FLAGS + RELEASE_MUSL_RUSTC_FLAGS
+            ] + RELEASE_MUSL_RUSTC_FLAGS
             for cpu in ["arm64", "x86_64"]
         }),
     }),
