@@ -72,7 +72,7 @@ fn a_picker_asks_flotilla_and_starts_only_what_it_would_take() {
         assert_eq!(wheelhouse_observe(h, &row, 1, ptr::null(), 0, &mut error), 1);
         let show = || {
             let mut picker = MaybeUninit::<PickerView>::zeroed();
-            assert_eq!(wheelhouse_picker_show(h, workspace, Some(wake), picker.as_mut_ptr(), ptr::null_mut()), 1);
+            assert_eq!(wheelhouse_picker_show(h, workspace, 0, Some(wake), picker.as_mut_ptr(), ptr::null_mut()), 1);
             picker.assume_init()
         };
         // Each answer wakes the host, which shows the picker again.
@@ -85,10 +85,10 @@ fn a_picker_asks_flotilla_and_starts_only_what_it_would_take() {
         let act = |act, key, value| wheelhouse_picker_act(h, workspace, act, text(key), text(value), ptr::null_mut());
         let start = |error| wheelhouse_picker_start(h, workspace, text("Go"), 0, Some(wake), ptr::null_mut(), error);
 
-        assert_eq!(show().tile_count, 0, "nothing is offered before flotilla says");
+        assert_eq!(show().kind_count, 0, "nothing is offered before flotilla says");
         let shown = settled();
-        assert_eq!(shown.tile_count, 1);
-        assert_eq!(read(&(*shown.tiles).label), "Do a job");
+        assert_eq!(shown.kind_count, 1);
+        assert_eq!(read(&(*shown.kinds).label), "Do a job");
 
         assert_eq!(act(WHEELHOUSE_PICKER_CHOOSE_WORKFLOW, "task", ""), 1);
         settled();

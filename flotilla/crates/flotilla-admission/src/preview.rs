@@ -61,6 +61,8 @@ pub struct Machine {
     pub host: String,
     /// Which of its host's kinds it is.
     pub way: String,
+    /// The work runs in a sandbox there, not on the machine itself.
+    pub sandbox: bool,
     /// Why the start cannot be placed on it.
     pub refused: Option<String>,
     /// When it is taken, though it was passed over.
@@ -74,9 +76,13 @@ pub struct Machine {
 impl Machine {
     /// `kind` on the host `host_ref`, known as `host`. A kind the host made is named for the
     /// host's record, which tells a person nothing.
-    pub fn new(kind: &str, host_ref: &str, host: String) -> Self {
+    pub fn new(kind: &str, host_ref: &str, host: String, sandbox: bool) -> Self {
         let way = kind.strip_suffix(host_ref).map_or(kind, |way| way.trim_end_matches("-on-").trim_end_matches('-'));
-        Self { host, way: way.to_owned(), ..Self::default() }
+        Self { host, way: way.to_owned(), sandbox, ..Self::default() }
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.host.clone()).filter(|host| !host.is_empty())
     }
 
     /// Its drydockd has no room for the start now.
@@ -534,12 +540,10 @@ fn placement_candidates(prepared: &PreparedConvoyAdmission) -> impl Iterator<Ite
 /// What people call `machine`: its host, which of the host's ways it is where there are more, and
 /// whether the host is a dedicated box.
 fn machine_label(machines: &BTreeMap<String, Machine>, machine: &Machine) -> Option<String> {
-    if machine.host.is_empty() {
-        return None;
-    }
+    let name = machine.name()?;
     let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
     let about: Vec<&str> = shared.then_some(machine.way.as_str()).into_iter().chain(machine.dedicated.then_some("dedicated box")).collect();
-    Some(if about.is_empty() { machine.host.clone() } else { format!("{} ({})", machine.host, about.join(", ")) })
+    Some(if about.is_empty() { name } else { format!("{name} ({})", about.join(", ")) })
 }
 
 /// The first role chosen for `capability`.
@@ -900,6 +904,8 @@ fn placement_field(
                     })
                     .collect(),
                 refused: machine.refused.clone().filter(|_| clash.is_none()),
+                machine: machine.name(),
+                sandbox: Some(machine.sandbox),
                 ..Default::default()
             }
         })
@@ -923,6 +929,10 @@ fn placement_field(
     }
     // The chosen machine's word on its room where it is not a yes, and that of those passed over for want of it.
     let chosen = intent.placement_policy.as_ref().or(decision.map(|decision| &decision.kind));
+    if let Some(machine) = chosen.and_then(|chosen| machines.get(chosen)) {
+        placement.machine = machine.name();
+        placement.sandbox = Some(machine.sandbox);
+    }
     let told = machines.iter().filter(|(kind, machine)| machine.full() || Some(*kind) == chosen);
     placement.notes.extend(told.filter_map(|(kind, machine)| {
         let label = machine_label(machines, machine).unwrap_or_else(|| kind.clone());

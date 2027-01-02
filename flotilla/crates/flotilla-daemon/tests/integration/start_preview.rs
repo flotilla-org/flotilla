@@ -13,7 +13,7 @@ use flotilla_resources::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     },
     dispatch_weights::FLEET_WEIGHTS,
-    DispatchWeights, FulfilmentKind, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
+    DispatchWeights, FulfilmentKind, FulfilmentRealisation, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
 };
 use serde_json::{json, Value};
 
@@ -552,4 +552,29 @@ async fn a_single_tenant_machine_is_called_a_dedicated_box() {
     fleet.fleet.apply::<Host>(&host.metadata.name, HostSpec { single_tenant: true, ..host.spec }).await;
     let dedicated = label(&fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await);
     assert_eq!(dedicated, shared.replace(')', ", dedicated box)"));
+}
+
+// Behaviour: each machine offered, and the one picked, is given by its own name and by whether the
+// work runs in a sandbox there, apart from the label that tells its host's ways apart.
+#[tokio::test(start_paused = true)]
+async fn a_placement_says_its_machine_and_whether_it_is_a_sandbox() {
+    let fleet = fleet().await;
+    let [host] = fleet.fleet.list::<Host>().await.try_into().expect("one host");
+    let mut kind = fleet.fleet.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("the fleet's kind").spec;
+    kind.realisation = FulfilmentRealisation::HostDirect;
+    fleet.fleet.apply::<FulfilmentKind>("bare", kind).await;
+    let name = Some(host.spec.display_name.as_str());
+
+    let preview = fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await;
+    let placement = field(&preview, "placement");
+    let picked = option(placement, placement.value.as_str().expect("a machine"));
+    assert_eq!((placement.machine.as_deref(), placement.sandbox), (name, picked.sandbox), "{placement:?}");
+    for (kind, sandbox) in [(DUMMY_FULFILMENT_KIND, true), ("bare", false)] {
+        let offered = option(placement, kind);
+        assert_eq!((offered.machine.as_deref(), offered.sandbox), (name, Some(sandbox)), "{offered:?}");
+        assert_ne!(offered.label.as_deref(), name, "the label says which of the host's ways it is");
+        let preview = fleet.preview(json!({ "brief": "Find where X is decided.", "placement": kind })).await;
+        let pinned = field(&preview, "placement");
+        assert_eq!((pinned.machine.as_deref(), pinned.sandbox), (name, Some(sandbox)), "{pinned:?}");
+    }
 }

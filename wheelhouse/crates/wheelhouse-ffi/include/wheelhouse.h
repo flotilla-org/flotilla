@@ -760,8 +760,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_PICKER_TOGGLE_OPTIONS 2
 
-// Open or close the menu of a chip's row, at the chip.
-#define WHEELHOUSE_PICKER_OPEN_CHIP 3
+// Open or close the menu of a word's row, at the word; or the options,
+// where it is typed.
+#define WHEELHOUSE_PICKER_OPEN_WORD 3
 
 #define WHEELHOUSE_PICKER_TOGGLE_ROW 4
 
@@ -3200,23 +3201,25 @@ typedef struct {
   WheelhouseText label;
   WheelhouseText help;
   uint32_t selected;
-} WheelhousePickerTile;
+} WheelhousePickerKind;
 
-// What a start would use, under the message box; `own` when the person
-// chose it.
+// A piece of a sentence: with a `key`, a row's value, which can be changed
+// (WHEELHOUSE_PICKER_OPEN_WORD), and `own` when the person chose it; with
+// none, the words between two.
 typedef struct {
   WheelhouseText key;
   WheelhouseText text;
   uint32_t own;
   uint32_t open;
-  // The longest it can show, not picked and picked, so what is after
-  // it stays where it is.
-  WheelhouseText longest;
-  WheelhouseText longest_own;
-  // No answer changes it, so what is after it on its line can go right
-  // after it.
+  // It is typed among the options, and has no menu.
+  uint32_t typed;
+  // No answer changes it.
   uint32_t steady;
-} WheelhousePickerChip;
+  // Why it is what it is.
+  WheelhouseText about;
+  // The longest it can say.
+  WheelhouseText longest;
+} WheelhousePickerWord;
 
 typedef struct {
   WheelhouseText value;
@@ -3260,20 +3263,23 @@ typedef struct {
 // What a picker shows: wheelhouse_core::picker::View. Borrowed until the
 // next picker call.
 typedef struct {
-  WheelhouseText heading;
-  const WheelhousePickerTile *tiles;
-  size_t tile_count;
-  const WheelhousePickerTile *others;
+  // What the picked kind asks; empty until flotilla says what there is.
+  WheelhouseText question;
+  const WheelhousePickerKind *kinds;
+  size_t kind_count;
+  const WheelhousePickerKind *others;
   size_t other_count;
   uint32_t more;
-  uint32_t composing;
-  WheelhouseText prompt;
-  const WheelhousePickerChip *chips;
-  size_t chip_count;
+  // What a start would open, where and with what.
+  const WheelhousePickerWord *sentence;
+  size_t word_count;
+  // The person's choices that the sentence has no place for.
+  const WheelhousePickerWord *picked;
+  size_t picked_count;
   uint32_t options;
   const WheelhousePickerRow *rows;
   size_t row_count;
-  // The row whose menu is open, at the chip or the row that is `open`; NULL
+  // The row whose menu is open, at the word or the row that is `open`; NULL
   // for none.
   const WheelhousePickerRow *menu;
   WheelhouseText changed;
@@ -4730,6 +4736,13 @@ uint32_t wheelhouse_provider_set_stale(WheelhouseCore *h,
                                        WheelhouseText provider,
                                        uint32_t stale,
                                        char **error_out);
+
+// Say that what keeps `provider` stale is that there is no route to `host`,
+// the one machine it is read through; or, with `host` empty, that it is
+// something else, or it is fresh again.
+void wheelhouse_provider_set_unrouted(WheelhouseCore *h,
+                                      WheelhouseText provider,
+                                      WheelhouseText host);
 
 // Prefer primaries' direct Cleat endpoints (nonzero, the default) or their
 // command recipes (zero), a user setting; a subject with only one way in
@@ -6285,12 +6298,14 @@ void wheelhouse_picker_opened_from(WheelhouseCore *h,
                                    WheelhouseWorkspaceId workspace,
                                    WheelhouseText provider);
 
-// What the picker in `workspace` shows, asking flotilla for a preview when
+// What the picker in `workspace`, which `stays` as in
+// wheelhouse_picker_start, shows, asking flotilla for a preview when
 // its choices changed; `wake` (if not NULL) is called from another thread
 // when an answer comes, so the host asks again. Asked each frame: one with
 // nothing new allocates nothing.
 uint32_t wheelhouse_picker_show(WheelhouseCore *h,
                                 WheelhouseWorkspaceId workspace,
+                                uint32_t stays,
                                 void (*wake)(void),
                                 WheelhousePicker *out,
                                 char **error_out);
@@ -6382,6 +6397,13 @@ uint32_t wheelhouse_picker_started_published(WheelhouseCore *h, WheelhouseWorksp
 uint32_t wheelhouse_picker_started_convoy(WheelhouseCore *h,
                                           WheelhouseWorkspaceId workspace,
                                           WheelhouseText *out);
+
+// That the fleet of the convoy wheelhouse_picker_started_convoy gives is
+// out of reach, in words; 0 while it isn't. Borrowed until the next call.
+// Asked again with nothing changed, it allocates nothing.
+uint32_t wheelhouse_picker_started_out_of_reach(WheelhouseCore *h,
+                                                WheelhouseWorkspaceId workspace,
+                                                WheelhouseText *out);
 
 // Why flotilla refused the last start the picker in `workspace` made,
 // borrowed until the next call; 0 if it didn't. Asked each frame a picker
@@ -7774,6 +7796,15 @@ WheelhouseTable *wheelhouse_tables_provider_open_table(const WheelhouseTablesPro
 // # Safety
 // `provider` is NULL or a live handle.
 uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *provider);
+
+// The machine the subscription is read through, where its standing is
+// WHEELHOUSE_STANDING_NO_ROUTE and its publication names one; else 0.
+// Borrowed until the provider is next polled.
+//
+// # Safety
+// `provider` is NULL or a live handle; `out` is NULL or writable.
+uint32_t wheelhouse_tables_provider_unrouted_host(const WheelhouseTablesProvider *provider,
+                                                  WheelhouseText *out);
 
 // Opens again every table flotillad refused, and reads its listing again
 // (wheelhouse-tables' `Provider::retry`), without starting the provider
