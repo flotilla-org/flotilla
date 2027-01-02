@@ -110,7 +110,7 @@ pub(crate) fn lock_holder(dir: &std::path::Path) -> Result<File, String> {
         .open(dir.join(HOLDER_LOCK))
         .map_err(|err| err.to_string())?;
     let looks = File::open(dir).map_err(|err| err.to_string())?;
-    while let Err(err) = looks.lock() {
+    while let Err(err) = crate::deadline::lock(&looks) {
         if err.kind() != std::io::ErrorKind::Interrupted {
             return Err(format!("lock the session's directory: {err}"));
         }
