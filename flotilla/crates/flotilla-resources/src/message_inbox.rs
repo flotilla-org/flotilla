@@ -1,5 +1,8 @@
 use std::borrow::Cow;
 
+use flotilla_address::{convoy_segment, RoleAddress};
+
+use crate::convoy::engine::{convoy_records, role_inbox};
 use crate::convoy_reads::ConvoyRead;
 use crate::{ResourceError, TurnDeliveryOutcome};
 pub const ROLE_ADDRESS_ANNOTATION: &str = "flotilla.work/role-address";
@@ -29,12 +32,7 @@ pub fn validate_message_address(address: &str) -> Result<(), ResourceError> {
             Err(ResourceError::invalid("invalid person or system address"))
         };
     }
-    let parts: Vec<_> = address.split('/').collect();
-    if parts.iter().any(|part| part.is_empty() || matches!(*part, "." | "..")) || !matches!(parts.len(), 2 | 4) {
-        return Err(ResourceError::invalid(format!(
-            "invalid role address `{address}`; expected project/role or project/convoy/vessel/role"
-        )));
-    }
+    address.parse::<RoleAddress>().map_err(|error| ResourceError::invalid(error.to_string()))?;
     Ok(())
 }
 
@@ -57,7 +55,7 @@ pub fn charter_person(address: &str) -> Cow<'_, str> {
 
 /// The role address of `role` in `vessel` of launch `convoy` in `project`: the old 4-part spelling
 /// `project/convoy/vessel/role`. A standing launch's name holds its address (`project:P/convoy:R#n`),
-/// so the convoy segment escapes `%` and `/`; [`parse_crew_role_address`] reads it back.
+/// so the convoy segment escapes `%` and `/`; [`RoleAddress`] reads it back.
 /// Old 4-part spelling; goes when crew compares engine addresses (#3108 gate task).
 pub fn crew_role_address(project: &str, convoy: &str, vessel: &str, role: &str) -> String {
     format!("{}{vessel}/{role}", crew_convoy_prefix(project, convoy))
@@ -96,25 +94,13 @@ pub fn convoy_seat_turns(convoy: &ConvoyRead) -> Vec<(String, String)> {
     queued.chain(briefs.map(|(vessel, role, brief)| (seat(vessel, role), brief))).collect()
 }
 
-/// The project, launch, vessel and role a 4-part role address names, its convoy segment unescaped;
-/// `None` for any other address. Old 4-part spelling; goes when crew compares engine addresses (#3108 gate task).
-pub fn parse_crew_role_address(address: &str) -> Option<(&str, String, &str, &str)> {
-    match address.split('/').collect::<Vec<_>>().as_slice() {
-        [project, convoy, vessel, role] => Some((*project, convoy_of_segment(convoy), *vessel, *role)),
-        _ => None,
-    }
+/// Whether `address`, in either spelling, names a role of convoy record `convoy`.
+pub fn names_convoy(address: &str, convoy: &str) -> bool {
+    role_inbox(address).is_ok_and(|inbox| convoy_records(&inbox).iter().any(|name| name == convoy))
 }
 
-/// Launch `convoy` as one address segment: `%` and `/` escaped.
-pub fn convoy_segment(convoy: &str) -> String {
-    convoy.replace('%', "%25").replace('/', "%2F")
-}
-
-/// The launch an address segment written by [`convoy_segment`] names.
-pub fn convoy_of_segment(segment: &str) -> String {
-    segment.replace("%2F", "/").replace("%25", "%")
-}
-
+/// `address` in full: a bare role, or a `convoy/vessel/role`, is completed from `context`, and any
+/// other is as it stands.
 pub fn qualify_message_address(address: &str, context: &MessageAddressContext) -> Result<String, ResourceError> {
     let parts: Vec<_> = address.split('/').collect();
     let qualified = match parts.as_slice() {
@@ -123,7 +109,8 @@ pub fn qualify_message_address(address: &str, context: &MessageAddressContext) -
         }
         // Two segments already name a project holder. Convoy-relative targets
         // in another vessel use convoy/vessel/role to avoid this ambiguity.
-        [convoy, vessel, role] => format!("{}/{convoy}/{vessel}/{role}", context.project),
+        // A canonical address of a convoy's role has as many.
+        [convoy, vessel, role] if !vessel.contains(':') => format!("{}/{convoy}/{vessel}/{role}", context.project),
         _ => address.to_string(),
     };
     validate_message_address(&qualified)?;

@@ -77,6 +77,8 @@ pub(super) struct StallSchedule {
     unheard: HashMap<String, HashSet<String>>,
     /// The convoys with a stall for an agent not there yet, by the convoy it is awaited in.
     awaited: HashMap<String, HashSet<String>>,
+    /// The convoys a person was told cannot be judged, and the error they were told.
+    pub(super) unjudged: HashMap<String, String>,
     /// Whose crews are to be told of their project's charter again.
     charter: Charter,
     /// The convoys judged since the schedule began.
@@ -100,6 +102,7 @@ impl Default for StallSchedule {
             retry: None,
             unheard: HashMap::new(),
             awaited: HashMap::new(),
+            unjudged: HashMap::new(),
             charter: Charter::Everyone,
             seen: HashSet::new(),
             ended_judged: HashSet::new(),
@@ -251,6 +254,18 @@ impl StallSchedule {
         self.changed.insert(name.to_owned());
     }
 
+    /// Convoy `name` of `pass` could not be judged at `now`. It is tried again after a while: `pass` took
+    /// the time it was due at, and an idle convoy has no change coming to judge it by.
+    pub(super) fn failed(&mut self, pass: &Pass, name: &str, now: DateTime<Utc>) {
+        if pass.first.contains(name) {
+            self.seen.remove(name);
+        }
+        if pass.ended.contains(name) {
+            self.ended_judged.remove(name);
+        }
+        self.due.insert(name.to_owned(), now + RETRY_AFTER);
+    }
+
     /// Whether `seat`'s messages are to be read for `turns`: they changed since they were last
     /// read, or that read asked for other turns.
     pub(super) fn unread(&self, seat: &str, turns: &[String]) -> bool {
@@ -313,6 +328,11 @@ impl StallSchedule {
         self.readers.insert(name.to_owned(), waits.read);
     }
 
+    /// Some crews of `charter` could not be told of it: they are told by the next pass.
+    pub(super) fn charter_untold(&mut self, charter: &Charter) {
+        self.charter.extend(charter.clone());
+    }
+
     /// What the namespace's own steps found they wait on: a retry after a failure.
     pub(super) fn namespace_waits(&mut self, waits: Waits) {
         if let Some(at) = waits.due {
@@ -322,7 +342,7 @@ impl StallSchedule {
 }
 
 /// Whose crews are told of their project's charter.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum Charter {
     #[default]
     Nobody,

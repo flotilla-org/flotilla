@@ -219,8 +219,9 @@ fn the_table_is_consistent() {
     assert_eq!(user.settings.iter().filter(shaped).count(), 10, "a theme shapes settings of the types it gives");
 }
 
-/// What a person has, but not on a page: the colors a project's file may hold.
-const NOT_ON_A_PAGE: [&str; 1] = ["project.theme_colors"];
+/// What a person has, but not on a page: the cards' Profiles, which cards will
+/// set (wheelhouse#1027), and the colors a project's file may hold.
+const NOT_ON_A_PAGE: [&str; 2] = ["card_profiles", "project.theme_colors"];
 
 #[test]
 fn every_setting_is_on_a_page_or_was_removed() {

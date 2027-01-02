@@ -504,6 +504,10 @@ what the daemon has recorded by then; run `flotilla fleet check` later for a
 refusal the new build makes after it. The follower's `HEALTHY` status carries
 these lines, or, when they are too long for ntfy, how many there are.
 
+A controller that has given up (`controller stopped: …`) exits 1, whatever else
+is wrong: what it does is not done, and the build may be why. A probe that finds
+one counts as failed. `flotilla host list` and `flotilla fleet` name it too.
+
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
 `daemon startup phase remains pending` warning written since this activation

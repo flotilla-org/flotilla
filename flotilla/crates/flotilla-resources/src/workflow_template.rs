@@ -6,7 +6,8 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    leaf::validate_leaf_literal, resource::define_resource, status_patch::NoStatusPatch, CapabilityNeed, ReplicationClass, RepositoryKey,
+    convoy::engine::role_inbox, leaf::validate_leaf_literal, resource::define_resource, status_patch::NoStatusPatch, CapabilityNeed,
+    ReplicationClass, RepositoryKey, ResourceError,
 };
 
 define_resource!(
@@ -16,8 +17,14 @@ define_resource!(
     (),
     NoStatusPatch,
     replication = ReplicationClass::Definitions,
-    queryable = &["metadata.name", "metadata.annotations.\"flotilla.work/materialized-project\""]
+    queryable = &["metadata.name", "metadata.annotations.\"flotilla.work/materialized-project\""],
+    validate_spec = validate_supervision
 );
+
+/// What a workflow is refused for as it is applied; [`validate`] judges the whole of it as it starts.
+fn validate_supervision(spec: &WorkflowTemplateSpec) -> Result<(), ResourceError> {
+    SupervisionTarget::validate_addresses(spec.supervision.as_deref())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct WorkflowTemplateSpec {
@@ -100,6 +107,32 @@ impl SupervisionTarget {
             }
         }
         targets
+    }
+
+    /// The inbox a supervision `address` names: a person's, or a crew role's in either spelling.
+    pub fn inbox(address: &str) -> Result<flotilla_address::Address, String> {
+        let inbox = match crate::person_name(address) {
+            Some(_) => crate::charter_person(address).parse().map_err(|error: flotilla_address::Error| error.to_string()),
+            None => role_inbox(address),
+        };
+        inbox.map_err(|error| format!("supervision address `{address}`: {error}"))
+    }
+
+    /// Why each address among `targets` that names nobody does not read.
+    fn unreadable(targets: &[SupervisionTarget]) -> impl Iterator<Item = String> + '_ {
+        targets.iter().filter_map(|target| match target {
+            SupervisionTarget::Address { address } => Self::inbox(address).err(),
+            _ => None,
+        })
+    }
+
+    /// Refuses `targets`, as authored, where an address among them does not read, naming each.
+    pub(crate) fn validate_addresses(targets: Option<&[SupervisionTarget]>) -> Result<(), ResourceError> {
+        let unreadable: Vec<String> = Self::unreadable(targets.unwrap_or_default()).collect();
+        match unreadable.is_empty() {
+            true => Ok(()),
+            false => Err(ResourceError::invalid(unreadable.join("; "))),
+        }
     }
 }
 
@@ -1013,6 +1046,7 @@ fn standard_review_turn_delivery(vessel: &str, role: &str) -> IndexMap<String, T
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    UnreadableSupervisor { reason: String },
     InvalidPromise { vessel: String, role: String, reason: String },
     InvalidCompletionCondition { vessel: String, role: String, reason: String },
     EmptyExitTable,
@@ -1070,6 +1104,7 @@ impl std::fmt::Display for InterpolationLocation {
 impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ValidationError::UnreadableSupervisor { reason } => f.write_str(reason),
             ValidationError::InvalidPromise { vessel, role, reason } => {
                 write!(f, "vessel `{vessel}` role `{role}` has invalid promise: {reason}")
             }
@@ -1138,7 +1173,21 @@ pub struct TemplateToken<'a> {
     pub end: Option<usize>,
 }
 
+/// Whether `spec` can start a convoy: [`validate_structure`], and every supervision address reads.
 pub fn validate(spec: &WorkflowTemplateSpec) -> Result<(), Vec<ValidationError>> {
+    let mut errors = validate_structure(spec).err().unwrap_or_default();
+    let unreadable = SupervisionTarget::unreadable(spec.supervision.as_deref().unwrap_or_default());
+    errors.extend(unreadable.map(|reason| ValidationError::UnreadableSupervisor { reason }));
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Whether `spec` can be carried out, whoever supervises it: a running convoy whose supervisor does
+/// not read goes on without that supervisor.
+pub fn validate_structure(spec: &WorkflowTemplateSpec) -> Result<(), Vec<ValidationError>> {
     let authored;
     let spec = if spec.vessels.is_empty() && !spec.roles.is_empty() {
         authored = WorkflowTemplateSpec {

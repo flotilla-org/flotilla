@@ -1361,7 +1361,7 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_OPEN_IN_SPLIT 12
 
-#define WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY 13
+#define WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY 13
 
 #define WHEELHOUSE_INTENT_CLOSE_FINISHED 14
 
@@ -3230,6 +3230,20 @@ typedef struct {
   uint64_t texts;
 } WheelhousePicker;
 
+// How what was started in a workspace is going, until an agent is up.
+typedef struct {
+  // The convoy the workspace is now of.
+  WheelhouseEntity convoy;
+  // What the person asked for.
+  WheelhouseText message;
+  WheelhouseText heading;
+  // What is happening and where, or why it is over.
+  WheelhouseText detail;
+  // It is over with no agent up: wheelhouse_start_retry makes it again,
+  // and wheelhouse_start_change goes back to choosing.
+  uint32_t over;
+} WheelhouseStart;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -3921,8 +3935,8 @@ typedef struct {
 // `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 // `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 // `has_group` (it lives there, with no project) or `project` (empty: none,
-// leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
-// picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+// leaving its group). OPEN_STARTED_CONVOY reads `workspace_id`, one whose
+// picker stays and started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 // `workspace_id`, and `value`, the name or the mood's theme code name,
 // when `has_value` (none drops the user's). OPEN_TEMPLATE shows the
 // workspace opened from the workspace template `name` on `key` (empty: on
@@ -4210,8 +4224,12 @@ typedef struct {
   // As given to wheelhouse_tables_provider_read_state.
   uint64_t window;
   uint64_t request;
-  // Empty where the fleet has no row of the entity, or can't be asked.
+  // Whether the fleet answered: if not, it couldn't be asked.
+  uint32_t answered;
+  // Empty where the fleet has no row of the entity.
   WheelhouseText state;
+  // What its row says of that, such as why it failed; empty for nothing.
+  WheelhouseText why;
 } WheelhouseStateRead;
 
 typedef struct {
@@ -4665,11 +4683,14 @@ uint32_t wheelhouse_follow_finished(WheelhouseCore *h,
                                     uint64_t *next_out,
                                     char **error_out);
 
-// Complete a READ_OUTCOME effect's request with the state read, empty where
-// there was none. Unknown or repeated request IDs are ignored.
+// Complete a READ_OUTCOME effect's request with the state read and why it is
+// in it, each empty where there was none; or, not `answered`, say that the
+// fleet couldn't be asked. Unknown or repeated request IDs are ignored.
 uint32_t wheelhouse_complete_outcome(WheelhouseCore *h,
                                      uint64_t request_id,
+                                     uint32_t answered,
                                      WheelhouseText state,
+                                     WheelhouseText why,
                                      char **error_out);
 
 // Complete a FOCUS or MATERIALIZE effect's request, or a wheelhouse_row_menu_run's (every one, including
@@ -4696,6 +4717,9 @@ uint32_t wheelhouse_workspace_register(WheelhouseCore *h,
 uint32_t wheelhouse_workspace_forget(WheelhouseCore *h,
                                      WheelhouseWorkspaceId workspace,
                                      char **error_out);
+
+// 1 if the workspace has a subject, such as the convoy started in it.
+uint32_t wheelhouse_workspace_has_subject(WheelhouseCore *h, WheelhouseWorkspaceId id);
 
 // 1 if the workspace is registered (or materialized) and not forgotten.
 uint32_t wheelhouse_workspace_registered(WheelhouseCore *h,
@@ -6194,13 +6218,45 @@ uint32_t wheelhouse_picker_start(WheelhouseCore *h,
                                  uint64_t *request_out,
                                  char **error_out);
 
-// 1 once flotilla publishes the convoy the picker in `workspace` started,
-// so WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY would hand the workspace on.
+// Start again what was started in `workspace` and failed
+// (Intent::RetryStart), as wheelhouse_picker_start does.
+uint32_t wheelhouse_start_retry(WheelhouseCore *h,
+                                WheelhouseWorkspaceId workspace,
+                                void (*wake)(void),
+                                char **error_out);
+
+// Choose again what `workspace` starts, where that failed: its picker
+// shows, to be filled by wheelhouse_start_fill.
+uint32_t wheelhouse_start_change(WheelhouseCore *h,
+                                 WheelhouseWorkspaceId workspace,
+                                 char **error_out);
+
+// Fill the picker in `workspace` with what was started there and is being
+// changed, and give its message, borrowed until the core next changes; 0
+// where nothing is.
+uint32_t wheelhouse_start_fill(WheelhouseCore *h,
+                               WheelhouseWorkspaceId workspace,
+                               WheelhouseText *message_out);
+
+// Whether something was started in `workspace` and no agent is up yet, so
+// that its picker shows that (wheelhouse_start_shown), or what to change of
+// it. Asked each frame a picker is open: it allocates nothing.
+uint32_t wheelhouse_start_held(WheelhouseCore *h, WheelhouseWorkspaceId workspace);
+
+// Read how what was started in `workspace` is going, borrowed until the
+// next call; 0 where nothing was, or it is being changed. Asked again with
+// nothing changed, it allocates nothing.
+uint32_t wheelhouse_start_shown(WheelhouseCore *h,
+                                WheelhouseWorkspaceId workspace,
+                                WheelhouseStart *out);
+
+// 1 once flotilla publishes the convoy started by the picker that stays in
+// `workspace`, so WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY would open it.
 // Cheap enough to ask each frame the picker waits.
 uint32_t wheelhouse_picker_started_published(WheelhouseCore *h, WheelhouseWorkspaceId workspace);
 
-// The address of the convoy the picker in `workspace` started, while it
-// waits for it; 0 for none. Borrowed until the core next changes.
+// The address of the convoy started by the picker that stays in
+// `workspace`, while it waits for it; 0 for none. Borrowed until the core next changes.
 uint32_t wheelhouse_picker_started_convoy(WheelhouseCore *h,
                                           WheelhouseWorkspaceId workspace,
                                           WheelhouseText *out);
@@ -7588,12 +7644,14 @@ uint32_t wheelhouse_tables_provider_read_state(WheelhouseTablesProvider *provide
                                                uint64_t window,
                                                uint64_t request);
 
-// The next state read, borrowed until the next call: 0 for none. Asked with
-// none read, it allocates nothing.
+// The next state read, borrowed until the next call: 0 for none. With
+// `closing`, as the provider is about to stop, those still out come
+// unanswered. Asked with none read, it allocates nothing.
 //
 // # Safety
 // `provider` is NULL or a live handle; `out` is NULL or writable.
 uint32_t wheelhouse_tables_provider_state(WheelhouseTablesProvider *provider,
+                                          uint32_t closing,
                                           WheelhouseStateRead *out);
 
 // # Safety

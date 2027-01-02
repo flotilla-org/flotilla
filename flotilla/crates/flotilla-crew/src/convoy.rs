@@ -523,23 +523,6 @@ fn has_vessel(launches: &[VesselRecord]) -> bool {
     newest.values().any(|record| record.reading != flotilla_protocol::LifecycleReading::Released)
 }
 
-/// Why a convoy that reads Failed failed: the first failed work's reason, as its vessel
-/// or failed seat says it, after the work's name in a convoy of several. The convoy's end keeps it
-/// after the vessel that said it is gone.
-pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
-    let failed = convoy.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
-    for (name, work) in failed {
-        let seat = convoy.crew.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);
-        let reason = seat
-            .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
-            .or_else(|| work.message.clone());
-        if let Some(reason) = reason {
-            return if convoy.work.len() > 1 { format!("work {name} failed: {reason}") } else { reason };
-        }
-    }
-    format!("the convoy's work {:?}", convoy.phase)
-}
-
 /// The convoy, homed at `here`, that session launch `name` at `home` is held for, if it is a
 /// crew's: mapped through the vessel the launch is held for. A commit of the launch wakes that
 /// convoy (a turn's delivery holds its landing); what its agent does in the session commits no
@@ -568,7 +551,7 @@ impl ConvoyReconciler {
             engine.memory().drop_evidence(convoy.name());
             if convoy.launch.ended.is_none() {
                 // It reads Failed from a failed work; the launch has not ended yet.
-                let reason = failed_work_reason(convoy);
+                let reason = convoy.failed_work_reason().unwrap_or_else(|| format!("the convoy's work {:?}", convoy.phase));
                 self.tell_vessel_failed(convoy, &reason).await;
                 engine.fail(&convoy.launch, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());

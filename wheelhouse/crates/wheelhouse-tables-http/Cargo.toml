@@ -22,8 +22,14 @@ hyper-util = {workspace = true, features = ["tokio"]}
 http-body-util = {workspace = true}
 
 [dev-dependencies]
+tempfile = {workspace = true}
 binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest = {workspace = true}
 rigging-alloc = {workspace = true}
 # A fake Tender serving its feed and carrying a Binding's connections.
 tokio = {workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"]}
+
+# flotillad as its own tests run it, to read what it serves of a start. On Linux alone: the other
+# systems' checks run this crate's tests and don't build the daemon (buck2/platform_tests.py).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+flotilla-daemon-testkit = {workspace = true}

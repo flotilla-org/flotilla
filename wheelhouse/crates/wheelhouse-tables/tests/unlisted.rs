@@ -221,7 +221,7 @@ fn only_the_live_governor_has_a_row() {
     read(&mut fleet, vec![governor("g%236619", "Active")]);
     for effect in fleet.sidebar.follow_finished(2) {
         let HostEffect::ReadOutcome { request_id, .. } = effect else { panic!("unexpected {effect:?}") };
-        fleet.sidebar.complete_outcome(request_id, None);
+        fleet.sidebar.complete_outcome(request_id, None, None);
     }
     let mut closed = vec![];
     for effect in fleet.sidebar.follow_finished(2) {

@@ -55,7 +55,7 @@ pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
 pub const WHEELHOUSE_INTENT_OPEN_IN_SPLIT: u32 = 12;
-pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
+pub const WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY: u32 = 13;
 pub const WHEELHOUSE_INTENT_CLOSE_FINISHED: u32 = 14;
 pub const WHEELHOUSE_INTENT_OPEN_TEMPLATE: u32 = 15;
 
@@ -709,8 +709,8 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 /// `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 /// `has_group` (it lives there, with no project) or `project` (empty: none,
-/// leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
-/// picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+/// leaving its group). OPEN_STARTED_CONVOY reads `workspace_id`, one whose
+/// picker stays and started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 /// `workspace_id`, and `value`, the name or the mood's theme code name,
 /// when `has_value` (none drops the user's). OPEN_TEMPLATE shows the
 /// workspace opened from the workspace template `name` on `key` (empty: on
@@ -770,9 +770,7 @@ impl IntentView {
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }
-            WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY => {
-                Intent::AdoptStartedConvoy { workspace: self.workspace_id.into(), stays: self.keep != 0 }
-            }
+            WHEELHOUSE_INTENT_OPEN_STARTED_CONVOY => Intent::OpenStartedConvoy { workspace: self.workspace_id.into() },
             WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD => {
                 Intent::SetWorkspaceMood { workspace: self.workspace_id.into(), mood: self.optional_value()? }
             }
@@ -809,18 +807,24 @@ pub(crate) unsafe fn apply(h: &mut WheelhouseCore, intent: Intent, request_out: 
     apply_reporting(h, intent, request_out, |_| {})
 }
 
-/// [`apply`], with its commands' failures handed to `failed` as well.
+/// [`apply`], with what each of its commands came to handed to `done` as
+/// well.
 pub(crate) unsafe fn apply_reporting(
     h: &mut WheelhouseCore,
     intent: Intent,
     request_out: *mut u64,
-    failed: impl Fn(String) + Clone + Send + 'static,
+    done: impl Fn(Result<(), String>) + Clone + Send + 'static,
 ) -> Result<(), String> {
     match h.sidebar.apply_intent(intent) {
         IntentReceipt::Accepted { request, effects } => {
             for effect in effects {
                 match effect {
-                    HostEffect::RunCommand { argv } => spawn_reporting(&argv, failed.clone())?,
+                    HostEffect::RunCommand { argv } => {
+                        if let Err(reason) = spawn_reporting(&argv, done.clone()) {
+                            done(Err(reason.clone()));
+                            return Err(reason);
+                        }
+                    }
                     other => h.effects.push(other),
                 }
             }

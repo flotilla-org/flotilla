@@ -291,7 +291,7 @@ its Slot is attached to its content, and if not, why. It is the Slot's, not
 the terminal's, so a Jackstay or web View has it too.
 
 ```json
-"wait": {"state": "unavailable", "title": "This terminal can't attach yet", "detail": "Its provider hasn't said how to attach yet. It connects on its own once it does."}
+"wait": {"state": "unavailable", "title": "This isn't ready yet", "detail": "It shows here on its own once it is."}
 ```
 
 | Field | |

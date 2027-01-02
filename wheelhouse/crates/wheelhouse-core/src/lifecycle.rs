@@ -87,8 +87,10 @@ pub enum Outcome {
     Landed,
     Abandoned,
     Failed,
-    /// It ended, and nothing here says how.
+    /// Its fleet says it is over, and no more.
     Finished,
+    /// It ended, and its fleet didn't say how.
+    Unsaid,
 }
 
 impl Outcome {
@@ -99,6 +101,7 @@ impl Outcome {
             Self::Abandoned => "Abandoned",
             Self::Failed => "Failed",
             Self::Finished => "Finished",
+            Self::Unsaid => "Ended",
         }
     }
 }

@@ -52,6 +52,15 @@ pub(crate) fn first(text: &str) -> &str {
     text.lines().map(|line| line.trim_start_matches(['#', '>', ' ', '\t']).trim()).find(|line| !line.is_empty()).unwrap_or_default()
 }
 
+/// What `text` opens with; where flotilla wrote that as what happened to a crew, why as well.
+pub(crate) fn told(text: &str) -> String {
+    let (happened, reason) = (first(text), attentions::reason_of(text));
+    match first(reason) {
+        why if reason.len() < text.len() && !why.is_empty() => format!("{happened}: {why}"),
+        _ => happened.to_owned(),
+    }
+}
+
 /// `line`, cut to what is shown.
 pub(crate) fn cut(line: &str) -> String {
     match line.char_indices().nth(LINE_CHARS) {
@@ -69,6 +78,13 @@ mod tests {
             "Supervise stalled crew coder@work in convoy readopt-4300@flotilla (resource ref: convoy-1). Reason: inferred stall. \
              Evidence: {evidence}.{rest} Resume it with guidance, convert it to failed, or escalate it.\n`flotilla crew supervise`"
         )
+    }
+
+    // Behaviour: a failure's line says what failed and then why; any other message's is its opening.
+    #[test]
+    fn a_failures_line_says_why() {
+        assert_eq!(told("Hello there failed\n\ncould not clone it\nsee the log"), "Hello there failed: could not clone it");
+        assert_eq!(told("Look at this\n\nIt is odd"), "Look at this");
     }
 
     // Behaviour: whichever way a stop reached a reader, and with whatever flotilla said around it,

@@ -31,6 +31,10 @@ cat <<PREVIEW
 PREVIEW
 "#;
 
+/// The project a picker starts in, as its subscription gives it.
+const PROJECT: &str = r#"{"target": {"kind": "entity", "value": {"kind": "project", "id": "project:fleet"}}, "source_id": "s", "unset": [], "set": {
+  "entity.kind": {"value": {"type": "text", "value": "project"}}, "display.label": {"value": {"type": "text", "value": "Fleet"}}}}"#;
+
 static WOKEN: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
 
 extern "C" fn wake() {
@@ -58,6 +62,7 @@ fn a_picker_asks_flotilla_and_starts_only_what_it_would_take() {
     unsafe {
         let mut error = ptr::null_mut();
         let h = wheelhouse_create(CONFIG.as_ptr(), CONFIG.len(), &mut error);
+        assert_eq!(wheelhouse_apply_patch_json(h, 1, text("fleet"), text(PROJECT), &mut error), 1);
         let workspace = WorkspaceIdView { bytes: [7; 16] };
         let mut intent: IntentView = std::mem::zeroed();
         intent.kind = WHEELHOUSE_INTENT_NEW_WORKSPACE;
@@ -98,11 +103,18 @@ fn a_picker_asks_flotilla_and_starts_only_what_it_would_take() {
         assert_eq!(act(WHEELHOUSE_PICKER_UNDO, "harness=code", ""), 1);
         assert_eq!(settled().ready, 1);
         assert_eq!(start(&mut error), WHEELHOUSE_INTENT_ACCEPTED);
+        assert_eq!((wheelhouse_start_held(h, workspace), wheelhouse_workspace_has_subject(h, workspace)), (1, 1));
+        let mut shown = MaybeUninit::<StartView>::zeroed();
+        assert_eq!(wheelhouse_start_shown(h, workspace, shown.as_mut_ptr()), 1);
+        assert_eq!((read(&shown.assume_init_ref().message), shown.assume_init_ref().over), ("Go".to_owned(), 0));
         let mut refused = MaybeUninit::<Text>::zeroed();
         while wheelhouse_picker_start_refusal(h, workspace, refused.as_mut_ptr()) == 0 {
             woken.recv().unwrap();
         }
         assert_eq!(read(refused.assume_init_ref()), "the fleet is full");
+        // It is a picker again, as it was.
+        assert_eq!((wheelhouse_start_held(h, workspace), wheelhouse_workspace_has_subject(h, workspace)), (0, 0));
+        assert_eq!(settled().ready, 1);
         wheelhouse_destroy(h);
     }
     std::fs::remove_dir_all(&bin).unwrap();

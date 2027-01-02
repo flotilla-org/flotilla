@@ -249,10 +249,7 @@ struct Handoff {
 impl SeatVerb for Handoff {
     fn act(&self, crew: &CallerCrew) -> Result<Seated, Failure> {
         // A short form is qualified within the caller's convoy; a full address must name it.
-        let parts = self.target.split('/').collect::<Vec<_>>();
-        if parts.iter().any(|part| part.is_empty())
-            || (parts.len() > 2 && !(parts.len() == 4 && parts[0] == crew.namespace && parts[1] == crew.convoy))
-        {
+        if self.target.split('/').count() > 2 && !flotilla_resources::names_convoy(&self.target, &crew.convoy) {
             return Err(Failure::Refused(format!("`{}` names a crew outside this convoy", self.target)));
         }
         let carries = entries(&self.carries)

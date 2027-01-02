@@ -2710,7 +2710,7 @@ def host_preflight(state_dir, floor, platform, pressure=None):
 
 # `flotilla fleet check` exits with this when the daemon serves the host and only its charter is
 # refused, or a program its projects need is missing (NOT_THE_BUILD_EXIT in src/fleet_health.rs):
-# no fault of the build, so no failed probe.
+# no fault of the build, so no failed probe. A controller that has given up exits 1, as it may be.
 NOT_THE_BUILD = 3
 
 

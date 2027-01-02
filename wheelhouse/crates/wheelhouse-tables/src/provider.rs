@@ -22,10 +22,12 @@ use binnacle_described::{Event, Listing, Message, Scope, Verbs};
 use fleet_doors::front_door;
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
 use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason, Unnamed};
+use wheelhouse_core::card::Rows;
 use wheelhouse_core::listed::Listed;
-use wheelhouse_core::MetadataPatch;
+use wheelhouse_core::{EntityRef, MetadataPatch};
 
 use crate::acts::{applicable, Act};
+use crate::cards::Cards;
 use crate::feed::ServerVerbs;
 use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
@@ -269,6 +271,7 @@ pub struct Provider {
     verbs: Option<ServerVerbs>,
     runs: Runs,
     states: States,
+    cards: Cards,
     /// What it last said it lists whole.
     listed: Option<Listed>,
     /// Whether anything has come since that could change `listed`: a poll in
@@ -299,6 +302,7 @@ impl Provider {
             verbs: None,
             runs: Runs::new(random),
             states: States::default(),
+            cards: Cards::default(),
             listed: None,
             moved: true,
         }
@@ -372,6 +376,10 @@ impl Provider {
                 if let (Some(verbs), Came::Event(event)) = (&mut self.verbs, came) {
                     verbs.came(slot, event);
                 }
+                continue;
+            }
+            if Cards::holds(slot) {
+                self.cards.came(slot, came);
                 continue;
             }
             self.moved = true;
@@ -464,6 +472,7 @@ impl Provider {
             self.port.read_after(LISTING, "/tables", RELIST);
         }
         let mut patches = self.subjects.changes();
+        self.cards.read(&self.subjects, self.listing.as_deref(), &mut self.port);
         if !std::mem::take(&mut self.moved) {
             return patches;
         }
@@ -483,6 +492,20 @@ impl Provider {
         }
         self.listed = Some(listed);
         patches
+    }
+
+    /// Names the cards `window` has on screen, in place of those it had: the
+    /// next [`Provider::poll`] reads what is linked to them, and stops reading
+    /// what was linked only to those gone. The same cards again allocate
+    /// nothing, so a host may say so each frame.
+    pub fn show_cards<'e>(&mut self, window: u64, cards: impl Iterator<Item = &'e EntityRef> + Clone) {
+        self.cards.show(window, cards);
+    }
+
+    /// What the cards on screen are made from, for those where it changed
+    /// since the last call and those newly on screen.
+    pub fn cards(&mut self) -> Vec<(EntityRef, Rows)> {
+        self.cards.take()
     }
 
     /// Reads what the fleet's verbs are, if nothing has asked before or it
@@ -548,6 +571,11 @@ impl Provider {
         self.states.start(ticket, self.subjects.stating(&subject.kind), &subject.address, &mut self.port);
     }
 
+    /// Ends every read of a state still out, as the provider is about to stop.
+    pub fn end_states(&mut self) {
+        self.states.end();
+    }
+
     /// The states read since the last call.
     pub fn states(&mut self) -> Vec<StateRead> {
         self.states.take()
@@ -603,6 +631,7 @@ impl Provider {
         if changed || self.listing.is_none() {
             self.listing = Some(Arc::new(listing));
             self.listings += 1;
+            self.cards.relisted();
         }
         if changed {
             self.reopen(|watch| *watch == Watch::Failed);
@@ -615,6 +644,7 @@ impl Provider {
     pub fn retry(&mut self) {
         self.read_listing();
         self.reopen(|watch| matches!(watch, Watch::Failed | Watch::Retrying));
+        self.cards.retry();
     }
 
     /// Reads the listing now, which no read after a wait takes the place of.

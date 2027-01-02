@@ -127,7 +127,7 @@ fn format_host_list_human(response: &flotilla_protocol::HostListResponse) -> Str
 
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Host", "Node", "Local", "Link", "Summary", "Repos"]);
+    table.set_header(vec!["Host", "Node", "Local", "Link", "Summary", "Repos", "Stopped Controllers"]);
     for host in &response.hosts {
         table.add_row(vec![
             Cell::new(host.host_name.as_str()),
@@ -136,6 +136,7 @@ fn format_host_list_human(response: &flotilla_protocol::HostListResponse) -> Str
             Cell::new(format_link(host.linked)),
             Cell::new(if host.has_summary { "yes" } else { "no" }),
             Cell::new(host.repo_count),
+            Cell::new(if host.stopped_controllers.is_empty() { "-".to_owned() } else { host.stopped_controllers.join("; ") }),
         ]);
     }
     format!("{table}\n")

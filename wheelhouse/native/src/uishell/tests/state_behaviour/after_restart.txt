@@ -67,7 +67,7 @@ window 1
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
             row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
             row .summary "+1 issue" layout=summary openable
-          row .finished "Finished, still open"
+          row .finished "Ended, still open"
             row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
               row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
       region "Git"

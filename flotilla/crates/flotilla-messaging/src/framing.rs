@@ -1,4 +1,5 @@
 //! A Message as the text of a crew turn.
+use flotilla_address::RoleAddress;
 use flotilla_resources::{
     agent_activity::lines,
     turn_header::{
@@ -103,10 +104,7 @@ pub fn frame_turn(spec: &TurnHeader) -> String {
         facts.push(header_value(&source.replace('-', " ")));
         SYSTEM_SENDER.into()
     } else {
-        // Shorten local crew addresses without losing attribution to remote convoys.
-        let context = spec.receiver.rsplit_once('/').and_then(|(vessel, _)| vessel.rsplit_once('/')).map(|(convoy, _)| convoy);
-        let sender = context.and_then(|context| spec.sender.strip_prefix(&format!("{context}/"))).unwrap_or(&spec.sender);
-        header_value(sender)
+        header_value(&beside(&spec.sender, &spec.receiver).unwrap_or_else(|| spec.sender.clone()))
     };
     if let Some(subject) = &spec.subject {
         facts.push(format!("{SUBJECT_PREFIX}{}", header_value(subject)));
@@ -120,6 +118,13 @@ pub fn frame_turn(spec: &TurnHeader) -> String {
     facts.push(format!("{ENDING_PREFIX}{end}"));
     let suffix = facts.iter().map(|fact| format!("{FACT_SEPARATOR}{fact}")).collect::<String>();
     format!("{OPEN}{sender} ({}){suffix}]\n\n{}\n\n[{end}]", spec.relation.header_word(), spec.body)
+}
+
+/// `sender` as `vessel/role`, where it is of `receiver`'s own convoy: a sender elsewhere is named whole.
+fn beside(sender: &str, receiver: &str) -> Option<String> {
+    let (sender, receiver) = (sender.parse::<RoleAddress>().ok()?, receiver.parse::<RoleAddress>().ok()?);
+    let same = sender.convoy.is_some() && (&sender.project, &sender.convoy) == (&receiver.project, &receiver.convoy);
+    same.then(|| sender.vessel.map(|vessel| format!("{vessel}/{}", sender.role))).flatten()
 }
 
 /// The first of `end`, `end 2`, … whose line `body` does not hold, whatever a terminal or a harness

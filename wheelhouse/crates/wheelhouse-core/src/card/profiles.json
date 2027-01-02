@@ -1,0 +1,106 @@
+{
+  "defaults": {"built-in": {"profile": "Standard"}},
+  "defs": {
+    "generic": {
+      "built-in": {
+        "Standard": {
+          "parts": ["question", "agents", "levels", "checks", "figures", "links", "badges", "facts"],
+          "question.of": ["role:question"],
+          "question.rows": 2,
+          "agents.of": ["session"],
+          "agents.rows": 3,
+          "levels.of": ["level"],
+          "levels.rows": 3,
+          "checks.of": ["ranked"],
+          "figures.of": ["measure"],
+          "badges.of": ["role:badge"],
+          "excerpt.of": ["role:body"],
+          "excerpt.rows": 3,
+          "facts.of": ["role:since", "role:time", "*"],
+          "facts.rows": 4
+        },
+        "Compact": {
+          "based-on": "Standard",
+          "parts": ["question", "levels", "checks", "badges"],
+          "question.rows": 1,
+          "levels.rows": 1
+        },
+        "Detailed": {
+          "based-on": "Standard",
+          "parts": ["question", "agents", "levels", "checks", "figures", "links", "badges", "excerpt", "facts"],
+          "question.rows": 4,
+          "agents.rows": 12,
+          "levels.rows": 12,
+          "links.rows": 3,
+          "excerpt.rows": 6,
+          "facts.rows": 40
+        },
+        "Preview": {
+          "based-on": "Standard",
+          "parts": ["question", "excerpt", "agents", "levels", "checks", "figures"],
+          "question.rows": 3,
+          "excerpt.rows": 8,
+          "agents.rows": 6
+        }
+      }
+    },
+    "convoy": {
+      "built-in": {
+        "Standard": {
+          "question.of": ["attention.reason"],
+          "levels.of": ["vessels.progress", "level"],
+          "checks.of": ["readiness"],
+          "figures.of": ["promises.open"],
+          "facts.of": ["status.finished_at", "metadata.creationTimestamp", "spec.workflow_ref", "spec.ref", "host", "*"]
+        },
+        "Compact": {"parts": ["question", "agents", "levels", "badges"], "agents.rows": 1}
+      }
+    },
+    "cr": {
+      "built-in": {
+        "Standard": {
+          "checks.of": ["change_request.readiness", "checks", "mergeable", "review_decision"],
+          "facts.of": ["author", "head_branch", "failing_since", "*"]
+        },
+        "Compact": {"parts": ["checks", "badges"]},
+        "Preview": {"parts": ["checks", "excerpt", "links", "facts"]}
+      }
+    },
+    "session": {
+      "built-in": {
+        "Standard": {
+          "question.of": ["stop_notice"],
+          "facts.of": ["activity_since", "harness", "role:since", "role:path", "*"]
+        }
+      }
+    }
+  },
+  "kinds": {
+    "project": {"icon": "folder"},
+    "convoy": {
+      "icon": "threads",
+      "needs_you": ["attention", "attention.reason"],
+      "through": ["vessels>host"]
+    },
+    "vessel": {"icon": "terminal"},
+    "session": {
+      "what": "Agent",
+      "icon": "agent",
+      "needs_you": ["activity=NeedsInput"],
+      "working": ["activity", "role:state"],
+      "tool": ["source_adapter", "harness"],
+      "model": ["source_model"],
+      "doing": ["activity"],
+      "since": ["activity_since"]
+    },
+    "cr": {
+      "what": "Change request",
+      "icon": "review",
+      "title": ["title"],
+      "needs_you": ["review_requested_from_owner"],
+      "failed": ["role:state", "checks"],
+      "working": ["checks"]
+    },
+    "issue": {"icon": "file", "title": ["title"], "working": []}
+  }
+}

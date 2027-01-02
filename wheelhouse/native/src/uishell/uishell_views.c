@@ -4012,9 +4012,10 @@ WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal)
         out->detail = wh_view_setting(ctx, str8_lit("wait_detail"));
         break;
       }
-      out->title = str8_lit("This terminal can't attach yet");
+      // Only one that names a terminal is known to have one.
+      out->title = target.size ? str8_lit("This terminal can't attach yet") : str8_lit("This isn't ready yet");
       out->detail = target.size ? push_str8f(arena, "%S isn't ready to attach. It connects on its own once it is.", target) :
-                                  str8_lit("Its provider hasn't said how to attach yet. It connects on its own once it does.");
+                                  str8_lit("It shows here on its own once it is.");
     } break;
     case WH_SlotWait_Held:
     {

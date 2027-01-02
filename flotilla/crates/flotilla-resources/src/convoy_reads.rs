@@ -6,7 +6,10 @@
 //! A listing holds the launches that have not retired. A read by a launch's own name finds a
 //! retired one too, with how it ended.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{Relationship, Subject};
@@ -21,8 +24,8 @@ use crate::{
     lifecycle_reads::LifecycleReads,
     promises::Promise,
     unreadable::{crew_codes, no_launch, refused_by},
-    ConvoyAttention, ConvoyPhase, CrewWorkPhase, CrewWorkState, StallEvidenceSource, StalledCondition, TurnDeliveryStatus, WorkState,
-    WorkflowSnapshot,
+    ConvoyAttention, ConvoyPhase, CrewWorkPhase, CrewWorkState, StallEvidenceSource, StalledCondition, TurnDeliveryStatus, WorkPhase,
+    WorkState, WorkflowSnapshot,
 };
 
 /// A convoy as one launch of it reads here.
@@ -149,18 +152,38 @@ impl ConvoyRead {
     }
 
     /// Why it ended undelivered, or that how it ended is not held here; that it has not started,
-    /// while its crew has not.
-    pub fn message(&self) -> Option<&str> {
+    /// while its crew has not. Its end records why it failed a moment after its work's failure
+    /// shows it Failed: until then, why its work did.
+    pub fn message(&self) -> Option<Cow<'_, str>> {
         let Some(ended) = &self.launch.ended else {
-            return (!self.launch.started()).then_some(ConvoyRecord::NOT_STARTED);
+            return match self.phase {
+                ConvoyPhase::Failed => self.failed_work_reason().map(Cow::from),
+                _ => (!self.launch.started()).then_some(ConvoyRecord::NOT_STARTED.into()),
+            };
         };
         match ended {
             Ending::Held(ConvoyEnd::Delivered { .. }, _) => None,
             Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason } | ConvoyEnd::NotDeclared { reason }, _) => {
-                Some(reason)
+                Some(reason.into())
             }
-            Ending::NotHeld => Some(ConvoyRecord::END_NOT_HELD),
+            Ending::NotHeld => Some(ConvoyRecord::END_NOT_HELD.into()),
         }
+    }
+
+    /// Why one that reads Failed failed: the first failed work's reason, as its vessel or failed
+    /// seat says it, if either does, after the work's name in a convoy of several. Its end keeps it after the
+    /// vessel that said it is gone.
+    pub fn failed_work_reason(&self) -> Option<String> {
+        for (name, work) in self.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed) {
+            let seat = self.crew.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);
+            let reason = seat
+                .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
+                .or_else(|| work.message.clone());
+            if let Some(reason) = reason {
+                return Some(if self.work.len() > 1 { format!("work {name} failed: {reason}") } else { reason });
+            }
+        }
+        None
     }
 
     /// When it ended, where that is held here.

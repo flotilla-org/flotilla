@@ -164,6 +164,7 @@ impl Fleet {
         self.hub.tick(now);
         self.ask_why(now);
         self.hub.give(SIDEBAR, &mut self.provider, now);
+        self.provider.show_cards(0, sidebar.cards_shown(PROVIDER));
         let patches = self.provider.poll();
         self.hub.send(SIDEBAR, &mut self.provider, now);
         let ms = now.as_millis() as u64;
@@ -172,6 +173,7 @@ impl Fleet {
         if !patches.is_empty() {
             sidebar.apply(ms, PROVIDER, patches)?;
         }
+        sidebar.give_cards(PROVIDER, self.provider.cards());
         sidebar.tick(ms);
         let connected = self.provider.connected();
         self.read |= connected;

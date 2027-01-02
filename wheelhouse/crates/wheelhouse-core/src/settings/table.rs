@@ -95,6 +95,8 @@ Scope { name: "user", inherits: None, settings: &[
     text("overview_grid_packing", Some("shelves")).on(Overview, "Layout").label("Blocks of tiles").about("How the grid fits its groups together.")
         .choices(&[("shelves", "Tiles of one size"), ("treemap", "By how many workspaces")]),
 
+    text(crate::card::SETTING, Some("")).label("Cards").about("The Profile of each kind of thing's cards where it isn't Standard, as convoy=Compact, cr=Detailed."),
+
     text("automation", Some("full")).on(Privacy, "Other programs").on_device().label("Automation").about("What programs on this device may do with Wheelhouse. Terminals are told of a change at the next launch.")
         .choices(&[("off", "Nothing"), ("observe", "Look"), ("full", "Look and act")]),
     text("automation_terminal_text", Some("off")).on(Privacy, "Other programs").on_device().label("Terminals' text").about("Whether those programs may read what a terminal shows. Never what has scrolled away.")

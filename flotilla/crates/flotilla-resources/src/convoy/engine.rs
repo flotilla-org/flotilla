@@ -413,18 +413,16 @@ fn convoy_address_in(project: &flotilla_address::Address, convoy: &str) -> Resul
     }
 }
 
-/// The inbox a crew role address names: `P/C/V/R` is the convoy role `project:P/convoy:C/role:R`
-/// (the vessel dropped, the segment's escapes undone), and `P/R` the standing role
-/// `project:P/role:R`.
+/// The inbox a crew role address names, in either spelling: a convoy's role
+/// `project:P/convoy:C/role:R`, whatever vessel seats it, or a project's `project:P/role:R`.
 pub fn role_inbox(receiver: &str) -> Result<flotilla_address::Address, String> {
-    let project = |project: &str| flotilla_address::Address::project(project).map_err(|error| format!("`{receiver}`: {error}"));
-    match receiver.split('/').collect::<Vec<_>>().as_slice() {
-        [name, segment, _vessel, role] => {
-            seat_address(&project(name)?, &crate::convoy_of_segment(segment), role).map_err(|error| format!("`{receiver}`: {error}"))
-        }
-        [name, role] => project(name)?.child(flotilla_address::Kind::Role, role).map_err(|error| format!("`{receiver}`: {error}")),
-        _ => Err(format!("`{receiver}` is not a role address")),
-    }
+    let named: flotilla_address::RoleAddress = receiver.parse().map_err(|error: flotilla_address::RoleAddressError| error.to_string())?;
+    let inbox = |project: flotilla_address::Address| match &named.convoy {
+        Some(convoy) => seat_address(&project, convoy, &named.role),
+        None => project.child(flotilla_address::Kind::Role, &named.role).map_err(|error| error.to_string()),
+    };
+    let project = flotilla_address::Address::project(&named.project).map_err(|error| error.to_string());
+    project.and_then(inbox).map_err(|error| format!("`{receiver}`: {error}"))
 }
 
 /// The convoy records the convoy an address names may be, by name: a standing role's launch
