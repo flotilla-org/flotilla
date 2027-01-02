@@ -56,6 +56,7 @@ translate. Still unnamed: a workspace without a label and a Detached Card.
 | — | ListBox | `<window>/overview`, holding the overview's tiles |
 | — | ListBox | `<window>/strip`, named "Tool strip", holding its entries |
 | `strip_entry` | ListBoxOption | named by what it is, its section and what it says; the one the keys are on has focus |
+| `button` | Button | a control a View draws among its content, named by what it does; the one Tab is on has focus |
 | `tile` | ListBoxOption | the current workspace's has focus while the overview shows; AXStaticText on macOS, which can still be pressed |
 
 The palette's highlight and the current workspace's tile are focus, not
@@ -87,9 +88,14 @@ items it shows are exposed, not the whole list it filters. At open no item
 is highlighted, so focus is the palette (the dialog). From the first Down
 key, the highlighted item has focus.
 
+A conversation's or a document's buttons are those of its bar, and those
+beside a message, a tool call or a code Block (copy, open, expand, remove) while
+they show: when the pointer is over what they are for, or Tab is on one. The
+text itself isn't in the tree yet (flotilla-org/flotilla#6223).
+
 Focus is the Placement Tree's: the highlighted item of a focused overlay, or
 the focused overlay, or the current workspace's tile while the overview
-shows, or the focused View, or the active panel, or else the window.
+shows, or the View's button Tab is on, or the focused View, or the active panel, or else the window.
 
 ## Actions
 
@@ -110,8 +116,9 @@ nothing back but the tree it next gets.
 | overlay item | Click | runs it, as choosing it in the palette does |
 | tile | Click | opens its workspace, as clicking the tile does |
 | tool strip entry | Click | opens it, as clicking it does; *Layout* opens its menu |
+| button | Click | presses it, if it still shows |
 
-Rows, overlay items and tiles take Click only, not Focus, though #948 asked
+Rows, overlay items, tiles and buttons take Click only, not Focus, though #948 asked
 for every node to be focusable. Keyboard focus in Wheelhouse is a panel's or
 the palette's, and none of these has one of its own to move to: a Focus on
 one is dropped, and their nodes don't list it.
@@ -124,8 +131,8 @@ in the palette, asking for more is choosing it.
 
 Any process of the user's that reaches the session's accessibility bus can
 read every window's tree and do its actions: switch tabs and panels,
-activate sidebar rows, open workspaces, and run what the open palette
-lists, commands and files alike. That is what assistive tools need, and as
+activate sidebar rows, open workspaces, press the buttons a View shows, and run
+what the open palette lists, commands and files alike. That is what assistive tools need, and as
 much as the `automation` setting's default, `full`, gives local clients
 over the Automation Endpoint. An item runs only while its palette is open
 and the item is in the tree last sent, so only one the window shows.

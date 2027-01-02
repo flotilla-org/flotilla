@@ -18,7 +18,7 @@ use rigging_verbs::Fields;
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
     KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
-    KEY_SUBJECT_REPOSITORY,
+    KEY_SUBJECT_REPOSITORY, KEY_SUBJECT_WEB_URL,
 };
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
@@ -43,6 +43,8 @@ const AGENT_ROLE: &str = "agent";
 const ENDED_STATES: [&str; 2] = ["Ended", "Retired"];
 /// The kind of a change request's address (`…/cr:5`).
 const CHANGE_REQUEST_KIND: &str = "cr";
+/// The field that holds a change request's or issue's page.
+const WEB_URL: &str = "web_url";
 /// The kind of an issue's address (`…/issue:7`).
 const ISSUE_KIND: &str = "issue";
 const KEY_KIND: &str = "entity.kind";
@@ -111,6 +113,8 @@ struct Read {
     /// Its table says how its subjects stand, as the one that lists them does.
     lists: bool,
     inbox: Option<String>,
+    /// A change request's or issue's page on its forge.
+    web_url: Option<String>,
     badges: Vec<String>,
     /// A change request's readiness, from a row that observes it.
     readiness: Option<&'static str>,
@@ -473,6 +477,8 @@ impl Subjects {
             state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
             lists: schema.role_fields("state").next().is_some(),
             inbox: subject.as_ref().and_then(|_| fields("inbox").find_map(compared)),
+            web_url: (subject.as_ref().filter(|s| matches!(s.kind.as_str(), CHANGE_REQUEST_KIND | ISSUE_KIND)))
+                .and_then(|_| compared(source.cell(key, source.column_key(WEB_URL)?)?)),
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
             readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
                 .then(|| readiness::of_row(|name| source.cell(key, source.column_key(name)?))),
@@ -535,6 +541,9 @@ impl Subjects {
         }
         if let Some(inbox) = rows.iter().find_map(|r| r.inbox.as_deref()) {
             facts.insert(KEY_INBOX.into(), text(inbox));
+        }
+        if let Some(url) = rows.iter().find_map(|r| r.web_url.as_deref()) {
+            facts.insert(KEY_SUBJECT_WEB_URL.into(), text(url));
         }
         for (fact, value) in rows.iter().flat_map(|r| &r.convoy) {
             facts.entry((*fact).into()).or_insert_with(|| text(value));

@@ -2828,7 +2828,10 @@ impl Sidebar {
                 if self.state.entity_is_opening(&entity) {
                     return Ok(vec![]);
                 }
-                HostEffect::Inspect { entity }
+                match self.state.no_page(&entity) {
+                    Some(text) => HostEffect::Say { text },
+                    None => HostEffect::Inspect { entity },
+                }
             }
         };
         self.invalidate();
@@ -2838,7 +2841,8 @@ impl Sidebar {
     fn perform(&mut self, intent: Intent) -> Result<Vec<HostEffect>, String> {
         match intent {
             Intent::CopySubjectUrl { entity } => {
-                let url = self.state.subject_url(&entity).ok_or("subject URL unavailable")?;
+                let url = self.state.subject_url(&entity);
+                let url = url.ok_or_else(|| self.state.no_page(&entity).unwrap_or_else(|| "subject URL unavailable".into()))?;
                 Ok(vec![HostEffect::CopyUrl { url }])
             }
             // A summary shows what its filter hides (sidebar-rules.md,

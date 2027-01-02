@@ -442,3 +442,39 @@ fn the_tool_strips_entries_are_a_named_list_that_takes_focus_and_clicks() {
     let route = model.route(NodeId(node_id(expected.as_bytes())), Action::Click);
     assert!(matches!(route, Some(Route::ChooseStripEntry { entry }) if entry.key == keys[1]));
 }
+
+#[test]
+fn a_views_button_is_named_takes_the_keyboards_focus_and_clicks() {
+    use crate::records::Text;
+    let mut window = example();
+    window.palette = None;
+    let mut walk = Walk::of(&window);
+    let (at, view) = walk.records.iter().enumerate().find(|(_, r)| r.kind == VIEW).map(|(i, r)| (i, r.id)).unwrap();
+    let mut id = view;
+    id.row = Text::borrow("copy-message/2a");
+    let (name, bounds) = (Text::borrow("Copy message"), &walk.records[at]);
+    let button = Record {
+        kind: BUTTON,
+        id,
+        name,
+        parent: at,
+        x0: bounds.x0,
+        y0: bounds.y0,
+        x1: bounds.x0 + 20.,
+        y1: bounds.y0 + 20.,
+        state: FOCUSED,
+        props: std::ptr::null(),
+    };
+    walk.records.push(button);
+    let mut model = Model::new(&window.id_string());
+    assert!(model.take(&walk.records));
+    let tree = Tree::new(model.update(), true);
+    let focus = tree.state().focus().unwrap();
+    let mut expected = String::new();
+    unsafe { Parts::read(&view) }.unwrap().write_id(VIEW, &mut expected).unwrap();
+    assert_eq!(focus.parent().unwrap().data().author_id(), Some(expected.as_str()));
+    expected.push_str("/button/copy-message/2a");
+    assert_eq!((focus.role(), focus.label().as_deref(), focus.data().author_id()), (Role::Button, Some("Copy message"), Some(expected.as_str())));
+    let route = model.route(NodeId(node_id(expected.as_bytes())), Action::Click);
+    assert!(matches!(route, Some(Route::PressButton { button }) if button.row == "copy-message/2a"));
+}

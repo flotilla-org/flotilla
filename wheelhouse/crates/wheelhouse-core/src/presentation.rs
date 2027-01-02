@@ -1023,6 +1023,9 @@ fn repository_prefixes(entities: &[Rc<EvaluatedPlacement>]) -> FastHashMap<Strin
 
 /// A subject's repository, as `owner/name` or however its forge names it.
 pub const KEY_SUBJECT_REPOSITORY: &str = "subject.repository";
+/// A change request's or issue's page on its forge, as flotilla derives it
+/// from the Forge's own record.
+pub const KEY_SUBJECT_WEB_URL: &str = "subject.web_url";
 /// A change request's or issue's number in its repository.
 /// Where a convoy's record lives, and what names it there: the verbs that
 /// change it (resume, abandon) work only at that home.

@@ -334,6 +334,21 @@ impl IssueRecord {
         Described::Role { column: "state", role: "state" },
         Described::Heading { column: "scope", title: "Repository" },
         Described::Heading { column: "updated_at", title: "Updated" },
+        Described::Link { table: "forge", fields: &[("forge", "resource.name")] },
+        Described::Heading { column: "web_url", title: "Page" },
+        FORGE_NAMED,
+        Described::Joined { table: "forge", on: Some("forge"), columns: &[("forge_root", "https_url")] },
+        // Every kind of forge has an issue's page at one path. Absent as a change request's is.
+        Described::Computed {
+            column: "web_url",
+            parts: &[
+                Part::TrimEnd { field: "forge_root", suffix: '/' },
+                Part::Text("/"),
+                Part::Field { field: "scope", after: "", until: None },
+                Part::Text("/issues/"),
+                Part::Field { field: "number", after: "", until: None },
+            ],
+        },
     ];
 }
 
@@ -406,6 +421,10 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     Ok(())
 }
 
+/// The id of the Forge a row's address names.
+const FORGE_NAMED: Described =
+    Described::Computed { column: "forge", parts: &[Part::Field { field: "address", after: "forge:", until: Some('/') }] };
+
 /// A change request's `web_url`: its page under the forge root (`https_url`) of the Forge its
 /// address names, at the forge kind's path. Absent when no Forge of that id is declared: public
 /// GitHub too has a page only where its `github` Forge is.
@@ -423,7 +442,7 @@ const CHANGE_REQUEST_PAGE: &[Described] = &[
     Described::Heading { column: "head_sha", title: "Head commit" },
     Described::Heading { column: "head_branch", title: "Branch" },
     Described::Heading { column: "web_url", title: "Page" },
-    Described::Computed { column: "forge", parts: &[Part::Field { field: "address", after: "forge:", until: Some('/') }] },
+    FORGE_NAMED,
     Described::Joined { table: "forge", on: Some("forge"), columns: &[("forge_kind", "forge_kind"), ("forge_root", "https_url")] },
     Described::Computed {
         column: "web_url",

@@ -37,6 +37,7 @@ pub const PLACEMENT_TILE: u32 = 10;
 pub const PLACEMENT_TAB: u32 = 11;
 pub const PLACEMENT_MARK: u32 = 12;
 pub const PLACEMENT_STRIP_ENTRY: u32 = 13;
+pub const PLACEMENT_BUTTON: u32 = 14;
 
 const STATES: [(u32, State); 5] = [
     (PLACEMENT_VISIBLE, State::Visible),
@@ -62,6 +63,7 @@ pub fn kind(code: u32) -> Option<Kind> {
         PLACEMENT_TAB => Kind::Tab,
         PLACEMENT_MARK => Kind::OverviewMark,
         PLACEMENT_STRIP_ENTRY => Kind::StripEntry,
+        PLACEMENT_BUTTON => Kind::Button,
         _ => return None,
     })
 }
@@ -71,7 +73,8 @@ pub fn kind(code: u32) -> Option<Kind> {
 /// (or, when that is empty, `number`); a View's owner, key and instance; a
 /// section's region key in `key`, and a row's node key in `row`, beside
 /// their window's ID; a card's or a tool strip entry's key, or an overlay's name, in `key`, beside its
-/// window's ID; a tile's workspace in `other`; a tab's View as a View's.
+/// window's ID; a tile's workspace in `other`; a tab's View as a View's; a
+/// button's View as a View's, and its key in `row`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IdParts<'a> {
     pub owner: u32,
@@ -99,6 +102,7 @@ impl IdParts<'_> {
             PLACEMENT_WINDOW | PLACEMENT_WORKSPACE | PLACEMENT_TILE => true,
             PLACEMENT_PANEL | PLACEMENT_TAB_STRIP => self.owner().is_some(),
             PLACEMENT_VIEW | PLACEMENT_TAB => self.owner().is_some() && !self.key.is_empty(),
+            PLACEMENT_BUTTON => self.owner().is_some() && !self.key.is_empty() && !self.row.is_empty(),
             PLACEMENT_ROW => !self.key.is_empty() && !self.row.is_empty(),
             PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK | PLACEMENT_STRIP_ENTRY => !self.key.is_empty(),
             _ => false,
@@ -123,6 +127,10 @@ impl IdParts<'_> {
             PLACEMENT_TAB_STRIP => tab_strip_id(&panel()),
             PLACEMENT_VIEW => ViewAddress { owner: self.owner()?, key: key.to_owned(), previous: self.previous }.automation_id(),
             PLACEMENT_TAB => tab_id(&ViewAddress { owner: self.owner()?, key: key.to_owned(), previous: self.previous }.automation_id()),
+            PLACEMENT_BUTTON => {
+                let view = ViewAddress { owner: self.owner()?, key: key.to_owned(), previous: self.previous };
+                format!("{}/button/{}", view.automation_id(), self.row)
+            }
             PLACEMENT_SECTION => format!("window/{id}/section/{key}"),
             PLACEMENT_ROW => format!("window/{id}/section/{key}/row/{}", self.row),
             PLACEMENT_CARD => format!("window/{id}/card/{key}"),
