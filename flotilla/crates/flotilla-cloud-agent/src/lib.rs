@@ -6,17 +6,9 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 
-use std::sync::LazyLock;
-
 use async_trait::async_trait;
 
 use flotilla_protocol::CloudAgentSession;
-
-/// Shared reqwest client used only as a request factory (building
-/// `reqwest::Request` objects). Actual execution goes through the
-/// injected `HttpClient` trait, which has its own client. This is
-/// necessary because reqwest only exposes `RequestBuilder` via `Client`.
-static REQUEST_FACTORY: LazyLock<reqwest::Client> = LazyLock::new(rigging_tls::client);
 
 #[async_trait]
 pub trait CloudAgentService: Send + Sync {

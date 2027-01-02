@@ -5,7 +5,7 @@ use bytes::Bytes;
 use rigging_http_client::{ChannelLabel, HttpClient, ReqwestHttpClient, StreamingBody, http_channel_label};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
+use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -51,6 +51,32 @@ async fn a_local_stream_yields_chunks_as_they_are_written() {
     let head = server.await.unwrap();
     assert!(head.starts_with("GET /threads/t1/events HTTP/1.1\r\n"));
     assert!(head.contains(concat!("user-agent: rigging/", env!("CARGO_PKG_VERSION"), "\r\n")), "{head}");
+}
+
+// Every client made with the usual settings is the same one underneath: the second's request goes over
+// the connection the first left open, as the server takes no other.
+#[tokio::test]
+async fn clients_of_the_usual_settings_share_their_connections() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut io = BufReader::new(listener.accept().await.unwrap().0);
+        drop(listener);
+        for _ in 0..2 {
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(io.read_line(&mut line).await.unwrap(), 0, "the connection is kept");
+            }
+            io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+        }
+    });
+    for _ in 0..2 {
+        let request = reqwest::Request::new(reqwest::Method::GET, url.parse().unwrap());
+        let response = ReqwestHttpClient::new().execute(request, &http_channel_label("GET", &url)).await.unwrap();
+        assert_eq!(response.body(), "ok");
+    }
+    server.await.unwrap();
 }
 
 struct Canned;

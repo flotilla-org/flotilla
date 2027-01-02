@@ -1,6 +1,6 @@
 //! Shared Rustls provider selection and reqwest client builders.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 
@@ -58,14 +58,19 @@ pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().user_agent(concat!("rigging/", env!("CARGO_PKG_VERSION")))
 }
 
-/// Builds a Reqwest client with the selected provider installed.
+/// The process's Reqwest client with this crate's settings: every caller holds the same one, with
+/// its TLS roots and its pool of connections. It is built when it is first asked for. A client with
+/// settings of its own (a proxy, roots, a socket, a redirect policy) comes from [`client_builder`];
+/// a deadline is a request's own (`RequestBuilder::timeout`).
 ///
 /// # Panics
 /// Panics if provider initialization or reqwest client construction fails.
 /// For fallible client construction, use [`client_builder`] and call `build()`;
 /// provider initialization still has the process-wide requirements above.
 pub fn client() -> reqwest::Client {
-    client_builder().build().expect("build Reqwest client with Rigging's TLS provider")
+    static CLIENT: LazyLock<reqwest::Client> =
+        LazyLock::new(|| client_builder().build().expect("build Reqwest client with Rigging's TLS provider"));
+    CLIENT.clone()
 }
 
 // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the

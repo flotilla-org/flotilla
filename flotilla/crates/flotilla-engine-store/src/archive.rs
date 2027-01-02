@@ -31,7 +31,10 @@
 //! kind, name and home finds one. The [`Archiver`] keeps no state of its own that a restart would
 //! lose: it finds candidates with the startup scan, then follows the home's log.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_address::encode;
 use flotilla_schema::{engine::Entry, By, Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
@@ -322,7 +325,7 @@ pub struct Candidate {
 impl Candidate {
     /// When the resource is due to ship.
     pub fn due(&self) -> Timestamp {
-        self.ended_at.saturating_add(ARCHIVE_AFTER_MICROS)
+        due_from(self.ended_at)
     }
 }
 
@@ -348,13 +351,64 @@ pub enum Prepared {
     Gone,
 }
 
+/// When a candidate ended, and when the archive deleted it if it has.
+#[derive(Clone, Copy)]
+struct Times {
+    ended_at: Timestamp,
+    deleted_at: Option<Timestamp>,
+}
+
+/// One kind's candidates, each name held once: by name, and in the order they fall due, so what is
+/// due is found without looking at what is not.
+#[derive(Default)]
+struct Candidates {
+    named: BTreeMap<Arc<str>, Times>,
+    /// The ended ones, by when they ended.
+    ended: BTreeSet<(Timestamp, Arc<str>)>,
+    /// The deleted ones, by when the archive deleted them.
+    deleted: BTreeSet<(Timestamp, Arc<str>)>,
+}
+
+impl Candidates {
+    fn insert(&mut self, name: &str, times: Times) {
+        let name = self.remove(name).unwrap_or_else(|| Arc::from(name));
+        match times.deleted_at {
+            Some(at) => self.deleted.insert((at, Arc::clone(&name))),
+            None => self.ended.insert((times.ended_at, Arc::clone(&name))),
+        };
+        self.named.insert(name, times);
+    }
+
+    /// Removes the candidate, giving back its name as it was held.
+    fn remove(&mut self, name: &str) -> Option<Arc<str>> {
+        let (name, times) = self.named.remove_entry(name)?;
+        let (order, at) = match times.deleted_at {
+            Some(at) => (&mut self.deleted, at),
+            None => (&mut self.ended, times.ended_at),
+        };
+        let held = (at, name);
+        order.remove(&held);
+        Some(held.1)
+    }
+
+    /// The ended ones due to ship `micros` or longer before `now`, the longest overdue first.
+    fn past_due(&self, now: Timestamp, micros: i64) -> impl Iterator<Item = &(Timestamp, Arc<str>)> {
+        self.ended.iter().take_while(move |(ended_at, _)| now >= due_from(*ended_at).saturating_add(micros))
+    }
+}
+
+/// When a resource that ended at `ended_at` is due to ship.
+fn due_from(ended_at: Timestamp) -> Timestamp {
+    ended_at.saturating_add(ARCHIVE_AFTER_MICROS)
+}
+
 /// One home's archive candidates, kept up to date from its store.
 pub struct Archiver {
     home: String,
     kinds: ArchiveKinds,
     /// The home sequence of the last log entry seen; `None` before the startup scan.
     cursor: Option<u64>,
-    candidates: BTreeMap<Identity, Candidate>,
+    candidates: BTreeMap<KindCode, Candidates>,
 }
 
 impl Archiver {
@@ -366,8 +420,33 @@ impl Archiver {
         &self.home
     }
 
-    pub fn candidates(&self) -> impl Iterator<Item = &Candidate> {
-        self.candidates.values()
+    /// Every candidate, by kind and name.
+    pub fn candidates(&self) -> impl Iterator<Item = Candidate> + '_ {
+        self.candidates.iter().flat_map(|(kind, candidates)| {
+            candidates.named.iter().map(|(name, times)| Candidate {
+                identity: self.identity(*kind, name),
+                ended_at: times.ended_at,
+                stage: times.deleted_at.map_or(Stage::Ended, |at| Stage::Deleted { at }),
+            })
+        })
+    }
+
+    fn identity(&self, kind: KindCode, name: &str) -> Identity {
+        Identity { kind, name: name.to_owned(), home: self.home.clone() }
+    }
+
+    fn times(&self, identity: &Identity) -> Option<Times> {
+        self.candidates.get(&identity.kind)?.named.get(identity.name.as_str()).copied()
+    }
+
+    fn insert(&mut self, identity: &Identity, times: Times) {
+        self.candidates.entry(identity.kind).or_default().insert(&identity.name, times);
+    }
+
+    fn remove(&mut self, identity: &Identity) {
+        if let Some(candidates) = self.candidates.get_mut(&identity.kind) {
+            candidates.remove(&identity.name);
+        }
     }
 
     /// Brings the candidates up to date: the first call scans every archived kind's resources
@@ -410,14 +489,14 @@ impl Archiver {
         &mut self,
         read: &mut Read<'_>,
         id: ResourceId,
-        identity: Identity,
+        identity: &Identity,
         owner: &Identity,
     ) -> Result<(), ArchiveError> {
-        let stage = if read.load_snapshot(id)?.is_some() {
+        let deleted_at = if read.load_snapshot(id)?.is_some() {
             if !archived(read, owner)? {
                 return Ok(());
             }
-            Stage::Ended
+            None
         } else {
             if read.resolve(owner.kind, &owner.name, &owner.home)?.is_some() || !read.expunged(owner)? {
                 return Ok(());
@@ -426,18 +505,19 @@ impl Archiver {
             if change.writer != ARCHIVE_WRITER {
                 return Ok(());
             }
-            Stage::Deleted { at: change.at }
+            Some(change.at)
         };
         // An orphan's owner ended no earlier than the record was written, and was archived a week
         // after that end at the soonest, so the record's own write stands in for the end: it is
         // due already.
         let Some(written) = read.last_change(id)? else { return Ok(()) };
-        self.candidates.insert(identity.clone(), Candidate { identity, ended_at: written.at, stage });
+        self.insert(identity, Times { ended_at: written.at, deleted_at });
         Ok(())
     }
 
     fn scan(&mut self, read: &mut Read<'_>) -> Result<(), ArchiveError> {
         for (code, kind) in &self.kinds.kinds {
+            let candidates = self.candidates.entry(*code).or_default();
             let mut after = None;
             loop {
                 let ids = read.identity_page(&self.home, *code, after, MAX_PAGE)?;
@@ -447,14 +527,14 @@ impl Archiver {
                     let Some((identity, seq)) = read.identity(id)? else { continue };
                     match (kind.ended)(read, id, &kind.ends)? {
                         Status::Ended(ended_at) => {
-                            self.candidates.insert(identity.clone(), Candidate { identity, ended_at, stage: Stage::Ended });
+                            candidates.insert(&identity.name, Times { ended_at, deleted_at: None });
                         }
                         // A deleted resource is the archive's when its last entry is the archive's delete.
                         Status::Absent => {
                             let Some(entry) = read.changes(id, seq.saturating_sub(1), 1)?.pop() else { continue };
                             let change = change_of(read, &entry)?;
-                            if let Some(stage) = archived_delete(&entry, &change) {
-                                self.candidates.insert(identity.clone(), Candidate { identity, ended_at: change.at, stage });
+                            if archived_delete(&entry, &change) {
+                                candidates.insert(&identity.name, Times { ended_at: change.at, deleted_at: Some(change.at) });
                             }
                         }
                         Status::Live => {}
@@ -473,7 +553,7 @@ impl Archiver {
                 for id in ids {
                     let Some((identity, _)) = read.identity(id)? else { continue };
                     let owned = Identity { kind: owner, ..identity.clone() };
-                    self.consider_companion(read, id, identity, &owned)?;
+                    self.consider_companion(read, id, &identity, &owned)?;
                 }
             }
         }
@@ -483,47 +563,79 @@ impl Archiver {
     fn follow(&mut self, entry: &Event, change: &ChangeHeader) {
         if entry.cause == Cause::Expunge {
             if let Some(expunged) = &entry.effect.expunged {
-                self.candidates.remove(expunged);
+                self.remove(expunged);
             }
             return;
         }
         let identity = entry.identity();
         let Ok(kind) = self.kinds.get(entry.kind) else {
             // An orphaned companion the archive took in moves on as its own deletes it.
-            if let (Some(candidate), Some(stage)) = (self.candidates.get_mut(&identity), archived_delete(entry, change)) {
-                candidate.stage = stage;
+            if let Some(times) = self.times(&identity).filter(|_| archived_delete(entry, change)) {
+                self.insert(&identity, Times { deleted_at: Some(change.at), ..times });
             }
             return;
         };
         match &entry.cause {
             Cause::Edge { to, .. } if kind.ends.contains(to) => {
-                self.candidates.insert(identity.clone(), Candidate { identity, ended_at: change.at, stage: Stage::Ended });
+                self.insert(&identity, Times { ended_at: change.at, deleted_at: None });
             }
-            Cause::Delete => match archived_delete(entry, change) {
-                Some(stage) => {
-                    let ended_at = self.candidates.get(&identity).map_or(change.at, |candidate| candidate.ended_at);
-                    self.candidates.insert(identity.clone(), Candidate { identity, ended_at, stage });
-                }
-                // A delete the archive did not write: nothing was shipped, so nothing is expunged.
-                None => {
-                    self.candidates.remove(&identity);
-                }
-            },
+            Cause::Delete if archived_delete(entry, change) => {
+                let ended_at = self.times(&identity).map_or(change.at, |times| times.ended_at);
+                self.insert(&identity, Times { ended_at, deleted_at: Some(change.at) });
+            }
+            // A delete the archive did not write: nothing was shipped, so nothing is expunged.
+            Cause::Delete => self.remove(&identity),
             _ => {}
         }
     }
 
-    /// What is due at `now`: ships seven days after the end, and expunges `grace_micros` after the
-    /// delete, so followers have applied the delete before the expunge raises the resume floor.
+    /// What is due at `now`, of each kind in the order it fell due: ships seven days after the end,
+    /// and expunges `grace_micros` after the delete, so followers have applied the delete before
+    /// the expunge raises the resume floor.
     pub fn due(&self, now: Timestamp, grace_micros: i64) -> Vec<Due> {
+        let mut due = Vec::new();
+        for (kind, candidates) in &self.candidates {
+            due.extend(candidates.past_due(now, 0).map(|(_, name)| Due::Ship(self.identity(*kind, name))));
+            let deleted = candidates.deleted.iter().take_while(|(at, _)| now >= at.saturating_add(grace_micros));
+            due.extend(deleted.map(|(_, name)| Due::Expunge(self.identity(*kind, name))));
+        }
+        due
+    }
+
+    /// The ended resources still here `overdue_micros` or longer after they fell due to ship, the
+    /// longest overdue first.
+    pub fn overdue(&self, now: Timestamp, overdue_micros: i64) -> Vec<Candidate> {
+        let mut overdue: Vec<Candidate> = self
+            .candidates
+            .iter()
+            .flat_map(|(kind, candidates)| {
+                candidates.past_due(now, overdue_micros).map(|(ended_at, name)| Candidate {
+                    identity: self.identity(*kind, name),
+                    ended_at: *ended_at,
+                    stage: Stage::Ended,
+                })
+            })
+            .collect();
+        overdue.sort_by_key(|candidate| candidate.ended_at);
+        overdue
+    }
+
+    /// The first time after `now` that a candidate falls due to ship, has been due for
+    /// `overdue_micros`, or falls due to expunge. Those further off than the first of each are not looked at.
+    pub fn next_due(&self, now: Timestamp, grace_micros: i64, overdue_micros: i64) -> Option<Timestamp> {
+        let after =
+            |order: &BTreeSet<(Timestamp, Arc<str>)>, wait: i64| order.iter().map(|(at, _)| at.saturating_add(wait)).find(|at| *at > now);
         self.candidates
             .values()
-            .filter_map(|candidate| match &candidate.stage {
-                Stage::Ended if now >= candidate.due() => Some(Due::Ship(candidate.identity.clone())),
-                Stage::Deleted { at } if now >= at.saturating_add(grace_micros) => Some(Due::Expunge(candidate.identity.clone())),
-                _ => None,
+            .flat_map(|candidates| {
+                [
+                    after(&candidates.ended, ARCHIVE_AFTER_MICROS),
+                    after(&candidates.ended, ARCHIVE_AFTER_MICROS.saturating_add(overdue_micros)),
+                    after(&candidates.deleted, grace_micros),
+                ]
             })
-            .collect()
+            .flatten()
+            .min()
     }
 
     /// The bundle of an ended resource: its snapshot and every entry of its history. A candidate
@@ -532,7 +644,7 @@ impl Archiver {
     pub fn prepare(&mut self, store: &mut Store, identity: &Identity) -> Result<Prepared, ArchiveError> {
         let prepared = self.bundle(store, identity)?;
         if matches!(prepared, Prepared::Gone) {
-            self.candidates.remove(identity);
+            self.remove(identity);
         }
         Ok(prepared)
     }
@@ -661,8 +773,8 @@ fn change_of(read: &mut Read<'_>, entry: &Event) -> Result<ChangeHeader, Archive
     read.change(&entry.home, entry.change)?.ok_or_else(|| ArchiveError::Missing(entry.identity()))
 }
 
-/// The stage of a resource whose `entry`, of `change`, is the archive's delete of it. A delete
-/// written by another writer is not the archive's.
-fn archived_delete(entry: &Event, change: &ChangeHeader) -> Option<Stage> {
-    (entry.cause == Cause::Delete && change.writer == ARCHIVE_WRITER).then_some(Stage::Deleted { at: change.at })
+/// Whether `entry`, of `change`, is the archive's delete of its resource. A delete written by
+/// another writer is not the archive's.
+fn archived_delete(entry: &Event, change: &ChangeHeader) -> bool {
+    entry.cause == Cause::Delete && change.writer == ARCHIVE_WRITER
 }

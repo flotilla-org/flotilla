@@ -101,9 +101,14 @@ fn any_byte_stream_carries_a_connection_and_is_opened_again() {
 
 /// What the daemon sends to say that a channel's first view drives.
 fn controller(channel: u32) -> PacketFrame {
+    role_of(channel, ChannelRole::Controller)
+}
+
+/// What the daemon sends to say what a channel's first view does.
+fn role_of(channel: u32, role: ChannelRole) -> PacketFrame {
     let state = cleat_protocol::packet::RoleState {
         clipboard_writes: false,
-        role: ChannelRole::Controller,
+        role,
         controller: None,
         denial_reason: None,
         participants: Vec::new(),
@@ -113,6 +118,75 @@ fn controller(channel: u32) -> PacketFrame {
         limited: false,
     };
     PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_ROLE, &state).unwrap()
+}
+
+/// What each read was given room for, and what it returned.
+type Reads = Arc<Mutex<Vec<(usize, usize)>>>;
+
+/// [`Pipes`] of which the near end's reads are recorded.
+struct Recorded(Pipes, Reads);
+
+impl Open for Recorded {
+    fn kind(&self) -> &'static str {
+        "recorded pipes"
+    }
+
+    fn open(&self) -> Result<ByteStream, String> {
+        struct Recording(Box<dyn Read + Send>, Reads);
+        impl Read for Recording {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let read = self.0.read(buffer)?;
+                self.1.lock().unwrap().push((buffer.len(), read));
+                Ok(read)
+            }
+        }
+        let stream = self.0.open()?;
+        Ok(ByteStream { reader: Box::new(Recording(stream.reader, Arc::clone(&self.1))), ..stream })
+    }
+}
+
+// Behaviour: what a terminal prints at once is read in large pieces, and the connection waits for
+// what comes after it with a small buffer again.
+#[test]
+fn a_burst_is_read_in_large_pieces_and_waited_for_in_a_small_one() {
+    let (far, streams) = mpsc::channel();
+    let (wake, woken) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    let wake: WakeFn = Arc::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    });
+    let reads = Reads::default();
+    let connection = Connection::open(Box::new(Recorded(Pipes { far, refuse: AtomicU32::new(0) }, Arc::clone(&reads))), Vec::new(), wake);
+    let geometry = TerminalResizeEvent { cols: 80, rows: 24, cell_width_px: 9.0, cell_height_px: 18.0 };
+    let channel = connection
+        .act(|client| client.attach("alpha".into(), AttachmentIdentity::default(), Some((geometry, ChannelRole::Controller))))
+        .unwrap();
+    let (mut reader, mut writer) = streams.recv_timeout(SOON).unwrap();
+    accept(&mut reader, &mut writer);
+    let mut tell = |role: ChannelRole, printed: usize| {
+        let mut bytes = Vec::new();
+        // Of a type this build does not know, which a client passes over.
+        PacketFrame { channel, msg_type: 250, payload: vec![b'x'; printed] }.write(&mut bytes).unwrap();
+        cleat_protocol::packet::ViewFrame::wrap(0, &role_of(channel, role)).unwrap().write(&mut bytes).unwrap();
+        writer.write_all(&bytes).unwrap();
+        while connection.read(|client| client.role(channel, 0) != Some(role)) {
+            woken.recv_timeout(SOON).unwrap();
+        }
+    };
+    tell(ChannelRole::Controller, 1 << 20);
+    let burst = std::mem::take(&mut *reads.lock().unwrap());
+    // The burst's last read may have been filled by just what was left; this one is not.
+    tell(ChannelRole::Watcher, 0);
+    reads.lock().unwrap().clear();
+    tell(ChannelRole::Controller, 0);
+
+    let largest = burst.iter().map(|(_, read)| *read).max().unwrap();
+    assert!(largest > 32 * 1024, "the largest read of a burst: {largest} bytes");
+    let waited = reads.lock().unwrap()[0].0;
+    assert!(waited <= 4 * 1024, "an idle connection waits with {waited} bytes");
+    let stop = std::thread::spawn(move || connection.shutdown());
+    drop((reader, writer, streams));
+    stop.join().unwrap();
 }
 
 // Many threads type at once, more than a pipe holds before it is read.

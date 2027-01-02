@@ -44,7 +44,7 @@ impl CursorCodingAgent {
                 url.push_str(&urlencoding::encode(c));
             }
 
-            let request = super::REQUEST_FACTORY
+            let request = rigging_tls::client()
                 .get(&url)
                 .basic_auth(api_key, None::<&str>)
                 .build()

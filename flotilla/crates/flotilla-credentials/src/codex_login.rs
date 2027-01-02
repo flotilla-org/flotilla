@@ -219,7 +219,6 @@ pub struct CodexLoginRefreshers {
     clock: Arc<dyn Clock>,
     rotated: mpsc::UnboundedSender<PathBuf>,
     running: BTreeMap<PathBuf, Running>,
-    _client_held: Option<rigging_alloc::held::Claim>,
 }
 
 /// A refresher at work. Dropped, it ends at its next wait.
@@ -233,9 +232,8 @@ impl CodexLoginRefreshers {
     /// an operator wrote it. Each refresh's endpoint is chosen as codex-rs chooses it, from the
     /// login and the same `CODEX_REFRESH_TOKEN_URL_OVERRIDE` and `CODEX_APP_SERVER_LOGIN_CLIENT_ID`.
     pub fn new(env: &dyn EnvVars, rotated: mpsc::UnboundedSender<PathBuf>) -> Self {
-        let (http, held) = rigging_alloc::held::made("Codex token client", || Arc::new(ReqwestHttpClient::new()));
-        let refresher = Arc::new(RealCodexTokenRefresher { http });
-        Self { _client_held: Some(held), ..Self::new_with_refresher(env, refresher, Arc::new(SystemClock), rotated) }
+        let refresher = Arc::new(RealCodexTokenRefresher { http: Arc::new(ReqwestHttpClient::new()) });
+        Self::new_with_refresher(env, refresher, Arc::new(SystemClock), rotated)
     }
 
     fn new_with_refresher(
@@ -244,7 +242,7 @@ impl CodexLoginRefreshers {
         clock: Arc<dyn Clock>,
         rotated: mpsc::UnboundedSender<PathBuf>,
     ) -> Self {
-        Self { endpoints: TokenEndpoints::from_env(env), refresher, clock, rotated, running: BTreeMap::new(), _client_held: None }
+        Self { endpoints: TokenEndpoints::from_env(env), refresher, clock, rotated, running: BTreeMap::new() }
     }
 
     /// Refreshes `files` and no other from here on. A refresher whose file is not among them has

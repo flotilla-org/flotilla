@@ -38,6 +38,11 @@ const CONNECTION_WINDOW: u32 = 32 << 20;
 /// How much of one request's body a client holds that its socket has not taken; hyper's default is
 /// 1 MiB. The socket takes more as soon as it has room, so it need not hold a round trip's worth.
 const SEND_BUFFER: usize = 256 << 10;
+/// The largest frame a client takes; HTTP/2's default is 16 KiB. What has arrived and is not read yet is
+/// held as one entry a frame, in a list that keeps its greatest length while the connection lasts: a
+/// file's range, which comes faster than it is read, makes a quarter as many entries of this size. A
+/// larger frame holds up the other streams for longer on a slow link: this is 50 ms at 10 Mbit/s.
+const MAX_FRAME: u32 = 64 << 10;
 
 /// An HTTP/2 client on `stream`. Both ends send keepalive pings every 15
 /// seconds with a 30-second acknowledgement deadline, idle links included.
@@ -52,6 +57,7 @@ where
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(CONNECTION_WINDOW)
         .max_send_buf_size(SEND_BUFFER)
+        .max_frame_size(MAX_FRAME)
         .timer(TokioTimer::new())
         .keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(30))

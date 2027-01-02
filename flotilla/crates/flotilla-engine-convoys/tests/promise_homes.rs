@@ -305,7 +305,7 @@ async fn a_later_builds_kept_promise_is_archived_and_read_back() {
     later.finish();
     let mut store = store.lock().expect("store");
     archiver.refresh(&mut store).expect("refresh");
-    assert_eq!(archiver.candidates().map(|due| (&due.identity, due.ended_at)).collect::<Vec<_>>(), [(&identity, Timestamp(7))]);
+    assert_eq!(archiver.candidates().map(|due| (due.identity, due.ended_at)).collect::<Vec<_>>(), [(identity.clone(), Timestamp(7))]);
     let Prepared::Ready { bundle, version, .. } = archiver.prepare(&mut store, &identity).expect("prepare") else {
         panic!("a kept promise is ready")
     };

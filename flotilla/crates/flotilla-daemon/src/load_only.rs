@@ -164,7 +164,7 @@ fn own_config(scratch: &Path, state_dir: &Path) -> Result<Arc<ConfigStore>, Stri
 fn refusing() -> DiscoveryRuntime {
     let refuses = Arc::new(Refuses);
     let mut factories = FactoryRegistry::with_http_client(Arc::clone(&refuses) as Arc<dyn HttpClient>);
-    // These make HTTP clients of their own.
+    // These send through the process's own HTTP client.
     factories.cloud_agents.clear();
     factories.ai_utilities.clear();
     DiscoveryRuntime::builder()

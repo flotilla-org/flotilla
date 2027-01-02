@@ -536,21 +536,21 @@ async fn a_running_container_that_seems_to_lack_a_declared_adapter_is_taken_up()
     assert!(daemon.environment_registry_for_environment(&orphaned_id).is_none());
 }
 
-/// A vessel's commands, of which `git` never ends while `hangs`. Stands in for the container's
+/// A vessel's commands, of which the one that finds `codex` never ends while `hangs`. Stands in for the container's
 /// process boundary.
-struct HangingGit {
+struct HangingCodex {
     inner: DiscoveryMockRunner,
     hangs: AtomicBool,
 }
 
 #[async_trait]
-impl CommandRunner for HangingGit {
+impl CommandRunner for HangingCodex {
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
         self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
     }
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        if cmd == "git" && self.hangs.load(Ordering::SeqCst) {
+        if args.last() == Some(&"codex") && self.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         self.inner.run_output(cmd, args, cwd, label).await
@@ -573,19 +573,20 @@ async fn a_tool_that_had_not_answered_is_added_by_the_pass_after_it_does() {
     let config = Arc::new(ConfigStore::with_base(config_base));
     let pool = Arc::new(flotilla_discovery_testkit::FakeTerminalPool::always_running());
     let mut discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_terminal_pool(pool));
-    discovery.host_detectors = flotilla_discovery_testkit::fake_discovery(false).host_detectors;
-    discovery.factories.vcs.push(Box::new(flotilla_vcs::factory::GitVcsFactory));
+    discovery.host_detectors = Arc::new(flotilla_discovery::detectors::default_host_detectors());
     let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, HostName::new("udder")).await;
     let env_id = EnvironmentId::new("env-late-tool");
     create_ready_docker_environment(&daemon, env_id.as_str(), "test-interior", BTreeSet::new()).await;
-    let git = Arc::new(HangingGit {
-        inner: DiscoveryMockRunner::builder().on_run("git", &["--version"], Ok("git version 2.43.0".into())).build(),
+    let codex = Arc::new(HangingCodex {
+        inner: DiscoveryMockRunner::builder()
+            .on_run("sh", &["-c", "command -v \"$1\"", "flotilla-binary-discovery", "codex"], Ok("/tools/codex".into()))
+            .build(),
         hangs: AtomicBool::new(true),
     });
     let handle = Arc::new(TestInteriorEnvironment {
         id: env_id.clone(),
         image: ImageId::new("contained-image"),
-        runner: Arc::clone(&git) as Arc<dyn CommandRunner>,
+        runner: Arc::clone(&codex) as Arc<dyn CommandRunner>,
         env_vars: HashMap::new(),
         destroyed: Arc::new(AtomicBool::new(false)),
     }) as EnvironmentHandle;
@@ -600,17 +601,17 @@ async fn a_tool_that_had_not_answered_is_added_by_the_pass_after_it_does() {
     let held = || {
         let registry = daemon.environment_registry_for_environment(&env_id).expect("taken up");
         let known = daemon.environment_manager().provisioned_environment(&env_id).expect("taken up");
-        (registry.terminal_pools.len(), registry.vcs.len(), known.env_bag.is_unanswered("git"))
+        (registry.terminal_pools.len(), registry.agent_adapters.ids().count(), known.env_bag.is_unanswered("codex"))
     };
 
     // Each pass reports only that the vessel's agent is not ready.
     for _ in 0..2 {
         let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
-        assert_eq!(held(), (1, 0, true), "its sessions, and git not known yet");
+        assert_eq!(held(), (1, 0, true), "its sessions, and Codex not known yet");
     }
-    git.hangs.store(false, Ordering::SeqCst);
+    codex.hangs.store(false, Ordering::SeqCst);
     let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
-    assert_eq!(held(), (1, 1, false), "git beside its sessions");
+    assert_eq!(held(), (1, 1, false), "Codex beside its sessions");
 }
 
 // An environment its provider tells of, as one whose agent its supervision restored, is looked at on

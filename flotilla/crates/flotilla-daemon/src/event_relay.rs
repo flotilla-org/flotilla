@@ -210,7 +210,7 @@ impl HttpRelayConnector {
         if config.install_id.is_empty() || config.install_id.contains('/') {
             return Err("invalid relay install id".into());
         }
-        Ok(Self { endpoint, config, client: reqwest::Client::new() })
+        Ok(Self { endpoint, config, client: rigging_tls::client() })
     }
 
     fn stream_url(&self, cursor: u64) -> Result<url::Url, String> {

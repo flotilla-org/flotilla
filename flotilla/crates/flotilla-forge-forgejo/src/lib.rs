@@ -96,13 +96,11 @@ impl ForgejoIssueProviderConfig {
 
 pub struct ForgejoClient {
     pub http: Arc<dyn HttpClient>,
-    client: reqwest::Client,
     pub config: ForgejoIssueProviderConfig,
 }
 impl ForgejoClient {
     pub fn new(http: Arc<dyn HttpClient>, config: ForgejoIssueProviderConfig) -> Self {
-        let client = rigging_tls::client_builder().build().expect("build Forgejo request client");
-        Self { http, client, config }
+        Self { http, config }
     }
     fn issue_request(&self, path: &str, query: &[(&str, String)]) -> Result<reqwest::Request, String> {
         let mut url = format!("{}/{}", self.config.api_base_url.trim_end_matches('/'), path.trim_start_matches('/'));
@@ -115,7 +113,7 @@ impl ForgejoClient {
             url.push('?');
             url.push_str(&query);
         }
-        self.client
+        rigging_tls::client()
             .get(url)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::AUTHORIZATION, format!("token {}", self.config.auth.token))
@@ -157,8 +155,7 @@ impl ForgejoClient {
                     .join("&"),
             );
         }
-        let mut request = self
-            .client
+        let mut request = rigging_tls::client()
             .request(method, url)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::AUTHORIZATION, format!("token {}", self.config.auth.token));

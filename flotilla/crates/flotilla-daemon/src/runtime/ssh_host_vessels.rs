@@ -538,7 +538,7 @@ impl VesselAgents for SshVesselAgents {
             warn!(host = %profile.environment_id, unanswered = %unanswered.join("; "), "commands gave no answer while a vessel's tools were detected");
         }
         let root = ExecutionEnvironmentPath::new(&profile.provisioning.repo_default_dir);
-        Ok(Arc::new(discovery.factories.probe_all(&bag, config, &root, runner).await))
+        Ok(Arc::new(discovery.factories.probe_vessel(&bag, config, &root, runner).await))
     }
 }
 

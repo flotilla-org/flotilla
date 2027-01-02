@@ -97,7 +97,7 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
 
     let mut archiver = Archiver::new(HOME, kinds());
     archiver.refresh(&mut store).expect("refresh");
-    let candidates: Vec<_> = archiver.candidates().cloned().collect();
+    let candidates: Vec<_> = archiver.candidates().collect();
     assert_eq!(candidates.len(), 1, "only the dropped message: {candidates:?}");
     assert_eq!((candidates[0].identity.clone(), candidates[0].ended_at), (identity(&dropped), DROPPED_AT));
     let due = DROPPED_AT.saturating_add(ARCHIVE_AFTER_MICROS);
@@ -127,7 +127,7 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
     assert!(matches!(archiver.prepare(&mut store, &identity(&dropped)).expect("prepare"), Prepared::Gone));
     assert_eq!(archiver.candidates().count(), 0, "a candidate no longer stored at its end is dropped");
     archiver.refresh(&mut store).expect("refresh");
-    assert_eq!(archiver.candidates().next().map(|candidate| &candidate.stage), Some(&Stage::Deleted { at: deleted_at }));
+    assert_eq!(archiver.candidates().next().map(|candidate| candidate.stage), Some(Stage::Deleted { at: deleted_at }));
     assert!(archiver.due(Timestamp(deleted_at.0 + GRACE - 1), GRACE).is_empty(), "the expunge waits a pass");
     assert!(!follow(&mut store, &mut follower, Some(cursor)), "the delete is tailed");
     assert!(is_archived(&mut follower, &dropped), "the follower reads the archive's delete");
@@ -167,6 +167,50 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
         assert!(is_archived(host, &dropped), "its tombstone says it was archived");
         assert!(!is_archived(host, &open), "an open message was not");
         assert!(!is_archived(host, &name("never")), "nor one never written");
+    }
+}
+
+// What is due comes in the order it ended, whatever the names say, at the startup scan and as the log
+// is followed; the archiver says when to look next, and what it has been too long over.
+#[tokio::test]
+async fn what_is_due_comes_in_the_order_it_ended() {
+    const LATE: i64 = 1_000;
+    let shared = Arc::new(StoreHandle::new(store(HOME)));
+    let messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(shared.clone())).expect("message home");
+    let mut world = MemoryMessageWorld::default();
+    world.binding.put(&Ref::new(inbox().as_str()), InboxBinding::Unbound { since: Timestamp(0) });
+    let mut followed = Archiver::new(HOME, kinds());
+    followed.refresh(&mut shared.lock().expect("store")).expect("refresh");
+    assert_eq!(followed.next_due(Timestamp(0), GRACE, LATE), None, "nothing has ended");
+
+    let ended = [(name("a"), Timestamp(300)), (name("b"), Timestamp(100)), (name("c"), Timestamp(200))];
+    for (name, at) in &ended {
+        messages.create(name, spec(), &world, Timestamp(1)).expect("create");
+        messages.apply(name, DropMessage { reason: DropReason::Undeliverable }, &world, *at).expect("drop");
+    }
+    let mut store = shared.lock().expect("store");
+    followed.refresh(&mut store).expect("refresh");
+    let mut scanned = Archiver::new(HOME, kinds());
+    scanned.refresh(&mut store).expect("startup scan");
+    let [a, b, c] = ended.map(|(name, _)| identity(&name));
+    let due = |ended_at: i64| Timestamp(ended_at).saturating_add(ARCHIVE_AFTER_MICROS);
+    let late = |archiver: &Archiver, now| archiver.overdue(now, LATE).into_iter().map(|late| late.identity).collect::<Vec<_>>();
+    for archiver in [&mut followed, &mut scanned] {
+        assert_eq!(archiver.due(due(200), GRACE), [Due::Ship(b.clone()), Due::Ship(c.clone())]);
+        assert_eq!(archiver.next_due(Timestamp(0), GRACE, LATE), Some(due(100)), "the first to ship");
+        assert_eq!(archiver.next_due(due(200), GRACE, LATE), Some(due(300)), "the next to ship");
+        assert_eq!(archiver.next_due(due(300), GRACE, LATE), Some(due(100 + LATE)), "the first to be late");
+        assert_eq!(late(archiver, due(99 + LATE)), []);
+        assert_eq!(late(archiver, due(300 + LATE)), [b.clone(), c.clone(), a.clone()]);
+    }
+
+    let deleted_at = due(400);
+    let Prepared::Ready { version, .. } = followed.prepare(&mut store, &b).expect("prepare") else { panic!("an ended message is ready") };
+    followed.delete(&mut store, &b, version, deleted_at).expect("delete");
+    for archiver in [&mut followed, &mut scanned] {
+        archiver.refresh(&mut store).expect("refresh");
+        assert_eq!(late(archiver, due(300 + LATE)), [c.clone(), a.clone()], "one that has shipped is not late");
+        assert_eq!(archiver.next_due(due(300 + LATE), GRACE, LATE), Some(deleted_at.saturating_add(GRACE)), "and is next expunged");
     }
 }
 
