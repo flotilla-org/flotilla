@@ -31,7 +31,8 @@ const LENGTH: usize = 4;
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Ask {
     /// Stay connected as a home that accepts these keys, to be told who wants it.
-    /// [`Answer::Told`] answers it.
+    /// [`Answer::Told`] answers it. For a caller that is no home [`Answer::NotApproved`]
+    /// does, and `Told` once it is one, when it asks again.
     Home(BTreeSet<Fingerprint>),
     /// Which of these homes are connected and accept the caller, now and at each change.
     Watch(BTreeSet<Fingerprint>),
@@ -39,6 +40,12 @@ pub enum Ask {
     Reach(Fingerprint),
     /// A stream to whoever a [`Answer::Wanted`] was about.
     Take(u64),
+}
+
+impl Ask {
+    pub fn write(&self) -> Vec<u8> {
+        write(self)
+    }
 }
 
 /// What a home says on its [`Ask::Home`] connection. [`Answer::Told`] answers each.
@@ -58,6 +65,10 @@ pub enum Answer {
     Wanted { ticket: u64 },
     /// Those of a watch's homes that are connected and accept its key.
     Connected(BTreeSet<Fingerprint>),
+    /// Instead of that, while every one of a watch's homes is connected and none accepts
+    /// its key. Or the fleet has no such home as the caller. The connection stays, to
+    /// say when that changes.
+    NotApproved,
     /// The last thing said before the hub closes the connection.
     Refused(Refused),
 }
@@ -65,8 +76,7 @@ pub enum Answer {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Refused {
-    /// The home that was asked for is connected and doesn't accept the key. For a
-    /// watch it is every one it names, and for a home that the fleet has no such home.
+    /// The home that was asked for is connected and doesn't accept the key.
     NotApproved,
     /// It isn't known whether that home would accept the key.
     NotConnected,

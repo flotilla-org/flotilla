@@ -16,8 +16,8 @@ use crate::{
 pub const MAX_EACH: usize = 64;
 /// The most a whole place may have of those.
 const MAX_ALL: usize = 1024;
-/// The most watches of one key, and of a whole place, for keys that no connected
-/// home accepts. They wait for a home that may. One more closes the oldest.
+/// The most watches, and machines waiting to be made a home, of one key and of a
+/// whole place, for keys that no connected home accepts. One more closes the oldest.
 pub const MAX_UNKNOWN_EACH: usize = 4;
 pub const MAX_UNKNOWN: usize = 64;
 /// The most callers that haven't yet proven a key and said what they want. One
@@ -46,6 +46,8 @@ enum Doing {
     Greeting([u8; 32]),
     Proving(Challenge),
     Asking(Fingerprint),
+    /// It would be a home, and nobody has said that it is one.
+    NoHome(Fingerprint),
     Home {
         by: Fingerprint,
         accepts: BTreeSet<Fingerprint>,
@@ -56,6 +58,8 @@ enum Doing {
         by: Fingerprint,
         /// Each with whether it was last said to be connected and to accept this key.
         machines: BTreeMap<Fingerprint, bool>,
+        /// Whether it was last told [`Answer::NotApproved`].
+        refused: bool,
         unheard: bool,
     },
     Reaching(Pair, u64),
@@ -84,9 +88,13 @@ pub enum Standing<C> {
     Home {
         by: Fingerprint,
     },
+    NoHome {
+        by: Fingerprint,
+    },
     Watch {
         by: Fingerprint,
         machines: BTreeMap<Fingerprint, bool>,
+        refused: bool,
         unheard: bool,
     },
     Reaching {
@@ -105,7 +113,7 @@ impl Doing {
     /// The key it is counted to.
     fn counted(&self) -> Option<&Fingerprint> {
         match self {
-            Self::Watch { by, .. } => Some(by),
+            Self::NoHome(by) | Self::Watch { by, .. } => Some(by),
             Self::Reaching(pair, _) | Self::Joined(pair, true) => Some(&pair.from),
             _ => None,
         }
@@ -114,7 +122,7 @@ impl Doing {
     fn by(&self) -> Option<&Fingerprint> {
         match self {
             Self::Greeting(_) | Self::Proving(_) => None,
-            Self::Asking(by) | Self::Home { by, .. } | Self::Watch { by, .. } => Some(by),
+            Self::Asking(by) | Self::NoHome(by) | Self::Home { by, .. } | Self::Watch { by, .. } => Some(by),
             Self::Reaching(pair, _) | Self::Joined(pair, true) => Some(&pair.from),
             Self::Joined(pair, false) => Some(&pair.to),
         }
@@ -151,7 +159,8 @@ impl<C: Copy + Ord> Place<C> {
                     };
                     Doing::Home { by, accepts, unheard: VecDeque::new() }
                 }
-                Standing::Watch { by, machines, unheard } => Doing::Watch { by, machines, unheard },
+                Standing::NoHome { by } => Doing::NoHome(by),
+                Standing::Watch { by, machines, refused, unheard } => Doing::Watch { by, machines, refused, unheard },
                 Standing::Reaching { pair, ticket } => {
                     self.next_ticket = self.next_ticket.max(ticket + 1);
                     Doing::Reaching(pair, ticket)
@@ -172,7 +181,10 @@ impl<C: Copy + Ord> Place<C> {
         Some(match self.connections.get(&connection)? {
             Doing::Greeting(_) | Doing::Proving(_) | Doing::Asking(_) => return None,
             Doing::Home { by, .. } => Standing::Home { by: by.clone() },
-            Doing::Watch { by, machines, unheard } => Standing::Watch { by: by.clone(), machines: machines.clone(), unheard: *unheard },
+            Doing::NoHome(by) => Standing::NoHome { by: by.clone() },
+            Doing::Watch { by, machines, refused, unheard } => {
+                Standing::Watch { by: by.clone(), machines: machines.clone(), refused: *refused, unheard: *unheard }
+            }
             Doing::Reaching(pair, ticket) => Standing::Reaching { pair: pair.clone(), ticket: *ticket },
             Doing::Joined(pair, asked) => {
                 let (other, ended) = self.joins.standing(connection)?;
@@ -257,6 +269,14 @@ impl<C: Copy + Ord> Place<C> {
                 let by = by.clone();
                 self.asked(from, by, read(message)?)
             }
+            Doing::NoHome(_) if message == HEARD => Ok(Vec::new()),
+            Doing::NoHome(by) => {
+                let by = by.clone();
+                match read(message)? {
+                    ask @ Ask::Home(_) if self.homes.contains(&by) => self.asked(from, by, ask),
+                    _ => Err(NotUnderstood),
+                }
+            }
             Doing::Home { unheard, .. } if message == HEARD => {
                 unheard.pop_front();
                 Ok(Vec::new())
@@ -276,7 +296,15 @@ impl<C: Copy + Ord> Place<C> {
 
     fn asked(&mut self, from: C, by: Fingerprint, ask: Ask) -> Result<Vec<Act<C>>, NotUnderstood> {
         match ask {
-            Ask::Home(_) if !self.homes.contains(&by) => Ok(self.refuse(from, Refused::NotApproved)),
+            Ask::Home(_) if !self.homes.contains(&by) => {
+                if self.too_many(&by) {
+                    return Ok(self.refuse(from, Refused::TooMany));
+                }
+                let crowded = if self.known(&by) { Vec::new() } else { self.make_room(&by) };
+                let log = Act::Log(Event::Refused { key: (&by).into(), why: Refused::NotApproved });
+                self.connections.insert(from, Doing::NoHome(by));
+                Ok([crowded, vec![Act::Keep(from), Act::Say(from, Answer::NotApproved.write()), log]].concat())
+            }
             Ask::Home(accepts) if accepts.len() > MAX_KEYS => Ok(self.refuse(from, Refused::TooMany)),
             Ask::Home(accepts) => Ok(self.home(from, by, accepts)),
             Ask::Take(ticket) => Ok(self.take(from, by, ticket)),
@@ -292,7 +320,7 @@ impl<C: Copy + Ord> Place<C> {
                 let log = Act::Log(Event::Connected { key: (&by).into(), role });
                 let crowded = if known { Vec::new() } else { self.make_room(&by) };
                 let machines = machines.into_iter().map(|machine| (machine, false)).collect();
-                self.connections.insert(from, Doing::Watch { by, machines, unheard: false });
+                self.connections.insert(from, Doing::Watch { by, machines, refused: false, unheard: false });
                 // The first list is told whatever it is.
                 Ok([crowded, vec![log], self.tell_watch(from)].concat())
             }
@@ -366,6 +394,10 @@ impl<C: Copy + Ord> Place<C> {
             Tell::AddHome(key) => {
                 acts.push(Act::Store(Kept::Home(key.clone())));
                 acts.push(Act::Log(Event::HomeAdded { key: (&key).into(), by: (&by).into() }));
+                acts.extend(self.connections.iter().filter_map(|(waiting, doing)| match doing {
+                    Doing::NoHome(by) if *by == key => Some(Act::Say(*waiting, Answer::Told.write())),
+                    _ => None,
+                }));
                 self.homes.insert(key);
             }
         }
@@ -405,14 +437,14 @@ impl<C: Copy + Ord> Place<C> {
         self.connections.values().any(|doing| matches!(doing, Doing::Home { accepts, .. } if accepts.contains(key)))
     }
 
-    /// Closes the oldest watches of keys that nobody here accepts, if there are
+    /// Closes the oldest that waits with a key that nobody here accepts, if there are
     /// too many for one more of `by`.
     fn make_room(&mut self, by: &Fingerprint) -> Vec<Act<C>> {
         let unknown: Vec<(C, bool)> = self
             .connections
             .iter()
             .filter_map(|(connection, doing)| match doing {
-                Doing::Watch { by: key, .. } if !self.known(key) => Some((*connection, key == by)),
+                Doing::NoHome(key) | Doing::Watch { by: key, .. } if !self.known(key) => Some((*connection, key == by)),
                 _ => None,
             })
             .collect();
@@ -493,22 +525,22 @@ impl<C: Copy + Ord> Place<C> {
 
     /// Tells a watch what has changed, unless it has yet to read what it was last told.
     fn refresh(&mut self, watch: C) -> Vec<Act<C>> {
-        let Some(Doing::Watch { by, machines, unheard }) = self.connections.get(&watch) else { return Vec::new() };
+        let Some(Doing::Watch { by, machines, refused, unheard: false }) = self.connections.get(&watch) else { return Vec::new() };
         let changed = machines.iter().any(|(home, told)| self.standing_with(home, by).unwrap_or(false) != *told);
-        if (changed && !unheard) || self.refused_by_all(by, machines) { self.tell_watch(watch) } else { Vec::new() }
+        if changed || self.refused_by_all(by, machines) != *refused { self.tell_watch(watch) } else { Vec::new() }
     }
 
     fn tell_watch(&mut self, watch: C) -> Vec<Act<C>> {
         let Some(Doing::Watch { by, machines, .. }) = self.connections.get(&watch) else { return Vec::new() };
-        if self.refused_by_all(by, machines) {
-            return self.refuse(watch, Refused::NotApproved);
-        }
+        let all_refuse = self.refused_by_all(by, machines);
+        let log = all_refuse.then(|| Act::Log(Event::Refused { key: by.into(), why: Refused::NotApproved }));
         let now: BTreeMap<_, _> = machines.keys().map(|home| (home.clone(), self.standing_with(home, by).unwrap_or(false))).collect();
-        let connected = now.iter().filter(|(_, accepts)| **accepts).map(|(home, _)| home.clone()).collect();
-        if let Some(Doing::Watch { machines, unheard, .. }) = self.connections.get_mut(&watch) {
-            (*machines, *unheard) = (now, true);
+        let connected = || now.iter().filter(|(_, accepts)| **accepts).map(|(home, _)| home.clone()).collect();
+        let answer = if all_refuse { Answer::NotApproved } else { Answer::Connected(connected()) };
+        if let Some(Doing::Watch { machines, refused, unheard, .. }) = self.connections.get_mut(&watch) {
+            (*machines, *refused, *unheard) = (now, all_refuse, true);
         }
-        vec![Act::Keep(watch), Act::Say(watch, Answer::Connected(connected).write())]
+        [Act::Keep(watch), Act::Say(watch, answer.write())].into_iter().chain(log).collect()
     }
 
     /// Whether `home` accepts `key`, which only it can say, while it is connected.
@@ -704,18 +736,19 @@ mod tests {
     #[test]
     fn a_first_home_adds_the_rest_and_they_reach_each_other() {
         let mut hub = Program::new();
-        let refused = hub.home(CELLAR, [ATTIC]);
-        assert_eq!(hub.refused(refused), Refused::NotApproved);
+        let as_home = Ask::Home(prints([ATTIC]));
+        let cellar = hub.ask(CELLAR, &as_home);
         let attic = hub.home(ATTIC, [CELLAR, IPAD]);
-        let still = hub.home(CELLAR, [ATTIC]);
-        assert_eq!(hub.refused(still), Refused::NotApproved, "that a home accepts a key makes it no home");
+        assert_eq!(hub.answers(cellar), [Answer::NotApproved], "that a home accepts a key makes it no home");
+        hub.say(cellar, HEARD);
         hub.sent.clear();
+        hub.forget();
         hub.tell(attic, &Tell::AddHome(print(CELLAR)));
-        assert_eq!(hub.answers(attic), [Answer::Told]);
+        assert_eq!([attic, cellar].map(|home| hub.answers(home)), [[Answer::Told], [Answer::Told]]);
         assert_eq!(hub.homes, prints([ATTIC, CELLAR]));
-        hub.leave(attic);
-        let cellar = hub.home(CELLAR, [ATTIC]);
-        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
+        hub.say(cellar, HEARD);
+        hub.say(cellar, &as_home.write());
+        assert_eq!(hub.answers(cellar), [Answer::Told]);
         for (from, to, home) in [(IPAD, ATTIC, attic), (CELLAR, ATTIC, attic), (ATTIC, CELLAR, cellar)] {
             let (one, other) = hub.stream(from, to, home);
             let (mut flow, mut far) = (Flow::default(), Flow::default());
@@ -731,8 +764,13 @@ mod tests {
     #[test]
     fn a_device_is_no_home() {
         let (mut hub, attic, _) = Program::lab();
-        let device = hub.home(IPAD, [ATTIC]);
-        assert_eq!(hub.refused(device), Refused::NotApproved);
+        for says in [Ask::Home(prints([ATTIC])).write(), Tell::AddHome(print(IPAD)).write()] {
+            let device = hub.ask(IPAD, &Ask::Home(prints([ATTIC])));
+            assert_eq!(hub.answers(device), [Answer::NotApproved]);
+            hub.say(device, &says);
+            assert_eq!(hub.closed[&device], Why::NotUnderstood);
+        }
+        assert_eq!(hub.homes, prints([ATTIC, CELLAR]));
         let to_device = hub.ask(ATTIC, &Ask::Reach(print(IPAD)));
         assert_eq!(hub.refused(to_device), Refused::NotConnected);
         let asking = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
@@ -770,18 +808,21 @@ mod tests {
         let [alone, both] =
             [&[ATTIC][..], &[ATTIC, CELLAR]].map(|homes| hub.ask(IPAD, &Ask::Watch(homes.iter().map(|home| print(*home)).collect())));
         hub.say(both, HEARD);
+        hub.say(alone, HEARD);
         let waiting = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
         hub.sent.clear();
         hub.log.clear();
         hub.accept(attic, [CELLAR]);
         assert_eq!([&one, &other].map(|end| hub.closed[end]), [Why::TakenOut; 2]);
-        // Also the watch that has yet to read what it was last told.
-        assert_eq!([alone, waiting].map(|connection| hub.refused(connection)), [Refused::NotApproved; 2]);
+        assert_eq!(hub.refused(waiting), Refused::NotApproved);
+        assert_eq!(hub.answers(alone), [Answer::NotApproved]);
+        hub.say(alone, HEARD);
         assert_eq!(hub.answers(both), [Answer::Connected(prints([CELLAR]))]);
         assert!([from_cellar, to_cellar, both].iter().all(|open| !hub.closed.contains_key(open)));
         assert_eq!(hub.log[0], Event::TakenOut { key: short(IPAD), by: short(ATTIC), closed: 2 });
         assert_eq!(hub.answers(attic), [Answer::Told]);
         hub.accept(attic, [CELLAR, IPAD]);
+        assert_eq!(hub.answers(alone), [Answer::Connected(prints([ATTIC]))], "it hears that it may again");
         hub.stream(IPAD, ATTIC, attic);
     }
 
@@ -803,8 +844,10 @@ mod tests {
     fn a_key_isnt_refused_for_a_home_that_cant_be_asked() {
         let (mut hub, attic, cellar) = Program::lab();
         let watch = hub.ask(STRANGER, &Ask::Watch(prints([ATTIC])));
-        assert_eq!(hub.refused(watch), Refused::NotApproved);
+        assert_eq!(hub.answers(watch), [Answer::NotApproved]);
+        hub.say(watch, HEARD);
         hub.leave(attic);
+        assert_eq!(hub.answers(watch), [Answer::Connected(prints([]))], "nobody is there to say so now");
         for who in [IPAD, STRANGER] {
             let stream = hub.ask(who, &Ask::Reach(print(ATTIC)));
             assert_eq!(hub.refused(stream), Refused::NotConnected);
@@ -815,9 +858,10 @@ mod tests {
         let (stranger, ipad) = (hub.next, hub.next - 2);
         let some_off = hub.ask(STRANGER, &Ask::Watch(prints([ATTIC, CELLAR])));
         assert_eq!(hub.answers(some_off), [Answer::Connected(prints([]))], "the attic may know it");
+        hub.say(some_off, HEARD);
         hub.home(ATTIC, [IPAD]);
         assert_eq!(hub.answers(ipad), [Answer::Connected(prints([ATTIC]))]);
-        assert_eq!([stranger, some_off].map(|watch| hub.refused(watch)), [Refused::NotApproved; 2]);
+        assert_eq!([stranger, some_off].map(|watch| hub.answers(watch)), [[Answer::NotApproved], [Answer::NotApproved]]);
         assert!(!hub.closed.contains_key(&cellar));
     }
 
@@ -827,7 +871,8 @@ mod tests {
         let known = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
         hub.leave(attic);
         let watch = Ask::Watch(prints([ATTIC]));
-        let mine: Vec<u32> = (0..=MAX_UNKNOWN_EACH).map(|_| hub.ask(STRANGER, &watch)).collect();
+        let asks = [Ask::Home(prints([])), watch.clone()];
+        let mine: Vec<u32> = (0..=MAX_UNKNOWN_EACH).map(|each| hub.ask(STRANGER, &asks[each % 2])).collect();
         assert_eq!(hub.closed[&mine[0]], Why::Crowded);
         let others: Vec<u32> = (0..MAX_UNKNOWN).map(|other| hub.ask(100 + other as u8, &watch)).collect();
         assert!(mine.iter().all(|old| hub.closed.contains_key(old)));
@@ -1019,8 +1064,8 @@ mod tests {
     #[test]
     fn what_wasnt_kept_is_told_to_nobody() {
         let (mut hub, _, cellar) = Program::lab();
-        let watch = hub.ask(IPAD, &Ask::Watch(prints([CELLAR])));
+        let reaching = hub.ask(IPAD, &Ask::Reach(print(CELLAR)));
         let acts = crate::unkept(hub.place.message(cellar, &Tell::Accepts(prints([ATTIC])).write()));
-        assert_eq!(acts, [Act::Close(watch, Why::Refused)]);
+        assert_eq!(acts, [Act::Close(reaching, Why::Refused)]);
     }
 }

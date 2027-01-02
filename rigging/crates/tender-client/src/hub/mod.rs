@@ -18,7 +18,7 @@ mod line;
 mod sockets;
 mod stream;
 
-use std::{collections::BTreeSet, future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, io, mem, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::{Sink, Stream};
@@ -79,7 +79,7 @@ impl Hub {
     /// Which of `machines`, up to 128 of them, are connected and accept this key. It dials at once, whatever became of
     /// any watch before it.
     pub fn watch(&self, machines: impl IntoIterator<Item = Fingerprint>) -> Connected {
-        Connected { hub: self.clone(), machines: machines.into_iter().collect(), at: At::Dialing(None), tries: 0, told: None }
+        Connected { hub: self.clone(), machines: machines.into_iter().collect(), lasts: false, at: At::Dialing(None), tries: 0, told: None }
     }
 
     /// One machine, whose own list and refusals are as they would be without a
@@ -90,12 +90,13 @@ impl Hub {
     }
 
     /// Connects as a home of the fleet that accepts the keys `accepts`, up to 500 of
-    /// them, to hear who wants it.
+    /// them, to hear who wants it. One that the fleet doesn't have yet [waits](Home::is_added).
     pub async fn home(&self, accepts: BTreeSet<Fingerprint>) -> Result<Home, NoStream> {
         self.limited(async {
             let mut line = Line::ask(&self.0, &Ask::Home(accepts), SELDOM).await?;
             match line.answer().await? {
-                Answer::Told => Ok(Home { line }),
+                Answer::Told => Ok(Home { line, added: Added::Yes }),
+                Answer::NotApproved => Ok(Home { line, added: Added::No }),
                 answer => Err(unexpected(answer)),
             }
         })
@@ -124,7 +125,7 @@ impl Hub {
         .await
     }
 
-    async fn watching(self, machines: BTreeSet<Fingerprint>) -> Result<(Line, BTreeSet<Fingerprint>), NoStream> {
+    async fn watching(self, machines: BTreeSet<Fingerprint>) -> Result<(Line, Now), NoStream> {
         self.limited(async {
             let mut line = Line::ask(&self.0, &Ask::Watch(machines), OFTEN).await?;
             let connected = connected(&mut line).await?;
@@ -145,9 +146,14 @@ fn unexpected(answer: Answer) -> NoStream {
     }
 }
 
-async fn connected(line: &mut Line) -> Result<BTreeSet<Fingerprint>, NoStream> {
+/// What the hub says of a watch's machines, which is [`NoStream::NotApproved`] if
+/// all are on and none accepts the key.
+type Now = Result<BTreeSet<Fingerprint>, NoStream>;
+
+async fn connected(line: &mut Line) -> Result<Now, NoStream> {
     match line.answer().await? {
-        Answer::Connected(connected) => Ok(connected),
+        Answer::Connected(connected) => Ok(Ok(connected)),
+        Answer::NotApproved => Ok(Err(NoStream::NotApproved)),
         answer => Err(unexpected(answer)),
     }
 }
@@ -186,6 +192,8 @@ impl Dialer for HubDialer {
 pub struct Connected {
     hub: Hub,
     machines: BTreeSet<Fingerprint>,
+    /// Whether it goes on when none of them accepts the key.
+    lasts: bool,
     at: At,
     /// How many dials have failed since the hub was last there for a while.
     tries: u32,
@@ -193,7 +201,7 @@ pub struct Connected {
     told: Option<NoStream>,
 }
 
-type Dialing = Pin<Box<dyn Future<Output = Result<(Line, BTreeSet<Fingerprint>), NoStream>> + Send>>;
+type Dialing = Pin<Box<dyn Future<Output = Result<(Line, Now), NoStream>> + Send>>;
 
 /// Kept between calls, so that a dropped `next` loses nothing.
 enum At {
@@ -204,6 +212,13 @@ enum At {
 }
 
 impl Connected {
+    /// Goes on after [`NoStream::NotApproved`] too, to give the next list once one of
+    /// the machines accepts the key. So it never ends. For a program that nobody
+    /// is there to tell to try again.
+    pub fn lasting(self) -> Self {
+        Self { lasts: true, ..self }
+    }
+
     /// The machines now connected that accept this key: at once, then at each
     /// change. A failure is given once, and the watch goes on dialing, waiting longer
     /// each time; the next list is always given, so what came before is right again
@@ -211,16 +226,17 @@ impl Connected {
     ///
     /// A machine that isn't in the list is off, or is on and doesn't accept the key:
     /// opening a stream to it says which. [`NoStream::NotApproved`] says that all of
-    /// them are on and none accepts it. It is the last thing given, as waiting is no remedy.
+    /// them are on and none accepts it. It is the last thing given, unless the watch is
+    /// [`lasting`](Self::lasting).
     pub async fn next(&mut self) -> Option<Result<BTreeSet<Fingerprint>, NoStream>> {
         loop {
             let now = match &mut self.at {
                 At::Dialing(dialing) => {
                     let dialing = dialing.get_or_insert_with(|| Box::pin(self.hub.clone().watching(self.machines.clone())));
                     match dialing.await {
-                        Ok((line, connected)) => {
+                        Ok((line, now)) => {
                             self.at = At::Open(line);
-                            Ok(connected)
+                            Ok(now)
                         }
                         Err(cause) => Err(cause),
                     }
@@ -240,16 +256,15 @@ impl Connected {
                 At::Ended => return None,
             };
             let cause = match now {
-                Ok(connected) => {
+                Ok(now) => {
                     self.told = None;
-                    return Some(Ok(connected));
+                    if now.is_err() && !self.lasts {
+                        self.at = At::Ended;
+                    }
+                    return Some(now);
                 }
                 Err(cause) => cause,
             };
-            if cause == NoStream::NotApproved {
-                self.at = At::Ended;
-                return Some(Err(cause));
-            }
             let (platform, time) = (self.hub.0.platform.clone(), again(self.tries, &*self.hub.0.platform));
             self.at = At::Waiting(Box::pin(async move { platform.sleep(time).await }));
             self.tries = self.tries.saturating_add(1);
@@ -273,16 +288,43 @@ pub fn again(tries: u32, platform: &(impl Platform + ?Sized)) -> Duration {
 /// A home's own connection to the hub, which ends with the first error.
 pub struct Home {
     line: Line,
+    added: Added,
+}
+
+enum Added {
+    No,
+    /// It is a home, and has yet to say what it accepts.
+    Now,
+    Yes,
 }
 
 impl Home {
     /// The next thing the hub says: that the last [`Tell`] counts, or that someone
     /// wants a stream.
     pub async fn next(&mut self) -> Result<Answer, NoStream> {
-        match self.line.answer().await? {
-            Answer::Refused(refused) => Err(refused.into()),
-            answer => Ok(answer),
+        match (self.line.answer().await?, &self.added) {
+            (Answer::Told, Added::No) => {
+                self.added = Added::Now;
+                Ok(Answer::Told)
+            }
+            (answer @ (Answer::Told | Answer::Wanted { .. }), Added::Yes) => Ok(answer),
+            (answer, _) => Err(unexpected(answer)),
         }
+    }
+
+    /// Whether the fleet has this machine as a home. Until it has, this may say
+    /// nothing. [`Home::next`] gives [`Answer::Told`] once one of the homes added it,
+    /// and then it has to [`accept`](Self::accept).
+    pub fn is_added(&self) -> bool {
+        !matches!(self.added, Added::No)
+    }
+
+    /// Accepts these keys from here on, in place of those before. [`Answer::Told`] answers it.
+    pub fn accept(&mut self, keys: BTreeSet<Fingerprint>) {
+        self.line.say(match mem::replace(&mut self.added, Added::Yes) {
+            Added::Yes => Tell::Accepts(keys).write(),
+            _ => Ask::Home(keys).write(),
+        });
     }
 
     /// Says it with the next [`Home::next`]. [`Answer::Told`] answers it.

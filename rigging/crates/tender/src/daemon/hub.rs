@@ -250,15 +250,21 @@ impl AtHub {
         accepts: &mut watch::Receiver<BTreeSet<Fingerprint>>,
         asked: &mut mpsc::Receiver<Ask>,
     ) -> NoStream {
-        tracing::info!("connected to the hub");
-        self.is(HubState::Connected);
+        self.is(if home.is_added() { HubState::Connected } else { HubState::Unconnected { cause: NoStream::NotApproved } });
+        tracing::info!(as_home = home.is_added(), "connected to the hub");
         // Who hears of each thing that the hub was told and hasn't answered, in order.
         let mut telling: VecDeque<Option<oneshot::Sender<Result<(), NoStream>>>> = VecDeque::new();
         let mut taking = JoinSet::new();
         loop {
+            let added = home.is_added();
             select! {
                 answer = home.next() => match answer {
+                    Ok(Answer::Told) if !added => {
+                        home.accept(accepts.borrow_and_update().clone());
+                        telling.push_back(None);
+                    }
                     Ok(Answer::Told) => {
+                        self.is(HubState::Connected);
                         if let Some(tell) = telling.pop_front().flatten() {
                             let _ = tell.send(Ok(()));
                         }
@@ -280,13 +286,17 @@ impl AtHub {
                         return cause;
                     }
                 },
-                Ok(()) = accepts.changed() => {
-                    home.tell(&Tell::Accepts(accepts.borrow_and_update().clone()));
+                Ok(()) = accepts.changed(), if added => {
+                    home.accept(accepts.borrow_and_update().clone());
                     telling.push_back(None);
                 }
                 Some((key, tell)) = asked.recv() => {
-                    home.tell(&Tell::AddHome(key));
-                    telling.push_back(Some(tell));
+                    if added {
+                        home.tell(&Tell::AddHome(key));
+                        telling.push_back(Some(tell));
+                    } else {
+                        let _ = tell.send(Err(NoStream::NotApproved));
+                    }
                 }
                 Some(_) = taking.join_next() => {}
             }
@@ -301,7 +311,7 @@ pub(super) enum Seen {
     Failed(String),
 }
 
-/// What a watch says of `member`. One that has ended did so for the last reason here.
+/// What a lasting watch says of `member`.
 fn there(now: Option<Result<BTreeSet<Fingerprint>, NoStream>>, member: &Fingerprint) -> Result<bool, NoStream> {
     now.unwrap_or(Err(NoStream::NotApproved)).map(|connected| connected.contains(member))
 }
@@ -317,66 +327,55 @@ pub(super) async fn link(hubs: Hubs, address: HubAddress, member: Fingerprint, l
         }
     };
     let dial = Arc::new(HubDial { hub: hub.clone(), failed: Mutex::default() });
-    let mut refused = 0;
-    while tell(Seen::Dialing) {
-        let mut watch = hub.watch([member.clone()]);
-        // The cause is for a watch that goes on by itself, or ended with `NotApproved`.
-        let (mut now, mut tries) = (there(watch.next().await, &member), 0);
-        loop {
-            match &now {
-                Ok(true) => {}
-                Ok(false) | Err(_) => {
-                    let cause = now.as_ref().err().unwrap_or(&NoStream::NotConnected);
-                    if !tell(Seen::Failed(cause.to_string())) {
-                        return;
-                    }
-                    if *cause == NoStream::NotApproved {
-                        break;
-                    }
-                    (now, tries) = (there(watch.next().await, &member), 0);
-                    continue;
-                }
-            }
-            refused = 0;
-            if !tell(Seen::Dialing) {
+    let mut watch = hub.watch([member.clone()]).lasting();
+    if !tell(Seen::Dialing) {
+        return;
+    }
+    let (mut now, mut tries) = (there(watch.next().await, &member), 0);
+    loop {
+        if now != Ok(true) {
+            let cause = now.err().unwrap_or(NoStream::NotConnected);
+            if !tell(Seen::Failed(cause.to_string())) {
                 return;
             }
-            let failed = match links.connect(dial.clone(), &member).await {
-                Ok(mut link) => {
-                    if !tell(Seen::Up) {
-                        return;
-                    }
-                    let since = Instant::now();
-                    // A link that stays up knows better than the hub's list.
-                    loop {
-                        select! {
-                            () = link.closed() => break,
-                            next = watch.next(), if now != Err(NoStream::NotApproved) => now = there(next, &member),
-                        }
-                    }
-                    if since.elapsed() >= ROUTE_SETTLED {
-                        tries = 0;
-                    }
-                    "the link closed".to_owned()
-                }
-                Err(error) => {
-                    let cause = dial.failed.lock().unwrap_or_else(PoisonError::into_inner).take();
-                    cause.map_or_else(|| format!("{error:?}"), |cause| cause.to_string())
-                }
-            };
-            if !tell(Seen::Failed(failed)) {
-                return;
-            }
-            if now == Ok(true) {
-                select! {
-                    () = hubs.rest(tries) => {}
-                    next = watch.next() => now = there(next, &member),
-                }
-                tries += 1;
-            }
+            (now, tries) = (there(watch.next().await, &member), 0);
+            continue;
         }
-        // Someone may let this key in, and nobody would say so here.
-        hubs.rest(refused).await;
-        refused = refused.saturating_add(1);
+        if !tell(Seen::Dialing) {
+            return;
+        }
+        let failed = match links.connect(dial.clone(), &member).await {
+            Ok(mut link) => {
+                if !tell(Seen::Up) {
+                    return;
+                }
+                let since = Instant::now();
+                // A link that stays up knows better than the hub's list.
+                loop {
+                    select! {
+                        () = link.closed() => break,
+                        next = watch.next() => now = there(next, &member),
+                    }
+                }
+                if since.elapsed() >= ROUTE_SETTLED {
+                    tries = 0;
+                }
+                "the link closed".to_owned()
+            }
+            Err(error) => {
+                let cause = dial.failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+                cause.map_or_else(|| format!("{error:?}"), |cause| cause.to_string())
+            }
+        };
+        if !tell(Seen::Failed(failed)) {
+            return;
+        }
+        if now == Ok(true) {
+            select! {
+                () = hubs.rest(tries) => {}
+                next = watch.next() => now = there(next, &member),
+            }
+            tries += 1;
+        }
     }
 }

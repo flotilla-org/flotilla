@@ -149,8 +149,14 @@ impl Hub<'_> {
 
     /// The other home, which the first adds.
     async fn cellar(self, attic: &mut End) -> End {
+        let ask = Ask::Home(self.prints([ATTIC, IPAD]));
+        let mut cellar = self.dial(CELLAR, &ask).await;
+        assert_eq!(cellar.answer().await, Answer::NotApproved);
         attic.tell(&Tell::AddHome(self.print(CELLAR))).await;
-        self.home(CELLAR, [ATTIC, IPAD]).await
+        assert_eq!(cellar.answer().await, Answer::Told);
+        cellar.send(ask.write()).await;
+        assert_eq!(cellar.answer().await, Answer::Told);
+        cellar
     }
 
     /// A stream from the device to the home whose own connection is `attic`.
@@ -377,8 +383,9 @@ async fn one_that_leaves_closes_the_other(hub: Hub<'_>) {
 
 async fn a_key_that_isnt_accepted_is_refused(hub: Hub<'_>) {
     let attic = hub.attic().await;
-    for ask in [Ask::Home(BTreeSet::new()), Ask::Watch(hub.prints([ATTIC])), Ask::Reach(hub.print(ATTIC))] {
-        assert_eq!(hub.dial(STRANGER, &ask).await.refused().await, Refused::NotApproved);
+    assert_eq!(hub.dial(STRANGER, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotApproved);
+    for ask in [Ask::Home(BTreeSet::new()), Ask::Watch(hub.prints([ATTIC]))] {
+        assert_eq!(hub.dial(STRANGER, &ask).await.answer().await, Answer::NotApproved);
     }
     // With the home gone nobody can say that, of the device either.
     let mut watch = hub.dial(IPAD, &Ask::Watch(hub.prints([ATTIC]))).await;
@@ -428,9 +435,11 @@ async fn a_home_that_drops_a_key_closes_what_goes_to_it(hub: Hub<'_>) {
     attic.tell(&Tell::Accepts(hub.prints([CELLAR]))).await;
     one.closed(Why::TakenOut).await;
     other.closed(Why::TakenOut).await;
-    assert_eq!(watch.refused().await, Refused::NotApproved);
+    assert_eq!(watch.answer().await, Answer::NotApproved);
     let (came, _) = join!(to_cellar.exchange(b"still"), at_cellar.exchange(b"here"));
     assert_eq!(came, b"here");
+    attic.tell(&Tell::Accepts(hub.prints([CELLAR, IPAD]))).await;
+    assert_eq!(watch.answer().await, Answer::Connected(hub.prints([ATTIC])), "it hears that it may again");
 }
 
 async fn a_home_that_returns_with_a_shorter_list_closes_the_rest(hub: Hub<'_>) {
@@ -453,7 +462,7 @@ async fn a_home_that_returns_with_a_shorter_list_closes_the_rest(hub: Hub<'_>) {
 async fn an_added_home_is_still_one(hub: Hub<'_>) {
     let _cellar = hub.home(CELLAR, [IPAD]).await;
     assert_eq!(hub.dial(IPAD, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotConnected);
-    assert_eq!(hub.dial(STRANGER, &Ask::Home(BTreeSet::new())).await.refused().await, Refused::NotApproved);
+    assert_eq!(hub.dial(STRANGER, &Ask::Home(BTreeSet::new())).await.answer().await, Answer::NotApproved);
 }
 
 async fn a_watch_follows_the_homes(hub: Hub<'_>) {

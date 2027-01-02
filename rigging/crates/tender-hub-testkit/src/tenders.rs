@@ -251,6 +251,7 @@ pub async fn tenders(address: &str, mut restart: impl AsyncFnMut() -> String) {
     let mut to_attic = ipad.open(ATTIC).await;
 
     println!("a second home is one once the first adds it");
+    cellar.control.set_hub(hub).await.expect("set");
     attic.control.add_hub_home(&print(CELLAR)).await.expect("added");
     cellar.is_home(hub).await;
     let mut to_cellar = ipad.open(CELLAR).await;

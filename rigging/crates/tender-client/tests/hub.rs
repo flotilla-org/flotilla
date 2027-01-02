@@ -341,8 +341,9 @@ async fn a_key_that_a_home_drops_loses_its_watch_and_streams() {
     let at_attic = here.hub(ATTIC);
     let mut attic = at_attic.home(prints([IPAD])).await.expect("a home");
     let hub = here.hub(IPAD);
-    let mut watch = hub.watch([print(ATTIC)]);
+    let (mut watch, mut lasting) = (hub.watch([print(ATTIC)]), hub.watch([print(ATTIC)]).lasting());
     assert_eq!(watch.next().await, Some(Ok(prints([ATTIC]))));
+    assert_eq!(lasting.next().await, Some(Ok(prints([ATTIC]))));
     let asking = hub.clone();
     let asking = spawn(async move { asking.reach(&print(ATTIC)).await.expect("a stream") });
     let Ok(Answer::Wanted { ticket }) = attic.next().await else { panic!("nobody is wanted") };
@@ -354,9 +355,34 @@ async fn a_key_that_a_home_drops_loses_its_watch_and_streams() {
     assert_eq!(watch.next().await, Some(Err(NoStream::NotApproved)));
     assert_eq!(watch.next().await, None);
     assert_eq!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::NotApproved));
+    assert_eq!(lasting.next().await, Some(Err(NoStream::NotApproved)));
+    let dials = here.dials();
+    assert!(timeout(Duration::from_secs(600), lasting.next()).await.is_err(), "nothing changed");
+    attic.tell(&Tell::Accepts(prints([IPAD])));
+    assert_eq!(attic.next().await, Ok(Answer::Told));
+    assert_eq!(lasting.next().await, Some(Ok(prints([ATTIC]))));
+    assert_eq!(here.dials(), dials, "the hub told it");
     drop(attic);
     assert_eq!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::NotConnected), "nobody is there to say");
     assert_eq!(hub.watch([print(ATTIC)]).next().await, Some(Ok(prints([]))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_waits_on_one_connection_until_it_is_added() {
+    let here = Here::new();
+    let mut attic = here.hub(ATTIC).home(prints([CELLAR])).await.expect("a home");
+    let mut ipad = here.hub(IPAD).home(prints([ATTIC])).await.expect("it may wait");
+    assert!(attic.is_added() && !ipad.is_added());
+    let dials = here.dials();
+    assert!(timeout(Duration::from_secs(600), ipad.next()).await.is_err());
+    attic.tell(&Tell::AddHome(print(IPAD)));
+    assert_eq!(join!(attic.next(), ipad.next()), (Ok(Answer::Told), Ok(Answer::Told)));
+    assert!(ipad.is_added());
+    ipad.accept(prints([CELLAR]));
+    assert_eq!(ipad.next().await, Ok(Answer::Told));
+    assert_eq!(here.dials(), dials);
+    let asked = here.hub(CELLAR).watch([print(IPAD)]).next().await;
+    assert_eq!(asked, Some(Ok(prints([IPAD]))), "it goes by what the home accepts now");
 }
 
 #[tokio::test(start_paused = true)]
