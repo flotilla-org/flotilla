@@ -93,7 +93,6 @@ impl Hub {
         let _ = stream.set_nodelay(true);
         let mut path = String::new();
         let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
-        #[expect(clippy::result_large_err, reason = "the library's own signature")]
         let read_path = |request: &Request, response: Response| {
             request.uri().path().clone_into(&mut path);
             Ok(response)
