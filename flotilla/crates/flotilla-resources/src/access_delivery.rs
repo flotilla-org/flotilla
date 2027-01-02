@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use flotilla_address::RoleAddress;
 use flotilla_schema::{Described, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -131,15 +132,22 @@ pub fn access_key(project: &str, convoy: &str, vessel: &str, role: &str) -> Stri
     crate::crew_role_address(project, convoy, vessel, role)
 }
 
-/// The convoy an access key names, if it has the four segments [`access_key`] composes.
+/// The crew member an access key names, its convoy and vessel too; `None` for an opaque key.
+fn crew_of_access(access: &str) -> Option<(RoleAddress, String, String)> {
+    let mut named: RoleAddress = access.parse().ok()?;
+    let (convoy, vessel) = (named.convoy.take()?, named.vessel.take()?);
+    Some((named, convoy, vessel))
+}
+
+/// The convoy an access key names, if it is one [`access_key`] composes.
 pub fn convoy_of_access(access: &str) -> Option<String> {
-    crate::parse_crew_role_address(access).map(|(_, convoy, _, _)| convoy).filter(|convoy| !convoy.is_empty())
+    crew_of_access(access).map(|(_, convoy, _)| convoy)
 }
 
 /// `access` with its convoy segment naming `convoy` instead, composed by [`access_key`]; `None`
 /// when `access` is not a key [`access_key`] composes.
 pub fn with_convoy(access: &str, convoy: &str) -> Option<String> {
-    crate::parse_crew_role_address(access).map(|(project, _, vessel, role)| access_key(project, convoy, vessel, role))
+    crew_of_access(access).map(|(named, _, vessel)| access_key(&named.project, convoy, &vessel, &named.role))
 }
 
 /// The record name of `access` delivered at `place`: one record per pair. The access is opaque and

@@ -2,7 +2,10 @@
 //! which this build's next start applies as it does every other. What they hold need not be
 //! anything this build can decode.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use flotilla_schema::{
     engine::{Batch, Entry, EntryLog, PageLimit},
@@ -17,7 +20,7 @@ pub enum Cell<'a> {
     Int(i64),
     /// Text, held as the column holds it.
     Text(&'a str),
-    /// The document of this hash, which the store holds.
+    /// The document of this hash, which the store holds or [`LaterBuild::respell`] wrote.
     Document(Hash),
     /// When the store was last written.
     LastWrite,
@@ -28,17 +31,19 @@ pub enum Cell<'a> {
 pub struct LaterBuild {
     registry: KindRegistry,
     store: Store,
+    /// The documents it writes that the store does not hold yet.
+    documents: BTreeMap<Hash, Vec<u8>>,
 }
 
 impl LaterBuild {
     /// The store in `file`, which no other process has open, to write as a later build of `registry`.
     pub fn over(file: &Path, registry: KindRegistry) -> Self {
-        Self { store: Store::open(file, "a-later-build", registry.clone()).expect("open the store"), registry }
+        Self { store: Store::open(file, "a-later-build", registry.clone()).expect("open the store"), registry, documents: BTreeMap::new() }
     }
 
     /// The store in `file` to read alone, a daemon running over it or not.
     pub fn reading(file: &Path, registry: KindRegistry) -> Self {
-        Self { store: Store::inspect(file, registry.clone()).expect("read the store"), registry }
+        Self { store: Store::inspect(file, registry.clone()).expect("read the store"), registry, documents: BTreeMap::new() }
     }
 
     fn set(&self, table: &str) -> &TableSet {
@@ -114,7 +119,7 @@ impl LaterBuild {
         let set = self.set(table);
         let root = &set.tables[0];
         let mut values = record.rows.tables[0][0].values.clone();
-        let mut written = std::collections::BTreeSet::new();
+        let mut written = BTreeSet::new();
         for (name, cell) in cells {
             let at = root.columns.iter().position(|column| column.name == *name).unwrap_or_else(|| panic!("{table} has no {name}"));
             values[at] = self.cell(&root.columns[at].ty, *cell);
@@ -133,6 +138,22 @@ impl LaterBuild {
         });
         let changes = changes.collect();
         self.append(record, Cause::Edit, changes);
+    }
+
+    /// Writes `to` for each `from` in the document `record` holds in `column`. They are of one length,
+    /// so the document reads as it did whatever it is encoded as.
+    pub fn respell(&mut self, table: &str, record: &Snapshot, column: &str, from: &str, to: &str) {
+        assert_eq!(from.len(), to.len(), "`{from}` and `{to}` are of one length");
+        let Value::Object(held) = self.column(table, record, column) else { panic!("{table}'s {column} holds no document") };
+        let mut bytes = self.store.log().documents(&[held]).expect("the documents").remove(&held).expect("the document");
+        let at: Vec<_> = (0..=bytes.len().saturating_sub(from.len())).filter(|at| bytes[*at..].starts_with(from.as_bytes())).collect();
+        assert!(!at.is_empty(), "{table}'s {column} holds no `{from}`");
+        for at in at {
+            bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+        }
+        let hash = Hash::of(&bytes);
+        self.documents.insert(hash, bytes);
+        self.write(table, record, &[(column, Cell::Document(hash))]);
     }
 
     /// Removes every row of `record`'s collection stored in `table`.
@@ -174,7 +195,8 @@ impl LaterBuild {
                 _ => None,
             })
             .collect();
-        let objects = log.documents(&named).expect("the documents");
+        let mut objects = log.documents(&named).expect("the documents");
+        objects.extend(named.iter().filter_map(|hash| Some((*hash, self.documents.get(hash)?.clone()))));
         let change = ChangeHeader {
             home: record.home.clone(),
             seq: next,

@@ -4,7 +4,7 @@
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use flotilla_engine_convoys::convoy_records::EngineConvoyRecords;
@@ -58,6 +58,8 @@ pub(crate) struct Meter {
     convoy_listings: AtomicU64,
     /// Reads of the sessions held for vessels, one vessel or several at once.
     held_session_reads: AtomicU64,
+    /// A convoy of whose vessels one does not read, so that a read of them is refused.
+    pub(crate) unread_crew: Mutex<Option<String>>,
 }
 
 impl Meter {
@@ -246,6 +248,9 @@ impl VesselRecords for CountedVessels {
     }
 
     fn of_convoy(&self, convoy: &str) -> Result<Vec<VesselRecord>, String> {
+        if self.meter.unread_crew.lock().expect("the unread crew").as_deref() == Some(convoy) {
+            return Err(format!("engine vessels of convoy {convoy}: one is in a later build's form"));
+        }
         self.port().of_convoy(convoy)
     }
 

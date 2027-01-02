@@ -232,9 +232,7 @@ pub fn supervisor(convoy: &ConvoyRecord, at: &Address) -> Result<Address, String
         Some(SupervisionTarget::ProjectCrew { convoy_role, .. }) => {
             project.child(AddressKind::Role, convoy_role).map_err(|error| error.to_string())
         }
-        Some(SupervisionTarget::Address { address }) => {
-            flotilla_resources::charter_person(address).parse().map_err(|error| format!("supervision address `{address}`: {error}"))
-        }
+        Some(SupervisionTarget::Address { address }) => SupervisionTarget::inbox(address),
         Some(SupervisionTarget::Operator) | None => operator(),
     }
 }

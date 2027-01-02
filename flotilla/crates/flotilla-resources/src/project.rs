@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     status_patch::StatusPatch, ApiPaths, CapabilityNeed, InputMeta, Platform, ProjectHierarchy, ReplicationClass, Repository,
-    RepositoryKey, Resource, ResourceError, ResourceObject,
+    RepositoryKey, Resource, ResourceError, ResourceObject, SupervisionTarget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,10 @@ impl Resource for Project {
     const QUERYABLE_FIELDS: &'static [&'static str] =
         &["metadata.name", "spec.repositories[].repo", "spec.charter", "spec.repositories.*.charter_store.host"];
     const VALIDATE_NAMESPACE_SPEC: bool = true;
+
+    fn validate_spec(_meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
+        SupervisionTarget::validate_addresses(spec.supervision.as_deref())
+    }
 
     fn validate_spec_with_named_siblings(
         meta: &InputMeta,

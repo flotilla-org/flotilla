@@ -4847,8 +4847,8 @@ impl InProcessDaemon {
     }
 
     pub async fn list_hosts_internal(&self) -> Result<HostListResponse, String> {
-        self.refresh_resource_host_summaries().await?;
-        self.read_projections().list_hosts(&self.local_host_counts().await).await
+        let records = self.presented_hosts().await?;
+        Ok(self.read_projections().list_hosts(&self.local_host_counts().await, &records).await)
     }
 
     pub fn forge_budget_counter_rows(&self) -> Vec<flotilla_protocol::ForgeBudgetRow> {

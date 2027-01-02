@@ -420,7 +420,7 @@ pub(super) async fn check(
             Category::Workflow,
             identity,
             workflow_ref,
-            flotilla_resources::validate(&spec).map_err(|errors| format!("snapshot is not executable: {errors:?}")),
+            flotilla_resources::validate_structure(&spec).map_err(|errors| format!("snapshot is not executable: {errors:?}")),
         );
         for vessel in &snapshot.vessels {
             let granted = vessel

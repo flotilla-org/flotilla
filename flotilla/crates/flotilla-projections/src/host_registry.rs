@@ -386,5 +386,7 @@ fn build_host_list_entry(
         linked: is_local || linked.contains(&state.node_id),
         has_summary: state.summary.is_some(),
         repo_count: counts.get(environment_id).copied().unwrap_or_default().repo_count,
+        // The registry holds descriptions; whoever lists a host's conditions adds them.
+        stopped_controllers: Vec::new(),
     }
 }

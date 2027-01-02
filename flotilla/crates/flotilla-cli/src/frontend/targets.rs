@@ -475,6 +475,7 @@ mod tests {
             linked: true,
             has_summary: true,
             repo_count: 0,
+            stopped_controllers: vec![],
         }];
 
         let (environment_id, node_id) = select_host_target(&hosts, &HostName::new("desktop")).expect("resolve host");
@@ -493,6 +494,7 @@ mod tests {
                 linked: true,
                 has_summary: true,
                 repo_count: 0,
+                stopped_controllers: vec![],
             },
             HostListEntry {
                 environment_id: Some(EnvironmentId::host(HostId::new("desktop-b"))),
@@ -502,6 +504,7 @@ mod tests {
                 linked: true,
                 has_summary: true,
                 repo_count: 0,
+                stopped_controllers: vec![],
             },
         ];
 

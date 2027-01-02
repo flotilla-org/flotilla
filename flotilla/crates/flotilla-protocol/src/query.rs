@@ -500,6 +500,11 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_programs: Vec<String>,
+    /// Each controller of the host's daemon that has given up, with its last error: nothing it does
+    /// is done until it is retried. Among its `degraded_conditions` too.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_controllers: Vec<String>,
     /// Expired or near-expiry credential material on this host, one entry per
     /// affected scope ("ambient claude login expired on 2026-07-30").
     #[builder(default)]
@@ -725,6 +730,9 @@ pub struct HostListEntry {
     /// non-`None` summary for this host.
     pub has_summary: bool,
     pub repo_count: usize,
+    /// Each controller of this host's daemon that has given up, with its last error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_controllers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, flotilla_schema::Shaped)]
@@ -934,6 +942,7 @@ mod tests {
                 linked: false,
                 has_summary: false,
                 repo_count: 0,
+                stopped_controllers: vec![],
             }],
         };
 

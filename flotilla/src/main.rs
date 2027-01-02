@@ -96,10 +96,10 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check) }) => {
             let attention = fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))?;
             attention.lines().for_each(|line| eprintln!("{line}"));
-            if !attention.healthy() {
-                std::process::exit(fleet_health::NOT_THE_BUILD_EXIT);
+            match attention.exit_code() {
+                0 => Ok(()),
+                code => std::process::exit(code),
             }
-            Ok(())
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Spread) }) => {
             let result = query_installer_health(&cli).await;
