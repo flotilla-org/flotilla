@@ -277,6 +277,11 @@ impl ReconcilerWake {
         Ok(())
     }
 
+    /// Logs what wakes the stall judge, but for a deadline, which its pass names.
+    fn woken(source: &'static str, change: &dyn std::fmt::Debug) {
+        tracing::debug!(source, ?change, "the stall judge wakes");
+    }
+
     /// Follows the rows' inputs and judges their stalls, sending each convoy a row wakes to its
     /// controller through `sender`; ends with why it stopped.
     pub(super) async fn run(&self, namespace: String, sender: tokio::sync::mpsc::UnboundedSender<String>) -> Result<(), String> {
@@ -314,6 +319,7 @@ impl ReconcilerWake {
             tokio::select! {
                 () = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {}
                 Some(change) = crew_watch.next() => {
+                    Self::woken("crew", &change);
                     // What is only observed of a session changes no convoy's reading.
                     let Reread { differs: changed, offers_else } = match change.convoy() {
                         Some(convoy) if !matches!(change, CrewChange::Observed { .. }) => {
@@ -376,7 +382,7 @@ impl ReconcilerWake {
                         Some(changes) => changes.next().await,
                         None => std::future::pending().await,
                     }
-                } => match change {
+                } => match change.inspect(|change| Self::woken("agent session", change)) {
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Changed { name, origin }) => {
                         schedule.session_changed(&(name.clone(), origin.clone()));
                         // An agent's session is named by its launch.
@@ -400,7 +406,7 @@ impl ReconcilerWake {
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Rescanned) => schedule.sessions_rescanned(),
                     None => agent_changes = None,
                 },
-                change = inbox_changes.next() => match change {
+                change = inbox_changes.next() => match change.inspect(|change| Self::woken("inbox", change)) {
                     Some(flotilla_messaging::InboxChange::Touched(inboxes)) => {
                         let selected = inboxes
                             .iter()
@@ -413,17 +419,20 @@ impl ReconcilerWake {
                     None => return Err("the Message inbox changes stopped".into()),
                 },
                 changed = project_watch.changed() => {
+                    Self::woken("project", &changed);
                     changed.map_err(|_| "project view stopped".to_string())?;
                     // A project declares its convoys' supervision and its charter.
                     schedule.changed(Some(&stalled(&convoys)));
                     schedule.charter_changed(None);
                 }
                 changed = defaults_watch.changed() => {
+                    Self::woken("crew defaults", &changed);
                     changed.map_err(|_| "crew defaults view stopped".to_string())?;
                     schedule.changed(Some(&stalled(&convoys)));
                     schedule.charter_changed(None);
                 }
                 changed = fleet_watch.changed() => {
+                    Self::woken("fleet designation", &changed);
                     // The designation decides whether messages are delivered at all.
                     changed.map_err(|_| "fleet designation view stopped".to_string())?;
                     schedule.changed(None);
@@ -435,6 +444,7 @@ impl ReconcilerWake {
                         None => std::future::pending().await,
                     }
                 } => {
+                    Self::woken("checkout", &change);
                     let selected = match change {
                         Ok(RecordChange::Changed { name, .. }) => Some(
                             views.row_dependencies.lock().await.by_record.get(&checkout_dependency(launched(&name))).cloned().unwrap_or_default(),
@@ -448,6 +458,7 @@ impl ReconcilerWake {
                     self.rows_changed(&namespace, &convoys, selected.as_ref(), &mut schedule).await?;
                 }
                 event = change_request_watch.recv() => {
+                    Self::woken("change request", &event);
                     let selected = affected_rows(views, &views.change_requests, event).await?;
                     self.rows_changed(&namespace, &convoys, selected.as_ref(), &mut schedule).await?;
                 }
@@ -456,15 +467,20 @@ impl ReconcilerWake {
                 // R5-1). Their rows read its values, which did not change, so they stand.
                 confirmed = change_request_confirmations.recv() => match confirmed {
                     Ok(name) => {
+                        Self::woken("change request confirmed", &name);
                         let selected = views.row_dependencies.lock().await.by_record.get(&name).cloned().unwrap_or_default();
                         if !selected.is_empty() {
                             schedule.changed(Some(&selected));
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => schedule.changed(None),
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        Self::woken("change request confirmations missed", &missed);
+                        schedule.changed(None);
+                    }
                     Err(broadcast::error::RecvError::Closed) => return Err("change request confirmations stopped".into()),
                 },
                 event = forge_watch.changed() => {
+                    Self::woken("forge", &event);
                     event.map_err(|_| "forge view stopped".to_string())?;
                     self.rows_changed(&namespace, &convoys, None, &mut schedule).await?;
                 }
@@ -474,6 +490,7 @@ impl ReconcilerWake {
                         None => std::future::pending().await,
                     }
                 } => {
+                    Self::woken("clone", &change);
                     let selected = match change {
                         Ok(RecordChange::Changed { name, .. }) => Some(
                             views.row_dependencies.lock().await.by_record.get(&clone_dependency(launched(&name))).cloned().unwrap_or_default(),
@@ -490,10 +507,12 @@ impl ReconcilerWake {
                 // A woken convoy's controller row is judged by the queue's progress.
                 wake = wake_rx.recv() => match wake {
                     Ok(convoy) => {
+                        Self::woken("judge again", &convoy);
                         sender.send(convoy.clone()).map_err(|_| "convoy controller queue closed".to_string())?;
                         schedule.changed(Some(&HashSet::from([convoy])));
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        Self::woken("judge again missed", &missed);
                         for convoy in convoys.values().filter(|convoy| convoy.phase == ConvoyPhase::Landing) {
                             sender.send(convoy.name().to_owned()).map_err(|_| "convoy controller queue closed".to_string())?;
                         }
