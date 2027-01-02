@@ -65,7 +65,7 @@ async fn join(here: &TestTender, there: &TestTender) {
     }
 }
 
-async fn daemon_here(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
+pub(super) async fn daemon_here(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
     fs::create_dir_all(dir.path().join("config")).expect("config directory");
     fs::write(dir.path().join("config/daemon.toml"), "machine_id = \"here\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
@@ -89,7 +89,7 @@ fn told_of(doors: &DoorChanges, replication: &Arc<Replication>) -> (Arc<DoorList
 /// in for the engine's port, the store's boundary, whose stored row a build may not decode: a read
 /// by name is refused then, and a listing leaves it out.
 #[derive(Debug)]
-struct Designation(watch::Sender<Option<FleetDesignationSpec>>);
+pub(super) struct Designation(pub watch::Sender<Option<FleetDesignationSpec>>);
 
 impl Designation {
     fn read(&self) -> Result<Record<FleetDesignation>, String> {

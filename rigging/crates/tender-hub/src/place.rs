@@ -2,14 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use tender_protocol::{Challenge, Key};
-use tender_types::{Fingerprint, hub::Members};
+use tender_types::Fingerprint;
 
 use crate::{
-    joins::{Act, Joins, Why},
+    joins::{Act, Joins, Kept, Why},
     log::{Event, Role},
     message::{LIMIT, NotUnderstood, cost},
-    settings::Vouched,
-    talk::{Answer, Ask, Entry, HEARD, List, MAX_KEYS, MAX_WATCHED, Refused, Row, STILL_THERE, Tell, challenge, read},
+    talk::{Answer, Ask, HEARD, MAX_HOMES, MAX_KEYS, MAX_WATCHED, Refused, STILL_THERE, Tell, challenge, read},
 };
 
 /// The most watches and streams one key may have open. A home's own connection,
@@ -17,20 +16,25 @@ use crate::{
 pub const MAX_EACH: usize = 64;
 /// The most a whole place may have of those.
 const MAX_ALL: usize = 1024;
+/// The most watches of one key, and of a whole place, for keys that no connected
+/// home accepts. They wait for a home that may. One more closes the oldest.
+pub const MAX_UNKNOWN_EACH: usize = 4;
+pub const MAX_UNKNOWN: usize = 64;
 /// The most callers that haven't yet proven a key and said what they want. One
 /// more closes the one that has been at it longest.
 pub const MAX_GREETING: usize = 64;
 /// The most a caller may send before it has.
 const MAX_HELLO: usize = 16 * 1024;
 
-/// One fleet's place on the hub. `C` is the program's own name for a connection,
+/// One fleet's place on the hub: its homes, and what each of them that is connected
+/// says it accepts. Nobody speaks for another, so nothing here is put together
+/// from two homes' words. `C` is the program's own name for a connection,
 /// larger for each new one, which it never uses for another.
 ///
 /// The program does each [`Act`] a call gives, in order, before the next call.
 pub struct Place<C> {
     key: Key,
-    store: String,
-    list: List,
+    homes: BTreeSet<Fingerprint>,
     connections: BTreeMap<C, Doing>,
     joins: Joins<C>,
     next_ticket: u64,
@@ -44,12 +48,13 @@ enum Doing {
     Asking(Fingerprint),
     Home {
         by: Fingerprint,
+        accepts: BTreeSet<Fingerprint>,
         /// The cost of each message it hasn't said it read.
         unheard: VecDeque<usize>,
     },
     Watch {
         by: Fingerprint,
-        /// Each with whether it was last said to be connected.
+        /// Each with whether it was last said to be connected and to accept this key.
         machines: BTreeMap<Fingerprint, bool>,
         unheard: bool,
     },
@@ -75,10 +80,25 @@ impl Pair {
 /// its memory while its connections last.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Standing<C> {
-    Home { by: Fingerprint },
-    Watch { by: Fingerprint, machines: BTreeMap<Fingerprint, bool>, unheard: bool },
-    Reaching { pair: Pair, ticket: u64 },
-    Joined { pair: Pair, asked: bool, other: C, ended: bool },
+    /// What it accepts is in the store, as it may be long.
+    Home {
+        by: Fingerprint,
+    },
+    Watch {
+        by: Fingerprint,
+        machines: BTreeMap<Fingerprint, bool>,
+        unheard: bool,
+    },
+    Reaching {
+        pair: Pair,
+        ticket: u64,
+    },
+    Joined {
+        pair: Pair,
+        asked: bool,
+        other: C,
+        ended: bool,
+    },
 }
 
 impl Doing {
@@ -106,20 +126,31 @@ impl Doing {
 }
 
 impl<C: Copy + Ord> Place<C> {
-    /// The place that `vouched` names, with the rows its store has. `store` is a
-    /// random name that the store was given when it was made.
-    pub fn new(vouched: Vouched, store: String, rows: impl IntoIterator<Item = Row>) -> Self {
-        let mut list: List = rows.into_iter().map(|Row { key, home, out }| (key, Entry { home, out })).collect();
-        list.entry(vouched.first_home).or_insert(Entry { home: true, out: false });
-        Self { key: vouched.key, store, list, connections: BTreeMap::new(), joins: Joins::default(), next_ticket: 0 }
+    /// The place whose key is `key`, with the homes its store has.
+    pub fn new(key: Key, homes: impl IntoIterator<Item = Fingerprint>) -> Self {
+        let homes = homes.into_iter().collect();
+        Self { key, homes, connections: BTreeMap::new(), joins: Joins::default(), next_ticket: 0 }
     }
 
-    /// Goes on with connections that outlived this program's memory. One with no
-    /// [`Standing`] can't go on, and is for the program to close.
-    pub fn resume(&mut self, connections: impl IntoIterator<Item = (C, Standing<C>)>) {
+    /// Goes on with connections that outlived this program's memory, and with what
+    /// the store says each home `accepts`. One with no [`Standing`] can't go on, and
+    /// is for the program to close.
+    pub fn resume(
+        &mut self,
+        connections: impl IntoIterator<Item = (C, Standing<C>)>,
+        mut accepts: BTreeMap<Fingerprint, BTreeSet<Fingerprint>>,
+    ) -> Vec<Act<C>> {
+        let mut lost = Vec::new();
         for (connection, standing) in connections {
             let doing = match standing {
-                Standing::Home { by } => Doing::Home { by, unheard: VecDeque::new() },
+                Standing::Home { by } => {
+                    let Some(accepts) = accepts.remove(&by) else {
+                        // It says it again when it connects again.
+                        lost.push(Act::Close(connection, Why::Left));
+                        continue;
+                    };
+                    Doing::Home { by, accepts, unheard: VecDeque::new() }
+                }
                 Standing::Watch { by, machines, unheard } => Doing::Watch { by, machines, unheard },
                 Standing::Reaching { pair, ticket } => {
                     self.next_ticket = self.next_ticket.max(ticket + 1);
@@ -132,6 +163,9 @@ impl<C: Copy + Ord> Place<C> {
             };
             self.connections.insert(connection, doing);
         }
+        // Of homes that went while nobody was there to hear it.
+        lost.extend(accepts.into_keys().map(|home| Act::Store(Kept::Gone(home))));
+        lost
     }
 
     pub fn standing(&self, connection: C) -> Option<Standing<C>> {
@@ -201,7 +235,8 @@ impl<C: Copy + Ord> Place<C> {
 
     fn control(&mut self, from: C, message: &[u8]) -> Result<Vec<Act<C>>, NotUnderstood> {
         let Some(doing) = self.connections.get_mut(&from) else { return Ok(Vec::new()) };
-        if doing.greeting() && message.len() > MAX_HELLO {
+        // Only once it has proven a key may it say as much as a home does.
+        if matches!(doing, Doing::Greeting(_) | Doing::Proving(_)) && message.len() > MAX_HELLO {
             return Err(NotUnderstood);
         }
         match doing {
@@ -228,7 +263,7 @@ impl<C: Copy + Ord> Place<C> {
             }
             Doing::Home { by, .. } => {
                 let by = by.clone();
-                Ok(self.told(from, &by, read(message)?))
+                Ok(self.told(from, by, read(message)?))
             }
             Doing::Watch { unheard, .. } if message == HEARD && *unheard => {
                 *unheard = false;
@@ -240,23 +275,32 @@ impl<C: Copy + Ord> Place<C> {
     }
 
     fn asked(&mut self, from: C, by: Fingerprint, ask: Ask) -> Result<Vec<Act<C>>, NotUnderstood> {
-        let Some(Entry { home, out: false }) = self.list.get(&by).copied() else { return Ok(self.refuse(from, Refused::NotApproved)) };
         match ask {
-            Ask::Home if home => Ok(self.home(from, by)),
-            Ask::Home => Ok(self.refuse(from, Refused::NotApproved)),
+            Ask::Home(_) if !self.homes.contains(&by) => Ok(self.refuse(from, Refused::NotApproved)),
+            Ask::Home(accepts) if accepts.len() > MAX_KEYS => Ok(self.refuse(from, Refused::TooMany)),
+            Ask::Home(accepts) => Ok(self.home(from, by, accepts)),
             Ask::Take(ticket) => Ok(self.take(from, by, ticket)),
             Ask::Watch(machines) if machines.len() > MAX_WATCHED => Err(NotUnderstood),
             Ask::Watch(_) | Ask::Reach(_) if self.too_many(&by) => Ok(self.refuse(from, Refused::TooMany)),
             Ask::Watch(machines) => {
-                let role = if home { Role::Home } else { Role::Device };
+                let known = self.known(&by);
+                let role = match known {
+                    _ if self.homes.contains(&by) => Role::Home,
+                    true => Role::Device,
+                    false => Role::Unknown,
+                };
                 let log = Act::Log(Event::Connected { key: (&by).into(), role });
+                let crowded = if known { Vec::new() } else { self.make_room(&by) };
                 let machines = machines.into_iter().map(|machine| (machine, false)).collect();
                 self.connections.insert(from, Doing::Watch { by, machines, unheard: false });
                 // The first list is told whatever it is.
-                Ok([self.tell_watch(from), vec![log]].concat())
+                Ok([crowded, vec![log], self.tell_watch(from)].concat())
             }
             Ask::Reach(to) => {
-                let Some(home) = self.connected(&to) else { return Ok(self.refuse(from, Refused::NotConnected)) };
+                let Some((home, accepts)) = self.connected(&to) else { return Ok(self.refuse(from, Refused::NotConnected)) };
+                if !accepts.contains(&by) {
+                    return Ok(self.refuse(from, Refused::NotApproved));
+                }
                 let ticket = self.next_ticket;
                 self.next_ticket += 1;
                 self.connections.insert(from, Doing::Reaching(Pair { from: by, to }, ticket));
@@ -265,18 +309,19 @@ impl<C: Copy + Ord> Place<C> {
         }
     }
 
-    fn home(&mut self, from: C, by: Fingerprint) -> Vec<Act<C>> {
-        let mut acts = Vec::new();
-        // Before the old one goes, so that nobody hears that the home went.
-        let old = self.connected(&by);
-        self.connections.insert(from, Doing::Home { by: by.clone(), unheard: VecDeque::new() });
+    fn home(&mut self, from: C, by: Fingerprint, accepts: BTreeSet<Fingerprint>) -> Vec<Act<C>> {
+        let old = self.connected(&by).map(|(old, _)| old);
+        let mut acts = vec![Act::Store(Kept::Accepts(by.clone(), accepts.clone()))];
+        self.connections.insert(from, Doing::Home { by: by.clone(), accepts, unheard: VecDeque::new() });
+        // Nobody hears that the home went, as it didn't.
         if let Some(old) = old {
             self.connections.remove(&old);
             acts.push(Act::Close(old, Why::Replaced));
         }
         acts.extend([Act::Keep(from), Act::Log(Event::Connected { key: (&by).into(), role: Role::Home })]);
-        acts.extend(self.say_home(from, &Answer::Welcome { store: self.store.clone() }));
-        acts.extend(self.say_home(from, &self.out()));
+        // What stayed open while it was gone goes by what it says now.
+        acts.extend(self.close_unaccepted(&by, BTreeSet::new()));
+        acts.extend(self.say_home(from, &Answer::Told));
         // The old one may not have heard of these.
         let wanted: Vec<u64> = self
             .connections
@@ -304,90 +349,77 @@ impl<C: Copy + Ord> Place<C> {
         [vec![Act::Keep(asker), Act::Keep(from)], joined, vec![log]].concat()
     }
 
-    fn told(&mut self, from: C, by: &Fingerprint, tell: Tell) -> Vec<Act<C>> {
-        let out_before = self.out();
-        let (mut rows, mut acts, mut closing) = (BTreeSet::new(), Vec::new(), BTreeSet::new());
+    fn told(&mut self, from: C, by: Fingerprint, tell: Tell) -> Vec<Act<C>> {
+        let mut acts = Vec::new();
         match tell {
-            Tell::Changes { into: Members { homes, devices }, out } => {
-                for (key, home) in homes.into_iter().map(|key| (key, true)).chain(devices.into_iter().map(|key| (key, false))) {
-                    let full = self.list.len() >= MAX_KEYS;
-                    match self.list.get_mut(&key) {
-                        Some(entry) if entry.out => continue,
-                        Some(entry) => {
-                            if entry.home && !home {
-                                closing.insert(key.clone());
-                            }
-                            entry.home = home;
-                        }
-                        None if full => continue,
-                        None => {
-                            self.list.insert(key.clone(), Entry { home, out: false });
-                        }
-                    }
-                    rows.insert(key);
-                }
-                for key in out.keys() {
-                    let full = self.list.len() >= MAX_KEYS;
-                    match self.list.get_mut(key) {
-                        Some(entry) if entry.out => {}
-                        Some(entry) => {
-                            entry.out = true;
-                            closing.insert(key.clone());
-                            acts.push(Act::Log(Event::TakenOut { key: key.into(), by: by.into(), closed: self.open(key) }));
-                        }
-                        // Nobody has said that it is in, so it is refused as it is.
-                        None if full => continue,
-                        // Someone may yet say so, from a list older than this.
-                        None => {
-                            self.list.insert(key.clone(), Entry { home: out.homes.contains(key), out: true });
-                        }
-                    }
-                    rows.insert(key.clone());
-                }
+            Tell::Accepts(keys) if keys.len() > MAX_KEYS => return self.refuse(from, Refused::TooMany),
+            Tell::Accepts(keys) => {
+                let Some(Doing::Home { accepts, .. }) = self.connections.get_mut(&from) else { return acts };
+                let before = std::mem::replace(accepts, keys.clone());
+                let gone = before.difference(&keys).cloned().collect();
+                acts.push(Act::Store(Kept::Accepts(by.clone(), keys)));
+                acts.extend(self.close_unaccepted(&by, gone));
+                acts.extend(self.refresh_all());
             }
-            Tell::LetBack(keys) => {
-                for key in keys {
-                    let Some(entry) = self.list.get_mut(&key).filter(|entry| entry.out) else { continue };
-                    entry.out = false;
-                    acts.push(Act::Log(Event::LetBack { key: (&key).into(), by: by.into() }));
-                    rows.insert(key);
-                }
-            }
-        }
-        if !rows.is_empty() {
-            let row = |key: Fingerprint| {
-                let Entry { home, out } = self.list[&key];
-                Row { key, home, out }
-            };
-            acts.insert(0, Act::Store(rows.into_iter().map(row).collect()));
-        }
-        for key in closing {
-            acts.extend(self.take_out(&key));
-        }
-        let out = self.out();
-        if out != out_before {
-            for home in self.homes() {
-                acts.extend(self.say_home(home, &out));
+            Tell::AddHome(key) if self.homes.contains(&key) => {}
+            Tell::AddHome(_) if self.homes.len() >= MAX_HOMES => return self.refuse(from, Refused::TooMany),
+            Tell::AddHome(key) => {
+                acts.push(Act::Store(Kept::Home(key.clone())));
+                acts.push(Act::Log(Event::HomeAdded { key: (&key).into(), by: (&by).into() }));
+                self.homes.insert(key);
             }
         }
         acts.extend(self.say_home(from, &Answer::Told));
         acts
     }
 
-    /// Closes all that `key` has open.
-    fn take_out(&mut self, key: &Fingerprint) -> Vec<Act<C>> {
-        let mine: Vec<C> =
-            self.connections.iter().filter(|(_, doing)| doing.by() == Some(key)).map(|(connection, _)| *connection).collect();
+    /// Closes what is open to `home`, or asked for, from any key that it doesn't
+    /// accept. `gone` are the keys that it did accept until now.
+    fn close_unaccepted(&mut self, home: &Fingerprint, gone: BTreeSet<Fingerprint>) -> Vec<Act<C>> {
+        let Some((_, accepts)) = self.connected(home) else { return Vec::new() };
+        let mut closing: BTreeMap<Fingerprint, Vec<C>> = gone.into_iter().map(|key| (key, Vec::new())).collect();
+        for (connection, doing) in &self.connections {
+            if let Doing::Reaching(pair, _) | Doing::Joined(pair, true) = doing
+                && pair.to == *home
+                && !accepts.contains(&pair.from)
+            {
+                closing.entry(pair.from.clone()).or_default().push(*connection);
+            }
+        }
         let mut acts = Vec::new();
-        for connection in mine {
-            acts.extend(match self.connections.get(&connection) {
-                // Nothing more of what it carried is for this key.
-                Some(Doing::Joined(..)) => self.close(connection, Why::TakenOut),
-                Some(_) => self.refuse(connection, Refused::NotApproved),
-                None => Vec::new(),
-            });
+        for (key, connections) in closing {
+            acts.push(Act::Log(Event::TakenOut { key: (&key).into(), by: home.into(), closed: connections.len() }));
+            for connection in connections {
+                acts.extend(match self.connections.get(&connection) {
+                    // Nothing more of what it carried is for this key.
+                    Some(Doing::Joined(..)) => self.close(connection, Why::TakenOut),
+                    _ => self.refuse(connection, Refused::NotApproved),
+                });
+            }
         }
         acts
+    }
+
+    /// Whether any home that is connected accepts `key`.
+    fn known(&self, key: &Fingerprint) -> bool {
+        self.connections.values().any(|doing| matches!(doing, Doing::Home { accepts, .. } if accepts.contains(key)))
+    }
+
+    /// Closes the oldest watches of keys that nobody here accepts, if there are
+    /// too many for one more of `by`.
+    fn make_room(&mut self, by: &Fingerprint) -> Vec<Act<C>> {
+        let unknown: Vec<(C, bool)> = self
+            .connections
+            .iter()
+            .filter_map(|(connection, doing)| match doing {
+                Doing::Watch { by: key, .. } if !self.known(key) => Some((*connection, key == by)),
+                _ => None,
+            })
+            .collect();
+        let mine = || unknown.iter().filter(|(_, mine)| *mine);
+        let oldest =
+            if mine().count() >= MAX_UNKNOWN_EACH { mine().next() } else { unknown.first().filter(|_| unknown.len() >= MAX_UNKNOWN) };
+        oldest.map_or_else(Vec::new, |(oldest, _)| self.close(*oldest, Why::Crowded))
     }
 
     fn refuse(&mut self, connection: C, refused: Refused) -> Vec<Act<C>> {
@@ -404,6 +436,7 @@ impl<C: Copy + Ord> Place<C> {
         let mut acts = vec![Act::Close(connection, why)];
         match doing {
             Doing::Home { by, .. } => {
+                acts.push(Act::Store(Kept::Gone(by.clone())));
                 let waiting: Vec<C> = self
                     .connections
                     .iter()
@@ -432,22 +465,12 @@ impl<C: Copy + Ord> Place<C> {
         counted().filter(|key| *key == by).count() >= MAX_EACH || counted().count() >= MAX_ALL
     }
 
-    /// How many connections `key` has open.
-    fn open(&self, key: &Fingerprint) -> usize {
-        self.connections.values().filter(|doing| doing.by() == Some(key)).count()
-    }
-
-    /// A home's own connection.
-    fn connected(&self, home: &Fingerprint) -> Option<C> {
-        self.connections.iter().find(|(_, doing)| matches!(doing, Doing::Home { by, .. } if by == home)).map(|(connection, _)| *connection)
-    }
-
-    fn homes(&self) -> Vec<C> {
-        self.connections.iter().filter(|(_, doing)| matches!(doing, Doing::Home { .. })).map(|(connection, _)| *connection).collect()
-    }
-
-    fn out(&self) -> Answer {
-        Answer::Out(self.list.iter().filter(|(_, entry)| entry.out).map(|(key, _)| key.clone()).collect())
+    /// A home's own connection, and what it accepts.
+    fn connected(&self, home: &Fingerprint) -> Option<(C, &BTreeSet<Fingerprint>)> {
+        self.connections.iter().find_map(|(connection, doing)| match doing {
+            Doing::Home { by, accepts, .. } if by == home => Some((*connection, accepts)),
+            _ => None,
+        })
     }
 
     /// Says it to a home on its own connection, or closes one that doesn't read.
@@ -470,37 +493,39 @@ impl<C: Copy + Ord> Place<C> {
 
     /// Tells a watch what has changed, unless it has yet to read what it was last told.
     fn refresh(&mut self, watch: C) -> Vec<Act<C>> {
-        let homes = self.homes_connected();
-        match self.connections.get(&watch) {
-            Some(Doing::Watch { machines, unheard: false, .. })
-                if machines.iter().any(|(machine, connected)| homes.contains(machine) != *connected) =>
-            {
-                self.tell_watch(watch)
-            }
-            _ => Vec::new(),
-        }
+        let Some(Doing::Watch { by, machines, unheard }) = self.connections.get(&watch) else { return Vec::new() };
+        let changed = machines.iter().any(|(home, told)| self.standing_with(home, by).unwrap_or(false) != *told);
+        if (changed && !unheard) || self.refused_by_all(by, machines) { self.tell_watch(watch) } else { Vec::new() }
     }
 
     fn tell_watch(&mut self, watch: C) -> Vec<Act<C>> {
-        let homes = self.homes_connected();
-        let Some(Doing::Watch { machines, unheard, .. }) = self.connections.get_mut(&watch) else { return Vec::new() };
-        *unheard = true;
-        for (machine, connected) in machines.iter_mut() {
-            *connected = homes.contains(machine);
+        let Some(Doing::Watch { by, machines, .. }) = self.connections.get(&watch) else { return Vec::new() };
+        if self.refused_by_all(by, machines) {
+            return self.refuse(watch, Refused::NotApproved);
         }
-        let connected = machines.iter().filter(|(_, connected)| **connected).map(|(machine, _)| machine.clone()).collect();
+        let now: BTreeMap<_, _> = machines.keys().map(|home| (home.clone(), self.standing_with(home, by).unwrap_or(false))).collect();
+        let connected = now.iter().filter(|(_, accepts)| **accepts).map(|(home, _)| home.clone()).collect();
+        if let Some(Doing::Watch { machines, unheard, .. }) = self.connections.get_mut(&watch) {
+            (*machines, *unheard) = (now, true);
+        }
         vec![Act::Keep(watch), Act::Say(watch, Answer::Connected(connected).write())]
     }
 
-    fn homes_connected(&self) -> BTreeSet<Fingerprint> {
-        self.connections.values().filter_map(|doing| if let Doing::Home { by, .. } = doing { Some(by.clone()) } else { None }).collect()
+    /// Whether `home` accepts `key`, which only it can say, while it is connected.
+    fn standing_with(&self, home: &Fingerprint, key: &Fingerprint) -> Option<bool> {
+        self.connected(home).map(|(_, accepts)| accepts.contains(key))
+    }
+
+    /// Whether every one of `machines` is there to say that it doesn't accept `key`.
+    fn refused_by_all(&self, key: &Fingerprint, machines: &BTreeMap<Fingerprint, bool>) -> bool {
+        !machines.is_empty() && machines.keys().all(|home| self.standing_with(home, key) == Some(false))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Flow, Hello, JOINED, MAX_DATA, Received, Settings, Short};
+    use crate::{Flow, Hello, JOINED, MAX_DATA, Received, Short};
 
     const ATTIC: u8 = 1;
     const CELLAR: u8 = 2;
@@ -523,10 +548,6 @@ mod tests {
         secrets.map(print).into()
     }
 
-    fn members<const H: usize, const D: usize>(homes: [u8; H], devices: [u8; D]) -> Members {
-        Members { homes: prints(homes), devices: prints(devices) }
-    }
-
     /// A hub's program as plain data: what it sent, closed, kept and logged.
     struct Program {
         place: Place<u32>,
@@ -534,44 +555,61 @@ mod tests {
         next: u32,
         sent: BTreeMap<u32, Vec<Vec<u8>>>,
         closed: BTreeMap<u32, Why>,
-        rows: BTreeMap<Fingerprint, Row>,
+        /// The store.
+        homes: BTreeSet<Fingerprint>,
+        accepts: BTreeMap<Fingerprint, BTreeSet<Fingerprint>>,
         log: Vec<Event>,
         kept: BTreeMap<u32, Standing<u32>>,
     }
 
-    fn vouched() -> Vouched {
-        let settings = Settings::new([7; 32], [print(ATTIC)]);
-        settings.place(settings.place_of(&print(ATTIC)).expect("named")).expect("vouched for")
+    fn hubs() -> Key {
+        key(77)
     }
 
     impl Program {
         fn new() -> Self {
-            Self::with([])
+            Self::with([ATTIC])
         }
 
-        fn with(rows: impl IntoIterator<Item = Row>) -> Self {
-            let rows: BTreeMap<_, _> = rows.into_iter().map(|row| (row.key.clone(), row)).collect();
-            let (vouched, all) = (vouched(), rows.values().cloned().collect::<Vec<_>>());
-            let name = vouched.key.fingerprint();
-            let place = Place::new(vouched, "store".into(), all);
-            Self { place, name, next: 0, sent: BTreeMap::new(), closed: BTreeMap::new(), rows, log: Vec::new(), kept: BTreeMap::new() }
+        fn with<const N: usize>(homes: [u8; N]) -> Self {
+            let homes = prints(homes);
+            Self {
+                place: Place::new(hubs(), homes.clone()),
+                name: hubs().fingerprint(),
+                next: 0,
+                sent: BTreeMap::new(),
+                closed: BTreeMap::new(),
+                homes,
+                accepts: BTreeMap::new(),
+                log: Vec::new(),
+                kept: BTreeMap::new(),
+            }
         }
 
-        /// A fleet of two homes and a device, with both homes' own connections.
+        /// A fleet of two homes, both connected, that accept each other and a device.
         fn lab() -> (Self, u32, u32) {
-            let mut hub = Self::new();
-            let attic = hub.ask(ATTIC, &Ask::Home);
-            hub.tell(attic, &Tell::Changes { into: members([ATTIC, CELLAR], [IPAD]), out: Members::default() });
-            let cellar = hub.ask(CELLAR, &Ask::Home);
+            let mut hub = Self::with([ATTIC, CELLAR]);
+            let attic = hub.home(ATTIC, [CELLAR, IPAD]);
+            let cellar = hub.home(CELLAR, [ATTIC, IPAD]);
             hub.sent.clear();
             hub.log.clear();
             (hub, attic, cellar)
         }
 
+        fn home<const N: usize>(&mut self, secret: u8, accepts: [u8; N]) -> u32 {
+            let home = self.ask(secret, &Ask::Home(prints(accepts)));
+            if !self.closed.contains_key(&home) {
+                assert_eq!(Answer::read(&self.sent[&home][0]), Ok(Answer::Told));
+            }
+            home
+        }
+
         fn act(&mut self, acts: Vec<Act<u32>>, message: &[u8]) {
             for act in acts {
                 match act {
-                    Act::Store(rows) => self.rows.extend(rows.into_iter().map(|row| (row.key.clone(), row))),
+                    Act::Store(Kept::Home(home)) => assert!(self.homes.insert(home)),
+                    Act::Store(Kept::Accepts(home, keys)) => drop(self.accepts.insert(home, keys)),
+                    Act::Store(Kept::Gone(home)) => assert!(self.accepts.remove(&home).is_some()),
                     Act::Say(to, message) => self.sent.entry(to).or_default().push(message),
                     Act::Pass(to) => self.sent.entry(to).or_default().push(message.to_vec()),
                     Act::Close(which, why) => {
@@ -618,8 +656,8 @@ mod tests {
             self.say(home, &tell.write());
         }
 
-        fn remove(&mut self, home: u32, out: Members) {
-            self.tell(home, &Tell::Changes { into: Members::default(), out });
+        fn accept<const N: usize>(&mut self, home: u32, keys: [u8; N]) {
+            self.tell(home, &Tell::Accepts(prints(keys)));
         }
 
         fn leave(&mut self, connection: u32) {
@@ -657,22 +695,27 @@ mod tests {
 
         /// As a program that lost its memory and not its connections.
         fn forget(&mut self) {
-            self.place = Place::new(vouched(), "store".into(), self.rows.values().cloned());
-            self.place.resume(self.kept.clone());
+            self.place = Place::new(hubs(), self.homes.clone());
+            let acts = self.place.resume(self.kept.clone(), self.accepts.clone());
+            self.act(acts, &[]);
         }
     }
 
     #[test]
-    fn a_first_home_brings_the_rest_in_and_they_reach_each_other() {
+    fn a_first_home_adds_the_rest_and_they_reach_each_other() {
         let mut hub = Program::new();
-        let refused = hub.ask(CELLAR, &Ask::Home);
+        let refused = hub.home(CELLAR, [ATTIC]);
         assert_eq!(hub.refused(refused), Refused::NotApproved);
-        let attic = hub.ask(ATTIC, &Ask::Home);
-        assert_eq!(hub.answers(attic), [Answer::Welcome { store: "store".into() }, Answer::Out(prints([]))]);
-        hub.tell(attic, &Tell::Changes { into: members([ATTIC, CELLAR], [IPAD]), out: Members::default() });
+        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
+        let still = hub.home(CELLAR, [ATTIC]);
+        assert_eq!(hub.refused(still), Refused::NotApproved, "that a home accepts a key makes it no home");
+        hub.sent.clear();
+        hub.tell(attic, &Tell::AddHome(print(CELLAR)));
         assert_eq!(hub.answers(attic), [Answer::Told]);
-        assert_eq!(hub.rows.len(), 3);
-        let cellar = hub.ask(CELLAR, &Ask::Home);
+        assert_eq!(hub.homes, prints([ATTIC, CELLAR]));
+        hub.leave(attic);
+        let cellar = hub.home(CELLAR, [ATTIC]);
+        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
         for (from, to, home) in [(IPAD, ATTIC, attic), (CELLAR, ATTIC, attic), (ATTIC, CELLAR, cellar)] {
             let (one, other) = hub.stream(from, to, home);
             let (mut flow, mut far) = (Flow::default(), Flow::default());
@@ -688,13 +731,13 @@ mod tests {
     #[test]
     fn a_device_is_no_home() {
         let (mut hub, attic, _) = Program::lab();
-        let device = hub.ask(IPAD, &Ask::Home);
+        let device = hub.home(IPAD, [ATTIC]);
         assert_eq!(hub.refused(device), Refused::NotApproved);
         let to_device = hub.ask(ATTIC, &Ask::Reach(print(IPAD)));
         assert_eq!(hub.refused(to_device), Refused::NotConnected);
         let asking = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
         let Answer::Wanted { ticket } = hub.answers(attic)[0] else { panic!("nobody is wanted") };
-        for other in [IPAD, CELLAR] {
+        for other in [IPAD, CELLAR, STRANGER] {
             let taking = hub.ask(other, &Ask::Take(ticket));
             assert_eq!(hub.refused(taking), Refused::NotConnected, "only the home that was asked takes it");
         }
@@ -702,65 +745,114 @@ mod tests {
     }
 
     #[test]
-    fn a_key_taken_out_loses_all_it_has_open_and_stays_out() {
+    fn each_home_speaks_for_itself_alone() {
+        let (mut hub, attic, cellar) = Program::lab();
+        hub.accept(cellar, [ATTIC]);
+        let to_cellar = hub.ask(IPAD, &Ask::Reach(print(CELLAR)));
+        assert_eq!(hub.refused(to_cellar), Refused::NotApproved, "the attic's word opens nothing here");
+        hub.stream(IPAD, ATTIC, attic);
+        // Whatever one says, the other's list is as it was.
+        for keys in [&[STRANGER, IPAD][..], &[]] {
+            let attics = hub.accepts[&print(ATTIC)].clone();
+            hub.tell(cellar, &Tell::Accepts(keys.iter().map(|key| print(*key)).collect()));
+            assert_eq!(hub.accepts[&print(ATTIC)], attics);
+            let stranger = hub.ask(STRANGER, &Ask::Reach(print(ATTIC)));
+            assert_eq!(hub.refused(stranger), Refused::NotApproved);
+        }
+    }
+
+    #[test]
+    fn a_key_that_a_home_drops_loses_what_it_has_open_there_and_nothing_else() {
         let (mut hub, attic, cellar) = Program::lab();
         let (one, other) = hub.stream(IPAD, ATTIC, attic);
-        let (kept, _) = hub.stream(CELLAR, ATTIC, attic);
-        let watch = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
+        let (from_cellar, _) = hub.stream(CELLAR, ATTIC, attic);
+        let (to_cellar, _) = hub.stream(IPAD, CELLAR, cellar);
+        let [alone, both] =
+            [&[ATTIC][..], &[ATTIC, CELLAR]].map(|homes| hub.ask(IPAD, &Ask::Watch(homes.iter().map(|home| print(*home)).collect())));
+        hub.say(both, HEARD);
         let waiting = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
         hub.sent.clear();
         hub.log.clear();
-        hub.remove(cellar, members([], [IPAD]));
+        hub.accept(attic, [CELLAR]);
         assert_eq!([&one, &other].map(|end| hub.closed[end]), [Why::TakenOut; 2]);
-        assert_eq!([watch, waiting].map(|connection| hub.refused(connection)), [Refused::NotApproved; 2]);
-        assert!(!hub.closed.contains_key(&kept));
-        assert_eq!(hub.log[0], Event::TakenOut { key: short(IPAD), by: short(CELLAR), closed: 3 });
-        let out = Answer::Out(prints([IPAD]));
-        assert_eq!(hub.answers(attic), [out.clone()]);
-        assert_eq!(hub.answers(cellar), [out, Answer::Told]);
-
-        // An older list, which still has it, at a home that connects again.
-        let attic = hub.ask(ATTIC, &Ask::Home);
-        hub.tell(attic, &Tell::Changes { into: members([ATTIC, CELLAR], [IPAD]), out: Members::default() });
-        let again = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
-        assert_eq!(hub.refused(again), Refused::NotApproved);
-        hub = Program::with(hub.rows.into_values());
-        let again = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
-        assert_eq!(hub.refused(again), Refused::NotApproved, "also once the hub has started again");
-
-        let attic = hub.ask(ATTIC, &Ask::Home);
-        hub.tell(attic, &Tell::LetBack(prints([IPAD])));
-        assert!(!hub.rows[&print(IPAD)].out);
-        let again = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
-        assert_eq!(hub.answers(again), [Answer::Connected(prints([ATTIC]))]);
+        // Also the watch that has yet to read what it was last told.
+        assert_eq!([alone, waiting].map(|connection| hub.refused(connection)), [Refused::NotApproved; 2]);
+        assert_eq!(hub.answers(both), [Answer::Connected(prints([CELLAR]))]);
+        assert!([from_cellar, to_cellar, both].iter().all(|open| !hub.closed.contains_key(open)));
+        assert_eq!(hub.log[0], Event::TakenOut { key: short(IPAD), by: short(ATTIC), closed: 2 });
+        assert_eq!(hub.answers(attic), [Answer::Told]);
+        hub.accept(attic, [CELLAR, IPAD]);
+        hub.stream(IPAD, ATTIC, attic);
     }
 
     #[test]
-    fn a_removal_counts_whatever_came_first() {
+    fn a_home_that_returns_closes_what_it_no_longer_accepts() {
+        let (mut hub, attic, _) = Program::lab();
+        let (from_ipad, _) = hub.stream(IPAD, ATTIC, attic);
+        let (from_cellar, _) = hub.stream(CELLAR, ATTIC, attic);
+        hub.leave(attic);
+        assert!(!hub.closed.contains_key(&from_ipad), "a stream goes on without the home's own connection");
+        assert_eq!(hub.accepts.keys().cloned().collect::<BTreeSet<_>>(), prints([CELLAR]), "and its list is forgotten");
+        hub.home(ATTIC, [CELLAR]);
+        assert_eq!(hub.closed[&from_ipad], Why::TakenOut);
+        assert!(!hub.closed.contains_key(&from_cellar));
+    }
+
+    // An approved device must never be told that it isn't because its homes are off.
+    #[test]
+    fn a_key_isnt_refused_for_a_home_that_cant_be_asked() {
         let (mut hub, attic, cellar) = Program::lab();
-        hub.remove(cellar, members([], [STRANGER]));
-        hub.tell(attic, &Tell::Changes { into: members([], [STRANGER]), out: Members::default() });
-        let stranger = hub.ask(STRANGER, &Ask::Watch(prints([ATTIC])));
-        assert_eq!(hub.refused(stranger), Refused::NotApproved);
-        hub.tell(attic, &Tell::Changes { into: members([], [IPAD]), out: members([], [IPAD]) });
-        assert!(hub.rows[&print(IPAD)].out, "both at once is out");
+        let watch = hub.ask(STRANGER, &Ask::Watch(prints([ATTIC])));
+        assert_eq!(hub.refused(watch), Refused::NotApproved);
+        hub.leave(attic);
+        for who in [IPAD, STRANGER] {
+            let stream = hub.ask(who, &Ask::Reach(print(ATTIC)));
+            assert_eq!(hub.refused(stream), Refused::NotConnected);
+            let watch = hub.ask(who, &Ask::Watch(prints([ATTIC])));
+            assert_eq!(hub.answers(watch), [Answer::Connected(prints([]))]);
+            hub.say(watch, HEARD);
+        }
+        let (stranger, ipad) = (hub.next, hub.next - 2);
+        let some_off = hub.ask(STRANGER, &Ask::Watch(prints([ATTIC, CELLAR])));
+        assert_eq!(hub.answers(some_off), [Answer::Connected(prints([]))], "the attic may know it");
+        hub.home(ATTIC, [IPAD]);
+        assert_eq!(hub.answers(ipad), [Answer::Connected(prints([ATTIC]))]);
+        assert_eq!([stranger, some_off].map(|watch| hub.refused(watch)), [Refused::NotApproved; 2]);
+        assert!(!hub.closed.contains_key(&cellar));
     }
 
     #[test]
-    fn a_home_taken_out_is_cut_off() {
+    fn keys_that_nobody_knows_make_room_for_each_other() {
+        let (mut hub, attic, _) = Program::lab();
+        let known = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
+        hub.leave(attic);
+        let watch = Ask::Watch(prints([ATTIC]));
+        let mine: Vec<u32> = (0..=MAX_UNKNOWN_EACH).map(|_| hub.ask(STRANGER, &watch)).collect();
+        assert_eq!(hub.closed[&mine[0]], Why::Crowded);
+        let others: Vec<u32> = (0..MAX_UNKNOWN).map(|other| hub.ask(100 + other as u8, &watch)).collect();
+        assert!(mine.iter().all(|old| hub.closed.contains_key(old)));
+        assert!(others.iter().all(|new| !hub.closed.contains_key(new)));
+        assert!(!hub.closed.contains_key(&known), "the cellar knows it");
+    }
+
+    #[test]
+    fn what_a_home_may_say_is_limited() {
         let (mut hub, attic, cellar) = Program::lab();
-        let (one, other) = hub.stream(IPAD, ATTIC, attic);
-        let watch = hub.ask(IPAD, &Ask::Watch(prints([ATTIC, CELLAR])));
-        hub.say(watch, HEARD);
-        hub.sent.clear();
-        hub.remove(cellar, members([ATTIC], []));
-        assert_eq!(hub.refused(attic), Refused::NotApproved);
-        assert_eq!([&one, &other].map(|end| hub.closed[end]), [Why::TakenOut; 2]);
-        assert_eq!(hub.answers(watch), [Answer::Connected(prints([CELLAR]))]);
-        let first_home = hub.ask(ATTIC, &Ask::Home);
-        assert_eq!(hub.refused(first_home), Refused::NotApproved, "the settings don't bring it back");
-        hub.remove(cellar, members([CELLAR], []));
-        assert_eq!(hub.refused(cellar), Refused::NotApproved, "nor may it speak again");
+        let keys = |count: usize| (0..count).map(|key| Fingerprint(format!("{key:064x}"))).collect::<BTreeSet<_>>();
+        hub.tell(attic, &Tell::Accepts(keys(MAX_KEYS)));
+        assert_eq!(hub.answers(attic), [Answer::Told]);
+        hub.tell(attic, &Tell::Accepts(keys(MAX_KEYS + 1)));
+        assert_eq!(hub.refused(attic), Refused::TooMany);
+        let again = hub.ask(ATTIC, &Ask::Home(keys(MAX_KEYS + 1)));
+        assert_eq!(hub.refused(again), Refused::TooMany);
+        for home in keys(MAX_HOMES - 2) {
+            hub.tell(cellar, &Tell::AddHome(home));
+            hub.say(cellar, HEARD);
+        }
+        hub.tell(cellar, &Tell::AddHome(print(CELLAR)));
+        assert!(!hub.closed.contains_key(&cellar), "it is a home already");
+        hub.tell(cellar, &Tell::AddHome(print(STRANGER)));
+        assert_eq!((hub.refused(cellar), hub.homes.len()), (Refused::TooMany, MAX_HOMES));
     }
 
     #[test]
@@ -774,10 +866,10 @@ mod tests {
         hub.say(watch, HEARD);
         assert_eq!(hub.answers(watch), [Answer::Connected(prints([]))]);
         hub.say(watch, HEARD);
-        let attic = hub.ask(ATTIC, &Ask::Home);
+        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
         assert_eq!(hub.answers(watch), [Answer::Connected(prints([ATTIC]))]);
         hub.say(watch, HEARD);
-        let again = hub.ask(ATTIC, &Ask::Home);
+        let again = hub.home(ATTIC, [IPAD]);
         assert_eq!(hub.closed[&attic], Why::Replaced);
         assert_eq!(hub.answers(watch), [], "nothing changed for it");
         hub.leave(again);
@@ -790,10 +882,10 @@ mod tests {
         let first = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
         hub.leave(attic);
         assert_eq!(hub.refused(first), Refused::NotConnected);
-        let attic = hub.ask(ATTIC, &Ask::Home);
+        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
         let asking = hub.ask(IPAD, &Ask::Reach(print(ATTIC)));
         let wanted = hub.answers(attic).pop();
-        let attic = hub.ask(ATTIC, &Ask::Home);
+        let attic = hub.home(ATTIC, [CELLAR, IPAD]);
         assert_eq!(hub.answers(attic).pop(), wanted, "its new connection is told too");
         hub.leave(asking);
         let Some(Answer::Wanted { ticket }) = wanted else { panic!("nobody is wanted") };
@@ -862,11 +954,11 @@ mod tests {
             (connection, Some(greeting), hub.sent[&connection][0].clone())
         });
         let (_, greeting, answer) = &mut ends[0];
-        let [proof, _] = greeting.take().expect("unused").ask(&key(ATTIC), &hub.name, answer, &Ask::Home).expect("the hub's key");
+        let [proof, _] = greeting.take().expect("unused").ask(&key(ATTIC), &hub.name, answer, &Ask::Take(0)).expect("the hub's key");
         hub.say(ends[1].0, &proof);
         assert_eq!(hub.closed[&ends[1].0], Why::NotUnderstood);
         let greeting = ends[1].1.take().expect("unused");
-        assert!(greeting.ask(&key(ATTIC), &print(STRANGER), &ends[1].2, &Ask::Home).is_err(), "another hub's key");
+        assert!(greeting.ask(&key(ATTIC), &print(STRANGER), &ends[1].2, &Ask::Take(0)).is_err(), "another hub's key");
     }
 
     #[test]
@@ -876,7 +968,8 @@ mod tests {
         let watch = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
         let waiting = hub.ask(CELLAR, &Ask::Reach(print(ATTIC)));
         let Some(Answer::Wanted { ticket }) = hub.answers(attic).pop() else { panic!("nobody is wanted") };
-        hub.remove(cellar, members([], [STRANGER]));
+        let to_cellar = hub.stream(IPAD, CELLAR, cellar).0;
+        hub.accept(cellar, [IPAD]);
         hub.sent.clear();
         hub.forget();
         let message = [&[0][..], &[7; MAX_DATA]].concat();
@@ -887,8 +980,21 @@ mod tests {
         hub.leave(attic);
         hub.say(watch, HEARD);
         assert_eq!(hub.answers(watch).last(), Some(&Answer::Connected(prints([]))));
-        let stranger = hub.ask(STRANGER, &Ask::Home);
-        assert_eq!(hub.refused(stranger), Refused::NotApproved);
+        let from_attic = hub.ask(ATTIC, &Ask::Reach(print(CELLAR)));
+        assert_eq!(hub.refused(from_attic), Refused::NotApproved, "it knows what the cellar accepts");
+        hub.accept(cellar, []);
+        assert_eq!(hub.closed[&to_cellar], Why::TakenOut);
+    }
+
+    #[test]
+    fn a_home_whose_list_wasnt_kept_connects_again() {
+        let (mut hub, attic, cellar) = Program::lab();
+        hub.accepts.remove(&print(ATTIC));
+        hub.kept.remove(&cellar);
+        hub.forget();
+        assert_eq!(hub.closed[&attic], Why::Left);
+        assert_eq!(hub.accepts.len(), 0, "what a home said that went meanwhile is forgotten");
+        hub.home(ATTIC, [IPAD]);
     }
 
     // A line has a key's first digits alone, as the log's examples in the README.
@@ -896,24 +1002,25 @@ mod tests {
     fn a_log_line_cuts_keys_short() {
         let (mut hub, _, cellar) = Program::lab();
         hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
-        hub.remove(cellar, members([], [IPAD]));
+        hub.accept(cellar, [ATTIC]);
+        let refused = hub.ask(IPAD, &Ask::Reach(print(CELLAR)));
+        assert!(hub.closed.contains_key(&refused));
         let [place, ipad, by] = [&hub.name, &print(IPAD), &print(CELLAR)].map(|key| key.0[..12].to_owned());
         assert_eq!(
             hub.log.iter().map(|event| event.line(&hub.name, Some("now"))).collect::<Vec<_>>(),
             [
                 format!(r#"{{"at":"now","place":"{place}","event":"connected","key":"{ipad}","as":"device"}}"#),
-                format!(r#"{{"at":"now","place":"{place}","event":"taken_out","key":"{ipad}","by":"{by}","closed":1}}"#),
+                format!(r#"{{"at":"now","place":"{place}","event":"taken_out","key":"{ipad}","by":"{by}","closed":0}}"#),
                 format!(r#"{{"at":"now","place":"{place}","event":"refused","key":"{ipad}","why":"not_approved"}}"#),
             ]
         );
     }
 
     #[test]
-    fn rows_that_werent_kept_are_told_to_nobody() {
+    fn what_wasnt_kept_is_told_to_nobody() {
         let (mut hub, _, cellar) = Program::lab();
-        let watch = hub.ask(IPAD, &Ask::Watch(prints([ATTIC])));
-        let tell = Tell::Changes { into: Members::default(), out: members([], [IPAD]) };
-        let acts = crate::unkept(hub.place.message(cellar, &tell.write()));
+        let watch = hub.ask(IPAD, &Ask::Watch(prints([CELLAR])));
+        let acts = crate::unkept(hub.place.message(cellar, &Tell::Accepts(prints([ATTIC])).write()));
         assert_eq!(acts, [Act::Close(watch, Why::Refused)]);
     }
 }

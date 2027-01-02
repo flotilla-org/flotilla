@@ -1,12 +1,12 @@
 use std::{
     cell::{RefCell, RefMut},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
 };
 
 use js_sys::Uint8Array;
 use rigging_sqlite::durable::Durable;
 use serde::{Deserialize, Serialize};
-use tender_hub::{Act, Place as Rules, Settings, Standing, Why, secret, unkept};
+use tender_hub::{Act, Kept as Stored, Place as Rules, Settings, Standing, Why, secret, unkept};
 use tender_hub_store::{STORE, keep, open, place};
 use tender_types::Fingerprint;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -70,11 +70,10 @@ impl Place {
                 None => place(&store).map_err(said)?.ok_or("nobody has connected here")?,
             };
             let vouched = settings(&self.env)?.place(&name).ok_or("the settings no longer name this fleet")?;
-            let store_name = random().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-            let kept = open(&store, &name, &store_name).map_err(said)?;
-            let rules = Rules::new(vouched, kept.store, kept.rows);
+            let stored = open(&store, &name, &vouched.first_home).map_err(said)?;
+            let rules = Rules::new(vouched.key, stored.homes);
             let mut made = Held { name, rules, store, sockets: BTreeMap::new(), last: 0 };
-            made.again(self.state.get_websockets());
+            made.again(self.state.get_websockets(), stored.accepts);
             *held = Some(made);
         }
         RefMut::filter_map(held, Option::as_mut).map_err(|_| "no place".into())
@@ -96,7 +95,7 @@ fn said(error: rigging_sqlite::Error) -> Error {
 }
 
 impl Held {
-    fn again(&mut self, sockets: Vec<WebSocket>) {
+    fn again(&mut self, sockets: Vec<WebSocket>, accepts: BTreeMap<Fingerprint, BTreeSet<Fingerprint>>) {
         let mut standings = Vec::new();
         for socket in sockets {
             let Ok(Some(Kept { id, standing })) = socket.deserialize_attachment::<Kept>() else { continue };
@@ -110,7 +109,8 @@ impl Held {
                 None => close(&socket, Why::Crowded),
             }
         }
-        self.rules.resume(standings);
+        let acts = self.rules.resume(standings, accepts);
+        self.act(None, acts, &[]);
     }
 
     /// Does what the rules say. A socket that can't be sent to is closing, and the
@@ -119,9 +119,12 @@ impl Held {
         let mut acts = acts.into_iter();
         while let Some(act) = acts.next() {
             match act {
-                Act::Store(rows) => {
-                    if let Err(error) = keep(&self.store, &rows) {
-                        console_error!("a fleet's list couldn't be kept: {error}");
+                Act::Store(stored) => {
+                    if let Err(error) = keep(&self.store, &stored) {
+                        console_error!("what a home said couldn't be kept: {error}");
+                        if matches!(stored, Stored::Gone(_)) {
+                            continue;
+                        }
                         self.act(None, unkept(acts.collect()), message);
                         if let Some((id, socket)) = from.and_then(|id| Some((id, self.sockets.remove(&id)?))) {
                             close(&socket, Why::Left);

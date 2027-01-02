@@ -17,13 +17,13 @@ pub enum Event {
         from: Short,
         to: Short,
     },
-    /// `closed` connections of the key's went with it.
+    /// The home `by` no longer accepts the key, which closed this many streams.
     TakenOut {
         key: Short,
         by: Short,
         closed: usize,
     },
-    LetBack {
+    HomeAdded {
         key: Short,
         by: Short,
     },
@@ -43,6 +43,8 @@ pub enum Event {
 pub enum Role {
     Home,
     Device,
+    /// No home that is connected accepts it.
+    Unknown,
 }
 
 /// The first 12 digits of a key's fingerprint.

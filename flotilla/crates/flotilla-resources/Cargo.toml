@@ -16,6 +16,7 @@ flotilla-address = {workspace = true}
 flotilla-cbor = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-schema = {workspace = true}
+tender-types = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 tokio = {workspace = true, features = ["full"]}

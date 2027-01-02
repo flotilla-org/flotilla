@@ -17,9 +17,9 @@ use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt, future::poll_immediate};
 use tender_client::{
     Key, NoStream, Platform,
-    hub::{Answer, Home, Hub, HubPlatform, Members, Tell, WebSocket},
+    hub::{Answer, Home, Hub, HubPlatform, Tell, WebSocket},
 };
-use tender_hub::{Act, LIMIT, Place, Row, Settings, Vouched};
+use tender_hub::{Act, LIMIT, Place};
 use tender_types::{Fingerprint, hub::HubAddress};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, split},
@@ -49,7 +49,6 @@ struct Here(Arc<Mutex<State>>);
 
 struct State {
     place: Place<u64>,
-    rows: BTreeMap<Fingerprint, Row>,
     sockets: BTreeMap<u64, mpsc::UnboundedSender<io::Result<Vec<u8>>>>,
     next: u64,
     /// When each dial came.
@@ -60,17 +59,16 @@ struct State {
     silent: bool,
 }
 
-fn vouched() -> Vouched {
-    let settings = Settings::new([7; 32], [print(ATTIC)]);
-    settings.place(settings.place_of(&print(ATTIC)).expect("named")).expect("vouched for")
+/// The hub's own.
+const HUB: u8 = 77;
+
+fn place() -> Place<u64> {
+    Place::new(key(HUB), prints([ATTIC, CELLAR]))
 }
 
 impl Here {
     fn new() -> Self {
-        let rows = [(ATTIC, true), (CELLAR, true), (IPAD, false)];
-        let rows: BTreeMap<_, _> = rows.map(|(who, home)| (print(who), Row { key: print(who), home, out: false })).into();
-        let place = Place::new(vouched(), "store".into(), rows.values().cloned());
-        Self(Arc::new(Mutex::new(State { place, rows, sockets: BTreeMap::new(), next: 0, dials: Vec::new(), up: true, silent: false })))
+        Self(Arc::new(Mutex::new(State { place: place(), sockets: BTreeMap::new(), next: 0, dials: Vec::new(), up: true, silent: false })))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -78,7 +76,7 @@ impl Here {
     }
 
     fn hub(&self, who: u8) -> Hub {
-        let address = HubAddress::new("https://hub.example", &vouched().key.fingerprint()).expect("an address");
+        let address = HubAddress::new("https://hub.example", &print(HUB)).expect("an address");
         Hub::new(address, key(who), Arc::new(self.clone()))
     }
 
@@ -86,7 +84,7 @@ impl Here {
     fn restart(&self, up: bool) {
         let mut state = self.state();
         state.sockets.clear();
-        state.place = Place::new(vouched(), "store".into(), state.rows.values().cloned().collect::<Vec<_>>());
+        state.place = place();
         state.up = up;
     }
 
@@ -99,11 +97,10 @@ impl State {
     fn act(&mut self, acts: Vec<Act<u64>>, message: &[u8]) {
         for act in acts {
             match act {
-                Act::Store(rows) => self.rows.extend(rows.into_iter().map(|row| (row.key.clone(), row))),
                 Act::Say(to, message) => self.send(to, message),
                 Act::Pass(to) => self.send(to, message.to_vec()),
                 Act::Close(which, _) => drop(self.sockets.remove(&which)),
-                Act::Keep(_) | Act::Log(_) => {}
+                Act::Store(_) | Act::Keep(_) | Act::Log(_) => {}
             }
         }
     }
@@ -130,7 +127,7 @@ impl Platform for Here {
 #[async_trait]
 impl HubPlatform for Here {
     async fn web_socket(&self, url: &str) -> io::Result<Box<dyn WebSocket>> {
-        assert_eq!(url, format!("wss://hub.example/{}", vouched().key.fingerprint().0));
+        assert_eq!(url, format!("wss://hub.example/{}", print(HUB).0));
         let (hear, heard) = mpsc::unbounded();
         let (say, mut said) = mpsc::channel::<Vec<u8>>(1);
         let id = {
@@ -223,7 +220,7 @@ async fn serve(hub: Hub, mut home: Home) {
 
 async fn attic(here: &Here) -> tokio::task::JoinHandle<()> {
     let hub = here.hub(ATTIC);
-    let home = hub.home().await.expect("a home");
+    let home = hub.home(prints([IPAD])).await.expect("a home");
     spawn(serve(hub, home))
 }
 
@@ -255,7 +252,7 @@ async fn a_stream_carries_all_of_it_both_ways() {
 async fn a_reader_that_stops_stops_the_writer() {
     let here = Here::new();
     let hub = here.hub(ATTIC);
-    let mut home = hub.home().await.expect("a home");
+    let mut home = hub.home(prints([IPAD])).await.expect("a home");
     let asking = here.hub(IPAD);
     let asking = spawn(async move { asking.reach(&print(ATTIC)).await.expect("a stream") });
     let ticket = loop {
@@ -339,22 +336,27 @@ async fn a_dropped_next_loses_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_key_taken_out_ends_its_watch_and_streams() {
+async fn a_key_that_a_home_drops_loses_its_watch_and_streams() {
     let here = Here::new();
-    let _attic = attic(&here).await;
+    let at_attic = here.hub(ATTIC);
+    let mut attic = at_attic.home(prints([IPAD])).await.expect("a home");
     let hub = here.hub(IPAD);
     let mut watch = hub.watch([print(ATTIC)]);
     assert_eq!(watch.next().await, Some(Ok(prints([ATTIC]))));
-    let mut stream = hub.reach(&print(ATTIC)).await.expect("a stream");
-    let mut cellar = here.hub(CELLAR).home().await.expect("a home");
-    assert_eq!(cellar.next().await, Ok(Answer::Out(prints([]))));
-    cellar.tell(&Tell::Changes { into: Members::default(), out: Members { homes: prints([]), devices: prints([IPAD]) } });
-    assert_eq!(cellar.next().await, Ok(Answer::Out(prints([IPAD]))));
-    assert_eq!(cellar.next().await, Ok(Answer::Told));
+    let asking = hub.clone();
+    let asking = spawn(async move { asking.reach(&print(ATTIC)).await.expect("a stream") });
+    let Ok(Answer::Wanted { ticket }) = attic.next().await else { panic!("nobody is wanted") };
+    let (taken, asked) = join!(at_attic.take(ticket), asking);
+    let (_taken, mut stream) = (taken.expect("taken"), asked.expect("joined"));
+    attic.tell(&Tell::Accepts(prints([])));
+    assert_eq!(attic.next().await, Ok(Answer::Told));
     assert!(stream.read_u8().await.is_err());
     assert_eq!(watch.next().await, Some(Err(NoStream::NotApproved)));
     assert_eq!(watch.next().await, None);
     assert_eq!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::NotApproved));
+    drop(attic);
+    assert_eq!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::NotConnected), "nobody is there to say");
+    assert_eq!(hub.watch([print(ATTIC)]).next().await, Some(Ok(prints([]))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -363,7 +365,7 @@ async fn what_keeps_a_stream_away_is_said() {
     let hub = here.hub(IPAD);
     assert_eq!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::NotConnected));
     // A home that is there and takes nothing.
-    let _home = here.hub(ATTIC).home().await.expect("a home");
+    let _home = here.hub(ATTIC).home(prints([IPAD])).await.expect("a home");
     let asked = Instant::now();
     assert!(matches!(hub.reach(&print(ATTIC)).await.err(), Some(NoStream::Unreachable { .. })));
     assert_eq!(asked.elapsed(), Duration::from_secs(10));
@@ -381,7 +383,7 @@ async fn what_keeps_a_stream_away_is_said() {
     #[async_trait]
     impl HubPlatform for Another {
         async fn web_socket(&self, _: &str) -> io::Result<Box<dyn WebSocket>> {
-            self.0.web_socket(&format!("wss://hub.example/{}", vouched().key.fingerprint().0)).await
+            self.0.web_socket(&format!("wss://hub.example/{}", print(HUB).0)).await
         }
     }
     let another = Hub::new(elsewhere, key(IPAD), Arc::new(Another(here)));

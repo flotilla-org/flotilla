@@ -19,13 +19,13 @@ use rigging_service::{Installed, Manager, Program, Service};
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
-use tender_types::hub::HubAddress;
+use tender_types::{hub::HubAddress, reason::NoStream};
 use tokio::io::join;
 
 use crate::{
     BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
     api::{
-        self, ApproveReply, BindingEntry, ConfirmInvite, Diagnostics, ErrorBody, HubState, HubStatus, Instance, Invite, LetBack,
+        self, AddHubHome, ApproveReply, BindingEntry, ConfirmInvite, Diagnostics, ErrorBody, HubState, HubStatus, Instance, Invite,
         MakeInvite, OpenInvite, Parts, PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, ReadReply, Reply, TrustedInstance,
         TrustedMember, Untrust,
     },
@@ -141,7 +141,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum HubCommand {
-    /// This instance's hub as one of the fleet's homes, and the keys it keeps out.
+    /// The hub that this instance is a home of its fleet on, and whether it is connected.
     Status,
     /// Ask a hub for the place of the fleet whose first home is this instance,
     /// and print the line that names it in the fleet's designation. Whoever runs
@@ -150,8 +150,9 @@ enum HubCommand {
         /// The hub, such as https://hub.example.
         hub: String,
     },
-    /// Let a key back that someone took out, once the fleet lists it again.
-    LetBack { fingerprint: String },
+    /// Have the hub take another instance for a home of this fleet too, so that
+    /// it may stay connected. Any home that is connected can.
+    AddHome { fingerprint: String },
 }
 
 #[derive(Subcommand)]
@@ -556,24 +557,20 @@ async fn hub(control: &Control, json: bool, command: HubCommand) -> Result<(), S
             let address = HubAddress::new(hub, &place).map_err(|error| format!("{hub} answered {}: {error}", response.status()))?;
             show(json, &address, || format!("hub: {address}"))
         }
-        HubCommand::LetBack { fingerprint } => control.post(api::LET_BACK, &LetBack { key: Fingerprint(fingerprint) }).await,
+        HubCommand::AddHome { fingerprint } => control.post(api::HUB_HOMES, &AddHubHome { home: Fingerprint(fingerprint) }).await,
     }
 }
 
-fn on_hub(status: &HubStatus) -> String {
-    let state = match &status.state {
-        HubState::Connecting => "connecting".into(),
-        HubState::Connected if status.told => "connected".into(),
-        HubState::Connected => "connected, and not yet told of every member".into(),
-        HubState::Unconnected { cause } => format!("not connected, trying again: {cause}"),
-    };
-    let mut lines = vec![format!("{}: {state}", status.address)];
-    lines.extend(
-        status.kept_out.iter().map(|key| {
-            format!("{} is listed, and kept out as it was taken out before. To let it back: tender hub let-back {}", key.0, key.0)
-        }),
-    );
-    lines.join("\n")
+fn on_hub(HubStatus { address, state }: &HubStatus) -> String {
+    match state {
+        HubState::Connecting => format!("{address}: connecting"),
+        HubState::Connected => format!("{address}: connected"),
+        HubState::Unconnected { cause: NoStream::NotApproved } => format!(
+            "{address}: the hub doesn't know this instance as a home of the fleet. On a home that is connected there, run: \
+             tender hub add-home <the fingerprint that `tender identity` prints here>"
+        ),
+        HubState::Unconnected { cause } => format!("{address}: not connected, trying again: {cause}"),
+    }
 }
 
 async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String> {

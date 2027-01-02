@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use futures_util::{SinkExt, StreamExt};
 use tender_hub::{Answer, Ask, Flow, HEARD, Hello, JOINED, LIMIT, MAX_DATA, Received, Refused, STILL_THERE, Settings, Tell, Why, cost};
 use tender_protocol::Key;
-use tender_types::{Fingerprint, hub::Members};
+use tender_types::Fingerprint;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     join,
@@ -30,16 +30,19 @@ pub const CASES: &[&str] = &[
     "a_sender_that_goes_on_is_closed",
     "what_is_not_understood_is_closed",
     "one_that_leaves_closes_the_other",
-    "a_key_that_isnt_listed_is_refused",
+    "a_key_that_isnt_accepted_is_refused",
     "fleets_are_apart",
-    "a_key_taken_out_is_closed_and_stays_out",
+    "a_home_speaks_for_itself_alone",
+    "a_home_that_drops_a_key_closes_what_goes_to_it",
+    "a_home_that_returns_with_a_shorter_list_closes_the_rest",
+    "an_added_home_is_one",
     "a_watch_follows_the_homes",
     "the_hub_says_where_a_fleet_is",
 ];
 
 /// What one of [`CASES`] left is still so once the hub has started again with the
 /// same store.
-pub const AFTER_A_RESTART: &[&str] = &["a_key_taken_out_is_still_out"];
+pub const AFTER_A_RESTART: &[&str] = &["an_added_home_is_still_one"];
 
 /// The hub's secret, in hex.
 pub const SECRET: &str = "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7";
@@ -83,14 +86,15 @@ pub async fn run(case: &str, address: &str) {
         "a_sender_that_goes_on_is_closed" => a_sender_that_goes_on_is_closed(hub).await,
         "what_is_not_understood_is_closed" => what_is_not_understood_is_closed(hub).await,
         "one_that_leaves_closes_the_other" => one_that_leaves_closes_the_other(hub).await,
-        "a_key_that_isnt_listed_is_refused" => a_key_that_isnt_listed_is_refused(hub).await,
+        "a_key_that_isnt_accepted_is_refused" => a_key_that_isnt_accepted_is_refused(hub).await,
         "fleets_are_apart" => fleets_are_apart(hub).await,
-        "a_key_taken_out_is_closed_and_stays_out" => a_key_taken_out_is_closed_and_stays_out(hub).await,
+        "a_home_speaks_for_itself_alone" => a_home_speaks_for_itself_alone(hub).await,
+        "a_home_that_drops_a_key_closes_what_goes_to_it" => a_home_that_drops_a_key_closes_what_goes_to_it(hub).await,
+        "a_home_that_returns_with_a_shorter_list_closes_the_rest" => a_home_that_returns_with_a_shorter_list_closes_the_rest(hub).await,
+        "an_added_home_is_one" => drop(hub.cellar(&mut hub.attic().await).await),
         "a_watch_follows_the_homes" => a_watch_follows_the_homes(hub).await,
         "the_hub_says_where_a_fleet_is" => the_hub_says_where_a_fleet_is(hub).await,
-        "a_key_taken_out_is_still_out" => {
-            a_key_taken_out_is_still_out(Hub { address, fleet: "a_key_taken_out_is_closed_and_stays_out" }).await
-        }
+        "an_added_home_is_still_one" => an_added_home_is_still_one(Hub { address, fleet: "an_added_home_is_one" }).await,
         _ => panic!("no case {case}"),
     }
 }
@@ -131,22 +135,33 @@ impl Hub<'_> {
         end
     }
 
-    /// The first home's own connection, once the fleet has its other home and its device.
+    /// A home's own connection, once the hub knows that it accepts `keys`.
+    async fn home<const N: usize>(self, who: u8, keys: [u8; N]) -> End {
+        let mut home = self.dial(who, &Ask::Home(self.prints(keys))).await;
+        assert_eq!(home.answer().await, Answer::Told);
+        home
+    }
+
+    /// The first home, which accepts the other home and the device.
     async fn attic(self) -> End {
-        let mut attic = self.dial(ATTIC, &Ask::Home).await;
-        assert!(matches!(attic.answer().await, Answer::Welcome { .. }));
-        assert!(matches!(attic.answer().await, Answer::Out(_)));
-        let into = Members { homes: self.prints([ATTIC, CELLAR]), devices: self.prints([IPAD]) };
-        attic.send(Tell::Changes { into, out: Members::default() }.write()).await;
-        assert_eq!(attic.answer().await, Answer::Told);
-        attic
+        self.home(ATTIC, [CELLAR, IPAD]).await
+    }
+
+    /// The other home, which the first adds.
+    async fn cellar(self, attic: &mut End) -> End {
+        attic.tell(&Tell::AddHome(self.print(CELLAR))).await;
+        self.home(CELLAR, [ATTIC, IPAD]).await
     }
 
     /// A stream from the device to the home whose own connection is `attic`.
     async fn pair(self, attic: &mut End) -> (End, End) {
-        let mut asking = self.dial(IPAD, &Ask::Reach(self.print(ATTIC))).await;
-        let Answer::Wanted { ticket } = attic.answer().await else { panic!("nobody is wanted") };
-        let mut taking = self.dial(ATTIC, &Ask::Take(ticket)).await;
+        self.joined(IPAD, ATTIC, attic).await
+    }
+
+    async fn joined(self, from: u8, to: u8, home: &mut End) -> (End, End) {
+        let mut asking = self.dial(from, &Ask::Reach(self.print(to))).await;
+        let Answer::Wanted { ticket } = home.answer().await else { panic!("nobody is wanted") };
+        let mut taking = self.dial(to, &Ask::Take(ticket)).await;
         for end in [&mut asking, &mut taking] {
             assert_eq!(end.next().await, Next::Message(JOINED.into()));
         }
@@ -194,6 +209,11 @@ impl End {
             self.send(HEARD.into()).await;
         }
         answer
+    }
+
+    async fn tell(&mut self, tell: &Tell) {
+        self.send(tell.write()).await;
+        assert_eq!(self.answer().await, Answer::Told);
     }
 
     async fn refused(&mut self) -> Refused {
@@ -355,10 +375,17 @@ async fn one_that_leaves_closes_the_other(hub: Hub<'_>) {
     other.closed(Why::Left).await;
 }
 
-async fn a_key_that_isnt_listed_is_refused(hub: Hub<'_>) {
-    let _attic = hub.attic().await;
-    for ask in [Ask::Home, Ask::Watch(hub.prints([ATTIC])), Ask::Reach(hub.print(ATTIC)), Ask::Take(0)] {
+async fn a_key_that_isnt_accepted_is_refused(hub: Hub<'_>) {
+    let attic = hub.attic().await;
+    for ask in [Ask::Home(BTreeSet::new()), Ask::Watch(hub.prints([ATTIC])), Ask::Reach(hub.print(ATTIC))] {
         assert_eq!(hub.dial(STRANGER, &ask).await.refused().await, Refused::NotApproved);
+    }
+    // With the home gone nobody can say that, of the device either.
+    let mut watch = hub.dial(IPAD, &Ask::Watch(hub.prints([ATTIC]))).await;
+    drop(attic);
+    while watch.answer().await != Answer::Connected(BTreeSet::new()) {}
+    for who in [IPAD, STRANGER] {
+        assert_eq!(hub.dial(who, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotConnected);
     }
 }
 
@@ -378,45 +405,62 @@ async fn fleets_are_apart(hub: Hub<'_>) {
     join!(one.exchange(b"their own"), other.exchange(b"goes on"));
 }
 
-async fn a_key_taken_out_is_closed_and_stays_out(hub: Hub<'_>) {
+async fn a_home_speaks_for_itself_alone(hub: Hub<'_>) {
     let mut attic = hub.attic().await;
+    let mut cellar = hub.cellar(&mut attic).await;
+    cellar.tell(&Tell::Accepts(hub.prints([STRANGER]))).await;
+    // Each is let in by the one and not by the other.
+    assert_eq!(hub.dial(IPAD, &Ask::Reach(hub.print(CELLAR))).await.refused().await, Refused::NotApproved);
+    assert_eq!(hub.dial(STRANGER, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotApproved);
+    for (from, to, home) in [(IPAD, ATTIC, &mut attic), (STRANGER, CELLAR, &mut cellar)] {
+        let (mut one, mut other) = hub.joined(from, to, home).await;
+        join!(one.exchange(b"let"), other.exchange(b"in"));
+    }
+}
+
+async fn a_home_that_drops_a_key_closes_what_goes_to_it(hub: Hub<'_>) {
+    let mut attic = hub.attic().await;
+    let mut cellar = hub.cellar(&mut attic).await;
     let (mut one, mut other) = hub.pair(&mut attic).await;
+    let (mut to_cellar, mut at_cellar) = hub.joined(IPAD, CELLAR, &mut cellar).await;
     let mut watch = hub.dial(IPAD, &Ask::Watch(hub.prints([ATTIC]))).await;
     assert_eq!(watch.answer().await, Answer::Connected(hub.prints([ATTIC])));
-    let out = Members { homes: BTreeSet::new(), devices: hub.prints([IPAD]) };
-    attic.send(Tell::Changes { into: Members::default(), out }.write()).await;
+    attic.tell(&Tell::Accepts(hub.prints([CELLAR]))).await;
     one.closed(Why::TakenOut).await;
     other.closed(Why::TakenOut).await;
     assert_eq!(watch.refused().await, Refused::NotApproved);
-    assert_eq!(attic.answer().await, Answer::Out(hub.prints([IPAD])));
-    assert_eq!(attic.answer().await, Answer::Told);
-    // The other home comes with a list from before.
-    let mut cellar = hub.dial(CELLAR, &Ask::Home).await;
-    assert!(matches!(cellar.answer().await, Answer::Welcome { .. }));
-    assert_eq!(cellar.answer().await, Answer::Out(hub.prints([IPAD])));
-    let into = Members { homes: hub.prints([ATTIC, CELLAR]), devices: hub.prints([IPAD]) };
-    cellar.send(Tell::Changes { into, out: Members::default() }.write()).await;
-    assert_eq!(cellar.answer().await, Answer::Told);
-    assert_eq!(hub.dial(IPAD, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotApproved);
+    let (came, _) = join!(to_cellar.exchange(b"still"), at_cellar.exchange(b"here"));
+    assert_eq!(came, b"here");
 }
 
-async fn a_key_taken_out_is_still_out(hub: Hub<'_>) {
-    assert_eq!(hub.dial(IPAD, &Ask::Watch(BTreeSet::new())).await.refused().await, Refused::NotApproved);
-    let mut cellar = hub.dial(CELLAR, &Ask::Home).await;
-    assert!(matches!(cellar.answer().await, Answer::Welcome { .. }), "the other home is still in");
-    assert_eq!(cellar.answer().await, Answer::Out(hub.prints([IPAD])));
-    cellar.send(Tell::LetBack(hub.prints([IPAD])).write()).await;
-    assert_eq!(cellar.answer().await, Answer::Out(BTreeSet::new()));
-    assert_eq!(cellar.answer().await, Answer::Told);
-    let mut back = hub.dial(IPAD, &Ask::Watch(hub.prints([CELLAR]))).await;
-    assert_eq!(back.answer().await, Answer::Connected(hub.prints([CELLAR])));
+async fn a_home_that_returns_with_a_shorter_list_closes_the_rest(hub: Hub<'_>) {
+    let mut attic = hub.attic().await;
+    attic.tell(&Tell::AddHome(hub.print(CELLAR))).await;
+    let (mut one, mut other) = hub.pair(&mut attic).await;
+    let (mut from_cellar, mut at_attic) = hub.joined(CELLAR, ATTIC, &mut attic).await;
+    let mut watch = hub.dial(IPAD, &Ask::Watch(hub.prints([ATTIC, CELLAR]))).await;
+    assert_eq!(watch.answer().await, Answer::Connected(hub.prints([ATTIC])));
+    attic.socket.close(None).await.expect("closed");
+    assert_eq!(watch.answer().await, Answer::Connected(BTreeSet::new()));
+    one.fill(b"meanwhile").await;
+    assert_eq!(other.next().await, Next::Message([&[0], &b"meanwhile"[..]].concat()));
+    let _attic = hub.home(ATTIC, [CELLAR]).await;
+    one.closed(Why::TakenOut).await;
+    other.closed(Why::TakenOut).await;
+    join!(from_cellar.exchange(b"still"), at_attic.exchange(b"here"));
+}
+
+async fn an_added_home_is_still_one(hub: Hub<'_>) {
+    let _cellar = hub.home(CELLAR, [IPAD]).await;
+    assert_eq!(hub.dial(IPAD, &Ask::Reach(hub.print(ATTIC))).await.refused().await, Refused::NotConnected);
+    assert_eq!(hub.dial(STRANGER, &Ask::Home(BTreeSet::new())).await.refused().await, Refused::NotApproved);
 }
 
 async fn a_watch_follows_the_homes(hub: Hub<'_>) {
     let mut attic = hub.attic().await;
     let mut watch = hub.dial(IPAD, &Ask::Watch(hub.prints([ATTIC, CELLAR, STRANGER]))).await;
     assert_eq!(watch.answer().await, Answer::Connected(hub.prints([ATTIC])));
-    let cellar = hub.dial(CELLAR, &Ask::Home).await;
+    let cellar = hub.cellar(&mut attic).await;
     assert_eq!(watch.answer().await, Answer::Connected(hub.prints([ATTIC, CELLAR])));
     attic.socket.close(None).await.expect("closed");
     assert_eq!(watch.answer().await, Answer::Connected(hub.prints([CELLAR])));

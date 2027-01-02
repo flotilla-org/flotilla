@@ -2,7 +2,6 @@
 //! through the hub.
 
 use std::{
-    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,12 +13,12 @@ use rigging_stream::{ByteStream, local::LocalListener};
 use tempfile::TempDir;
 use tender::daemon::{Daemon, Paths};
 use tender_client::{
-    Opener, Tender, TenderControl,
-    hub::{Hub, HubAddress, Members, TokioPlatform},
+    NoStream, Opener, Tender, TenderControl,
+    hub::{Hub, HubAddress, TokioPlatform},
 };
 use tender_types::{
     Fingerprint, Label, PublicationId, Scope,
-    api::{HubState, PeerRoute, PublishEndpoint, SetHub, TrustedInstance},
+    api::{HubState, PeerRoute, PublishEndpoint, TrustedInstance},
     protection::{Carrier, Protection},
 };
 use tokio::{
@@ -28,7 +27,7 @@ use tokio::{
     runtime::Builder,
     spawn,
     sync::watch,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use super::{ATTIC, CELLAR, IPAD, key, secret, settings};
@@ -36,7 +35,7 @@ use super::{ATTIC, CELLAR, IPAD, key, secret, settings};
 pub(super) const FLEET: &str = "tenders";
 const APP: u8 = 4;
 /// Far beyond what any step needs. It only says that one hangs.
-const HANGS: Duration = Duration::from_secs(120);
+const HANGS: Duration = Duration::from_secs(60);
 
 /// An address that stays, in front of a hub that starts again at another.
 struct FrontDoor {
@@ -147,21 +146,15 @@ impl Node {
         self.control.trust(&member).await.expect("trusted");
     }
 
-    async fn is_home(&self, address: &HubAddress, homes: &[u8], devices: &[u8]) {
-        let prints = |who: &[u8]| who.iter().map(|who| print(*who)).collect();
-        let members = Members { homes: prints(homes), devices: prints(devices) };
-        self.control.set_hub(&SetHub { address: address.clone(), members }).await.expect("set");
-    }
-
-    /// Its answer comes after all that the hub said before.
-    async fn let_back(&self, who: u8) {
-        self.control.let_back(&print(who)).await.expect("let back");
-    }
-
-    async fn kept_out(&self) -> BTreeSet<Fingerprint> {
-        let status = self.control.hub().await.expect("answered").expect("a home");
-        assert_eq!((status.state, status.told), (HubState::Connected, true));
-        status.kept_out
+    /// Returns once it is connected, which Tender has no event for.
+    async fn is_home(&self, address: &HubAddress) {
+        self.control.set_hub(address).await.expect("set");
+        let connected = async {
+            while self.control.hub().await.expect("answered").expect("a home").state != HubState::Connected {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(HANGS, connected).await.expect("it is connected");
     }
 
     /// A stream to the echo of `who`, once there can be one.
@@ -245,36 +238,40 @@ pub async fn tenders(address: &str, mut restart: impl AsyncFnMut() -> String) {
     let place = settings().place_of(&print(ATTIC)).expect("named").clone();
     let hub = &HubAddress::new(&format!("http://{}", door.address), &place).expect("an address");
     let (attic, cellar, ipad) = (Node::start(ATTIC).await, Node::start(CELLAR).await, Node::start(IPAD).await);
-    for (node, others) in [(&attic, [CELLAR, IPAD]), (&cellar, [ATTIC, IPAD]), (&ipad, [ATTIC, CELLAR])] {
-        for other in others {
-            // Nobody can dial the device, which is connected to homes alone.
-            node.trust(other, (other != IPAD).then_some(hub)).await;
-        }
+    // Nobody can dial the device.
+    for home in [&attic, &cellar] {
+        home.trust(IPAD, None).await;
+        ipad.trust(home.who, Some(hub)).await;
     }
     attic.trust(APP, None).await;
 
     println!("a home and a device open what the other offers");
-    attic.is_home(hub, &[ATTIC, CELLAR], &[IPAD, APP]).await;
+    attic.is_home(hub).await;
     let mut to_ipad = attic.open(IPAD).await;
     let mut to_attic = ipad.open(ATTIC).await;
 
-    println!("a key that is taken out is closed at once, and an older list doesn't let it in");
-    attic.is_home(hub, &[ATTIC, CELLAR], &[APP]).await;
+    println!("a second home is one once the first adds it");
+    attic.control.add_hub_home(&print(CELLAR)).await.expect("added");
+    cellar.is_home(hub).await;
+    let mut to_cellar = ipad.open(CELLAR).await;
+    // Only now, as the first home would relay to the other until the device's own link is up, and a
+    // Binding keeps the route it opened on.
+    attic.trust(CELLAR, Some(hub)).await;
+    cellar.trust(ATTIC, Some(hub)).await;
+    attic.open(CELLAR).await;
+
+    println!("a key that one home stops trusting is closed there at once, and not at the other");
+    attic.control.untrust(&print(IPAD)).await.expect("no longer trusted");
     to_ipad.is_closed().await;
     to_attic.is_closed().await;
-    cellar.is_home(hub, &[ATTIC, CELLAR], &[IPAD, APP]).await;
-    (to_ipad, to_attic) = {
-        // Two homes, and so this one is connected and has told the hub its list.
-        let mut to_cellar = attic.open(CELLAR).await;
-        assert!(to_cellar.answers().await);
-        cellar.let_back(ATTIC).await;
-        assert_eq!(cellar.kept_out().await, [print(IPAD)].into());
-        println!("a person lets it back, and the device returns by itself");
-        cellar.let_back(IPAD).await;
-        (attic.open(IPAD).await, ipad.open(ATTIC).await)
-    };
-    assert_eq!(cellar.kept_out().await, BTreeSet::new());
-    assert!(to_ipad.answers().await && to_attic.answers().await);
+    assert!(to_cellar.answers().await);
+    let ipads = Hub::new(hub.clone(), key(FLEET, IPAD), Arc::new(TokioPlatform::new().expect("sockets")));
+    assert_eq!(ipads.reach(&print(ATTIC)).await.err(), Some(NoStream::NotApproved));
+
+    println!("it returns by itself once it is trusted again");
+    attic.trust(IPAD, None).await;
+    (to_ipad, to_attic) = (attic.open(IPAD).await, ipad.open(ATTIC).await);
+    assert!(to_cellar.answers().await);
 
     println!("a program with no Tender beside it uses one hub from two runtimes");
     let app = hub.clone();
@@ -284,6 +281,7 @@ pub async fn tenders(address: &str, mut restart: impl AsyncFnMut() -> String) {
     door.hub.send_replace(restart().await);
     to_ipad.is_closed().await;
     to_attic.is_closed().await;
+    to_cellar.is_closed().await;
     for (from, to) in [(&attic, IPAD), (&ipad, ATTIC), (&attic, CELLAR), (&cellar, ATTIC), (&ipad, CELLAR)] {
         assert!(from.open(to).await.answers().await);
     }

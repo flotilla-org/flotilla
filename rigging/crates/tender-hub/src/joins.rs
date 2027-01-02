@@ -1,14 +1,14 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
 };
 
 use serde::Serialize;
+use tender_types::Fingerprint;
 
 use crate::{
     log::Event,
     message::{JOINED, LIMIT, Message, cost},
-    talk::Row,
 };
 
 /// The joined connections, and how much waits for each.
@@ -31,9 +31,9 @@ struct Joined<C> {
 /// What the program does next, in order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Act<C> {
-    /// Keep these rows before anything that follows. If that fails, do
-    /// [`unkept`] in place of the rest.
-    Store(Vec<Row>),
+    /// Keep this before anything that follows. If that fails, do [`unkept`] in
+    /// place of the rest.
+    Store(Kept),
     /// Send it this message of the hub's own.
     Say(C, Vec<u8>),
     /// Send it the message just given, as it is.
@@ -45,8 +45,21 @@ pub enum Act<C> {
     Log(Event),
 }
 
-/// What to do of `acts` when its rows couldn't be kept: nobody is told that they
-/// were. Close the connection that the message came from too, so that it says it again.
+/// What a fleet's store has of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Kept {
+    /// One more home.
+    Home(Fingerprint),
+    /// What a home accepts, in place of what it did. This and [`Kept::Gone`] are only
+    /// for a program that loses its memory while its connections last.
+    Accepts(Fingerprint, BTreeSet<Fingerprint>),
+    /// That home's connection ended, and with it what it accepts. The rest goes on
+    /// if this fails: nothing is read for a home that isn't connected.
+    Gone(Fingerprint),
+}
+
+/// What to do of `acts` when something couldn't be kept: nobody is told that it
+/// was. Close the connection that the message came from too, so that it says it again.
 pub fn unkept<C>(acts: Vec<Act<C>>) -> Vec<Act<C>> {
     acts.into_iter().filter(|act| matches!(act, Act::Close(..))).collect()
 }
@@ -65,7 +78,7 @@ pub enum Why {
     NotUnderstood,
     /// The hub said why in its last message.
     Refused,
-    /// The key of one of the two was taken out.
+    /// The home no longer accepts the other's key.
     TakenOut,
     /// The same home connected again.
     Replaced,
@@ -102,7 +115,7 @@ impl Display for Why {
             Self::SlowReader => "too much waited for a reader",
             Self::NotUnderstood => "a message that an end may not send",
             Self::Refused => "refused",
-            Self::TakenOut => "a key was taken out",
+            Self::TakenOut => "the home no longer accepts the key",
             Self::Replaced => "connected again",
             Self::Crowded => "too many callers at once",
         })

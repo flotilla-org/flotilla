@@ -13,12 +13,12 @@ use axum::{
 use rigging_http_wire::{Encoding, Wire};
 use serde::Serialize;
 
-use super::{Inner, NotLetBack, NotSet, NotSigned, TrustError, events, joining::JoinError};
+use super::{Inner, NotAdded, NotSigned, TrustError, events, joining::JoinError};
 use crate::{
     Error, PublicationId,
     api::{
-        self, ApproveReply, ConfirmInvite, Diagnostics, LetBack, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, SetHub,
-        SignDevice, TrustedInstance, Untrust,
+        self, AddHubHome, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience,
+        SetHub, SignDevice, TrustedInstance, Untrust,
     },
 };
 
@@ -41,7 +41,7 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::APPROVE_REPLY, post(approve_reply))
         .route(api::HUB, get(hub).post(set_hub))
         .route(api::LEAVE_HUB, post(leave_hub))
-        .route(api::LET_BACK, post(let_back))
+        .route(api::HUB_HOMES, post(add_hub_home))
         .route(api::DIAGNOSTICS, get(diagnostics))
         .route(api::BINDINGS, get(bindings))
         // The socket is the rest of the path, which may be empty.
@@ -117,10 +117,9 @@ async fn hub(State(inner): Daemon, encoding: Encoding) -> Response {
 }
 
 async fn set_hub(State(inner): Daemon, encoding: Encoding, Wire(set): Wire<SetHub>) -> Response {
-    match inner.set_hub(set) {
+    match inner.hub.set(set.address) {
         Ok(()) => encoding.ok(()).into_response(),
-        Err(NotSet::NotAHome) => encoding.error_code(StatusCode::BAD_REQUEST, "not_a_home", "this instance is not among the fleet's homes"),
-        Err(NotSet::Storage(error)) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
+        Err(error) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
     }
 }
 
@@ -131,18 +130,13 @@ async fn leave_hub(State(inner): Daemon, encoding: Encoding) -> Response {
     }
 }
 
-async fn let_back(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<LetBack>) -> Response {
-    match inner.hub.let_back(request.key).await {
+async fn add_hub_home(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<AddHubHome>) -> Response {
+    match inner.hub.add_home(request.home).await {
         Ok(()) => encoding.ok(()).into_response(),
-        Err(NotLetBack::NoHub) => {
+        Err(NotAdded::NoHub) => {
             encoding.error_code(StatusCode::CONFLICT, "no_hub", "this instance is a home on no hub, so run this on one that is")
         }
-        Err(NotLetBack::NotListed) => encoding.error_code(
-            StatusCode::CONFLICT,
-            "not_listed",
-            "the fleet's list here doesn't have that key. Put it back in the list first",
-        ),
-        Err(NotLetBack::Hub(cause)) => {
+        Err(NotAdded::Hub(cause)) => {
             encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "no_hub_connection", format!("the hub wasn't told: {cause}. Try again"))
         }
     }

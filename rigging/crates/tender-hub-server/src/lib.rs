@@ -23,7 +23,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use rigging_sqlite::file::{File, Options};
-use tender_hub::{Act, LIMIT, Place, Settings, Why, cost, unkept};
+use tender_hub::{Act, Kept, LIMIT, Place, Settings, Why, cost, unkept};
 use tender_hub_store::{STORE, keep, open};
 use tender_types::Fingerprint;
 use time::OffsetDateTime;
@@ -139,8 +139,8 @@ impl Hub {
             let Some(vouched) = settings.place(name) else { continue };
             let store = File::open(&directory.join("fleets").join(format!("{}.sqlite", name.0)), &STORE, Options::default())
                 .map_err(io::Error::other)?;
-            let kept = open(&store, name, &hex(&random()?)).map_err(io::Error::other)?;
-            let place = Place::new(vouched, kept.store, kept.rows);
+            let stored = open(&store, name, &vouched.first_home).map_err(io::Error::other)?;
+            let place = Place::new(vouched.key, stored.homes);
             places.insert(name.clone(), Mutex::new(State { next: 0, place, store, connections: BTreeMap::new() }));
         }
         Ok(Self { settings, places, log: Log::open(directory.join("log"))? })
@@ -247,9 +247,11 @@ impl Fleet<'_> {
         let mut acts = acts.into_iter();
         while let Some(act) = acts.next() {
             match act {
-                Act::Store(rows) => {
-                    if let Err(error) = keep(&state.store, &rows) {
-                        tracing::error!(%error, "a fleet's list couldn't be kept");
+                // What a home accepts goes with its connection, and that with this program.
+                Act::Store(Kept::Accepts(..) | Kept::Gone(_)) => {}
+                Act::Store(home) => {
+                    if let Err(error) = keep(&state.store, &home) {
+                        tracing::error!(%error, "a fleet's new home couldn't be kept");
                         self.act(state, None, unkept(acts.collect()), message);
                         flooded.extend(from);
                         break;

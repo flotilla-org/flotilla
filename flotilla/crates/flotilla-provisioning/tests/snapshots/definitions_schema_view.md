@@ -9,7 +9,7 @@ Kind tables only; the shared tables are in `definitions.sql`.
 | `crew_defaults` | root | 6 | – | `crew_defaults_roles` (child) | – |
 | `crew_defaults_roles` | child | 10 | – | – | – |
 | `dispatch_weights` | root | 3 | – | – | – |
-| `fleet_designation` | root | 8 | – | `fleet_designation_homes` (child), `fleet_designation_people` (child), `fleet_designation_names_before` (child) | – |
+| `fleet_designation` | root | 9 | – | `fleet_designation_homes` (child), `fleet_designation_people` (child), `fleet_designation_names_before` (child) | – |
 | `fleet_designation_homes` | child | 2 | – | – | – |
 | `fleet_designation_people` | child | 2 | – | `fleet_designation_people_instances` (child) | – |
 | `fleet_designation_people_instances` | child | 3 | – | – | – |

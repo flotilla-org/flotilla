@@ -168,6 +168,8 @@ rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 drydock-host.workspace = true
 drydock-protocol.workspace = true
 tender.workspace = true
+tender-hub = {workspace = true}
+tender-hub-server = {workspace = true}
 purser.workspace = true
 tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
 

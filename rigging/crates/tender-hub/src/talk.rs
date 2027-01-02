@@ -2,14 +2,14 @@
 //! greeting, what the caller wants, and the hub's answers, each a message of JSON.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     error::Error,
     fmt::{self, Display, Formatter},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tender_protocol::{Challenge, Greeting, Key, NotProven};
-use tender_types::{Fingerprint, hub::Members, reason::NoStream};
+use tender_types::{Fingerprint, reason::NoStream};
 
 use crate::NotUnderstood;
 
@@ -19,8 +19,10 @@ pub const STILL_THERE: &[u8] = &[4];
 pub const HEARD: &[u8] = &[5];
 /// The most machines one watch may name.
 pub const MAX_WATCHED: usize = 128;
-/// The most keys a fleet may have at a hub, with those that are out.
+/// The most keys one home may accept.
 pub const MAX_KEYS: usize = 500;
+/// The most homes a fleet may have at a hub.
+pub const MAX_HOMES: usize = 64;
 
 /// A frame's length, which a whole message needs none of.
 const LENGTH: usize = 4;
@@ -28,9 +30,10 @@ const LENGTH: usize = 4;
 /// What a connection is for, said once the caller's key is proven.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Ask {
-    /// Stay connected as a home, to be told who wants it and to say who is in.
-    Home,
-    /// Which of these homes are connected, now and at each change.
+    /// Stay connected as a home that accepts these keys, to be told who wants it.
+    /// [`Answer::Told`] answers it.
+    Home(BTreeSet<Fingerprint>),
+    /// Which of these homes are connected and accept the caller, now and at each change.
     Watch(BTreeSet<Fingerprint>),
     /// A stream to this home.
     Reach(Fingerprint),
@@ -41,25 +44,19 @@ pub enum Ask {
 /// What a home says on its [`Ask::Home`] connection. [`Answer::Told`] answers each.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Tell {
-    /// What has changed in the home's own list since it last told the hub. A key
-    /// that is out stays out, whoever says it is in.
-    Changes { into: Members, out: Members },
-    /// A person says that these may come back.
-    LetBack(BTreeSet<Fingerprint>),
+    /// Every key that this home accepts, in place of what it said before.
+    Accepts(BTreeSet<Fingerprint>),
+    /// A person says that this key is a home of the fleet too.
+    AddHome(Fingerprint),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Answer {
-    /// The first answer to a home. Another `store` than before means that the hub
-    /// has forgotten what it was told.
-    Welcome { store: String },
-    /// Every key of the fleet that is out, to its homes: now and at each change.
-    Out(BTreeSet<Fingerprint>),
-    /// The last [`Tell`] is kept.
+    /// The last [`Tell`] counts from here on.
     Told,
     /// Someone wants a stream to this home: [`Ask::Take`] gives it.
     Wanted { ticket: u64 },
-    /// Those of a watch's homes that are connected.
+    /// Those of a watch's homes that are connected and accept its key.
     Connected(BTreeSet<Fingerprint>),
     /// The last thing said before the hub closes the connection.
     Refused(Refused),
@@ -68,7 +65,10 @@ pub enum Answer {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Refused {
+    /// The home that was asked for is connected and doesn't accept the key. For a
+    /// watch it is every one it names, and for a home that the fleet has no such home.
     NotApproved,
+    /// It isn't known whether that home would accept the key.
     NotConnected,
     TooMany,
 }
@@ -141,20 +141,4 @@ impl Hello {
 pub(crate) fn challenge(key: &Key, nonce: [u8; 32], greeting: &[u8]) -> Result<(Vec<u8>, Challenge), NotUnderstood> {
     let (frame, challenge) = Challenge::by_hub(key, nonce, greeting).map_err(|_| NotUnderstood)?;
     Ok((frame[LENGTH..].to_vec(), challenge))
-}
-
-/// One key's row in the hub's store.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Row {
-    pub key: Fingerprint,
-    pub home: bool,
-    pub out: bool,
-}
-
-pub(crate) type List = BTreeMap<Fingerprint, Entry>;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Entry {
-    pub home: bool,
-    pub out: bool,
 }

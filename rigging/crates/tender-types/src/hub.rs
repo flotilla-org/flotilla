@@ -1,7 +1,6 @@
 //! Where a fleet's place on a hub is, and who may use it.
 
 use std::{
-    collections::BTreeSet,
     error::Error,
     fmt::{self, Display, Formatter},
     str::FromStr,
@@ -92,29 +91,6 @@ impl From<HubAddress> for String {
 impl Display for HubAddress {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.hub, self.place.0)
-    }
-}
-
-/// Whose keys belong to a fleet. A home's key may speak for it and be reached;
-/// a device's may reach its homes.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
-pub struct Members {
-    pub homes: BTreeSet<Fingerprint>,
-    #[serde(default)]
-    pub devices: BTreeSet<Fingerprint>,
-}
-
-impl Members {
-    pub fn contains(&self, key: &Fingerprint) -> bool {
-        self.homes.contains(key) || self.devices.contains(key)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.homes.is_empty() && self.devices.is_empty()
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &Fingerprint> {
-        self.homes.iter().chain(&self.devices)
     }
 }
 

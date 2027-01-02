@@ -49,7 +49,7 @@ use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
     callers::{Callers, Entry, can_name},
     events::Snapshot,
-    hub::{Attendance, Hubs, NotLetBack},
+    hub::{Attendance, Hubs, NotAdded},
 };
 #[cfg(target_os = "linux")]
 use crate::runtime::BootClock;
@@ -60,7 +60,7 @@ use crate::{
     Session, Tender, Unnamed,
     api::{
         BindingEntry, Caller, DeviceSignature, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus,
-        SetAudience, SetHub, SignDevice, TrustedInstance, TrustedMember,
+        SetAudience, SignDevice, TrustedInstance, TrustedMember,
     },
     memory::MemoryTender,
     paths,
@@ -184,6 +184,8 @@ pub(crate) struct Inner {
     endpoints: Endpoints,
     bindings: Bindings,
     hub: Attendance,
+    /// Whom this instance trusts, as the hub is told.
+    accepts: watch::Sender<BTreeSet<Fingerprint>>,
     callers: Callers,
     /// Told when a publication is reserved because its endpoint did not
     /// answer, so maintenance starts probing it.
@@ -196,6 +198,12 @@ struct State {
     trusted: Vec<TrustedInstance>,
     grants: Vec<ConfiguredGrant>,
     local: BTreeMap<PublicationId, Local>,
+}
+
+impl State {
+    fn members(&self) -> BTreeSet<Fingerprint> {
+        self.trusted.iter().filter_map(|member| member.key.fingerprint()).collect()
+    }
 }
 
 /// A publication of this instance's own, from a local socket. One reserved
@@ -272,7 +280,8 @@ impl Daemon {
         let (reserving, reserved) = watch::channel(());
         let (stopping, stopped) = watch::channel(());
         let (take, mut taken) = mpsc::unbounded_channel();
-        let hub = Attendance::start(&paths.state, hubs, take);
+        let (accepts, accepted) = watch::channel(state.members());
+        let hub = Attendance::start(&paths.state, hubs, accepted, take);
         let inner = Arc::new(Inner {
             paths,
             epoch: epoch.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -285,6 +294,7 @@ impl Daemon {
             endpoints,
             bindings,
             hub,
+            accepts,
             callers,
             reserved: reserving,
             stopped,
@@ -372,7 +382,7 @@ fn clock() -> io::Result<Arc<dyn Clock>> {
 /// Configured grants admit their grantees for the same group; grants no
 /// longer configured are revoked.
 fn apply_trust(policy: &MemoryTender, own: &Fingerprint, state: &State) -> Result<(), Error> {
-    let members: BTreeSet<Fingerprint> = state.trusted.iter().filter_map(|member| member.key.fingerprint()).collect();
+    let members = state.members();
     policy.set_intermediaries(members.clone())?;
     let mut group = members;
     group.insert(own.clone());
@@ -397,8 +407,9 @@ fn apply_trust(policy: &MemoryTender, own: &Fingerprint, state: &State) -> Resul
 impl Inner {
     fn apply_trust(&self, state: &State) -> Result<(), Error> {
         apply_trust(self.policy(), self.fingerprint(), state)?;
-        let members: BTreeSet<_> = state.trusted.iter().filter_map(|member| member.key.fingerprint()).collect();
+        let members = state.members();
         self.server.links().retain(|peer| members.contains(peer));
+        self.accepts.send_replace(members);
         self.bindings.trust(state.trusted.clone());
         Ok(())
     }
@@ -663,14 +674,6 @@ impl Inner {
         applied
     }
 
-    /// A list that doesn't have this instance among its homes is not one that it may speak for.
-    pub(crate) fn set_hub(&self, set: SetHub) -> Result<(), NotSet> {
-        if !set.members.homes.contains(self.fingerprint()) {
-            return Err(NotSet::NotAHome);
-        }
-        self.hub.set(set).map_err(NotSet::Storage)
-    }
-
     pub(crate) async fn trusted_count(&self) -> usize {
         self.state.lock().await.trusted.len()
     }
@@ -722,13 +725,6 @@ impl Inner {
         }
         waiting
     }
-}
-
-/// Why this instance's hub was not set.
-#[derive(Debug)]
-pub(crate) enum NotSet {
-    NotAHome,
-    Storage(io::Error),
 }
 
 /// Why this instance did not sign for a Muster device.

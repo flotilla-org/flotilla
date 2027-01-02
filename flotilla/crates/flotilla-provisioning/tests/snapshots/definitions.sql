@@ -455,6 +455,7 @@ CREATE TABLE "fleet_designation" (
   "image_cache_pull_credential" TEXT,
   "image_cache_push_credential" TEXT,
   "roster" TEXT,
+  "hub" TEXT,
   CHECK (CASE WHEN "image_cache_repository" IS NOT NULL
       THEN "image_cache_pull_credential" IS NOT NULL
       AND "image_cache_push_credential" IS NOT NULL
@@ -496,7 +497,8 @@ CREATE VIEW "fleet_designation_view" AS SELECT
   "fleet_designation"."image_cache_repository",
   "fleet_designation"."image_cache_pull_credential",
   "fleet_designation"."image_cache_push_credential",
-  "fleet_designation"."roster"
+  "fleet_designation"."roster",
+  "fleet_designation"."hub"
 FROM "fleet_designation";
 CREATE VIEW "fleet_designation_homes_view" AS SELECT
   "fleet_designation_homes"."fleet_designation",

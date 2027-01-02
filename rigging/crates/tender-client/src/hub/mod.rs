@@ -26,7 +26,7 @@ use rigging_stream::ByteStream;
 pub use tender_hub::{Answer, Tell};
 use tender_hub::{Ask, JOINED};
 use tender_protocol::Key;
-pub use tender_types::hub::{HubAddress, Members, NotAHubAddress};
+pub use tender_types::hub::{HubAddress, NotAHubAddress};
 use tender_types::{
     Fingerprint,
     protection::{Carried, Readers},
@@ -76,7 +76,7 @@ impl Hub {
         Self(Arc::new(Inner { address, key, platform }))
     }
 
-    /// Which of `machines`, up to 128 of them, are connected. It dials at once, whatever became of
+    /// Which of `machines`, up to 128 of them, are connected and accept this key. It dials at once, whatever became of
     /// any watch before it.
     pub fn watch(&self, machines: impl IntoIterator<Item = Fingerprint>) -> Connected {
         Connected { hub: self.clone(), machines: machines.into_iter().collect(), at: At::Dialing(None), tries: 0, told: None }
@@ -89,12 +89,13 @@ impl Hub {
         Tender::over(Machine::new(self.0.key.clone(), machine.clone(), dialer, Lent(self.0.platform.clone())))
     }
 
-    /// Connects as a home of the fleet, to hear who wants it.
-    pub async fn home(&self) -> Result<Home, NoStream> {
+    /// Connects as a home of the fleet that accepts the keys `accepts`, up to 500 of
+    /// them, to hear who wants it.
+    pub async fn home(&self, accepts: BTreeSet<Fingerprint>) -> Result<Home, NoStream> {
         self.limited(async {
-            let mut line = Line::ask(&self.0, &Ask::Home, SELDOM).await?;
+            let mut line = Line::ask(&self.0, &Ask::Home(accepts), SELDOM).await?;
             match line.answer().await? {
-                Answer::Welcome { store } => Ok(Home { line, store }),
+                Answer::Told => Ok(Home { line }),
                 answer => Err(unexpected(answer)),
             }
         })
@@ -181,7 +182,7 @@ impl Dialer for HubDialer {
     }
 }
 
-/// A watch of which machines are connected.
+/// A watch of which machines are connected and accept this key.
 pub struct Connected {
     hub: Hub,
     machines: BTreeSet<Fingerprint>,
@@ -203,11 +204,14 @@ enum At {
 }
 
 impl Connected {
-    /// The machines now connected: at once, then at each change. A failure is
-    /// given once, and the watch goes on dialing, waiting longer each time; the
-    /// next list is always given, so what came before is right again from then.
+    /// The machines now connected that accept this key: at once, then at each
+    /// change. A failure is given once, and the watch goes on dialing, waiting longer
+    /// each time; the next list is always given, so what came before is right again
+    /// from then.
     ///
-    /// [`NoStream::NotApproved`] is the last thing it gives, as waiting is no remedy.
+    /// A machine that isn't in the list is off, or is on and doesn't accept the key:
+    /// opening a stream to it says which. [`NoStream::NotApproved`] says that all of
+    /// them are on and none accepts it. It is the last thing given, as waiting is no remedy.
     pub async fn next(&mut self) -> Option<Result<BTreeSet<Fingerprint>, NoStream>> {
         loop {
             let now = match &mut self.at {
@@ -269,17 +273,11 @@ pub fn again(tries: u32, platform: &(impl Platform + ?Sized)) -> Duration {
 /// A home's own connection to the hub, which ends with the first error.
 pub struct Home {
     line: Line,
-    store: String,
 }
 
 impl Home {
-    /// The name of the hub's store: another than before has forgotten what it was told.
-    pub fn store(&self) -> &str {
-        &self.store
-    }
-
-    /// The next thing the hub says: who is out, that it has kept the last
-    /// [`Tell`], or that someone wants a stream.
+    /// The next thing the hub says: that the last [`Tell`] counts, or that someone
+    /// wants a stream.
     pub async fn next(&mut self) -> Result<Answer, NoStream> {
         match self.line.answer().await? {
             Answer::Refused(refused) => Err(refused.into()),
@@ -287,7 +285,7 @@ impl Home {
         }
     }
 
-    /// Says it with the next [`Home::next`]. [`Answer::Told`] says that it is kept.
+    /// Says it with the next [`Home::next`]. [`Answer::Told`] answers it.
     pub fn tell(&mut self, tell: &Tell) {
         self.line.say(tell.write());
     }

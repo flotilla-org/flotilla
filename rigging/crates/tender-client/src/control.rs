@@ -10,10 +10,11 @@ use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Fingerprint, Publication, PublicationId,
     api::{
-        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, HUB, HubStatus, IDENTITY,
-        Instance, LEAVE_HUB, LET_BACK, LetBack, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience, SetHub,
-        SignDevice, TRUSTED, TrustedInstance, TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
+        AUDIENCE, AddHubHome, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, HUB, HUB_HOMES,
+        HubStatus, IDENTITY, Instance, LEAVE_HUB, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience,
+        SetHub, SignDevice, TRUSTED, TrustedInstance, TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
     },
+    hub::HubAddress,
     paths::control_socket,
 };
 
@@ -99,18 +100,18 @@ impl TenderControl {
         self.call(Method::GET, HUB, None::<&()>).await
     }
 
-    /// Makes this instance a home of a fleet on a hub, or changes the members it tells it of.
-    pub async fn set_hub(&self, set: &SetHub) -> Result<(), ControlError> {
-        self.call(Method::POST, HUB, Some(set)).await
+    /// Makes this instance a home of the fleet whose place on a hub is `address`.
+    pub async fn set_hub(&self, address: &HubAddress) -> Result<(), ControlError> {
+        self.call(Method::POST, HUB, Some(&SetHub { address: address.clone() })).await
     }
 
     pub async fn leave_hub(&self) -> Result<(), ControlError> {
         self.call(Method::POST, LEAVE_HUB, Some(&())).await
     }
 
-    /// Lets a key back that someone took out, and returns once the hub has.
-    pub async fn let_back(&self, key: &Fingerprint) -> Result<(), ControlError> {
-        self.call(Method::POST, LET_BACK, Some(&LetBack { key: key.clone() })).await
+    /// Has the hub take `home` for a home of the fleet too, and returns once it does.
+    pub async fn add_hub_home(&self, home: &Fingerprint) -> Result<(), ControlError> {
+        self.call(Method::POST, HUB_HOMES, Some(&AddHubHome { home: home.clone() })).await
     }
 
     /// Who is behind the open connection Tender made from client socket `socket` to an endpoint

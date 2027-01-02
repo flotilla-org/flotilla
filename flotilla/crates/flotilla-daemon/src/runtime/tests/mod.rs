@@ -130,6 +130,7 @@ mod drydock_publication;
 mod engine_turns;
 mod environment_reads;
 mod environments;
+mod fleet_hub;
 mod forge_identity;
 mod front_door_publication;
 mod health;

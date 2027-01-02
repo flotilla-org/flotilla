@@ -9,9 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
-    hub::{HubAddress, Members},
-    protection::Protection,
+    BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed, hub::HubAddress, protection::Protection,
     reason::NoStream,
 };
 
@@ -34,7 +32,7 @@ pub const SIGN_DEVICE: &str = "/v1/identity/sign-device";
 /// [`HubStatus`] or null, POST takes a [`SetHub`].
 pub const HUB: &str = "/v1/hub";
 pub const LEAVE_HUB: &str = "/v1/hub/leave";
-pub const LET_BACK: &str = "/v1/hub/let-back";
+pub const HUB_HOMES: &str = "/v1/hub/homes";
 /// Followed by a client socket's path: see [`caller_path`].
 pub const CALLERS: &str = "/v1/callers";
 /// A JSON Lines or CBOR sequence of [`Event`]s.
@@ -501,38 +499,31 @@ mod tests {
 }
 
 /// Be a home of the fleet whose place on a hub is `address`: stay connected to
-/// it, take the streams that others ask for there, and keep it told of `members`.
-/// It is kept across a restart, and replaces what was set before.
+/// it, and take the streams that come there from the Trusted Group. It is kept
+/// across a restart, and replaces what was set before.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct SetHub {
     pub address: HubAddress,
-    /// The fleet's homes, this instance among them, and its devices.
-    pub members: Members,
 }
 
-/// A person says that a key which was taken out may come back.
+/// `POST` to [`HUB_HOMES`]: a person says that another instance is a home of the
+/// fleet too, so that the hub lets it stay connected.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
-pub struct LetBack {
-    /// The fingerprint of a key that the fleet lists.
-    pub key: Fingerprint,
+pub struct AddHubHome {
+    pub home: Fingerprint,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 pub struct HubStatus {
     pub address: HubAddress,
     pub state: HubState,
-    /// Whether the hub has been told of all the members.
-    pub told: bool,
-    /// Keys that the fleet lists and the hub keeps out, because someone took them
-    /// out before. [`LetBack`] is the remedy, where that was not meant to last.
-    #[serde(default)]
-    pub kept_out: BTreeSet<Fingerprint>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum HubState {
     Connecting,
+    /// And the hub knows whom this instance trusts.
     Connected,
     /// It tries again by itself.
     Unconnected {
