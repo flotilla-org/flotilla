@@ -320,6 +320,23 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_standing(provider: *const Wh
     }
 }
 
+/// The machine the subscription is read through, where its standing is
+/// WHEELHOUSE_STANDING_NO_ROUTE and its publication names one; else 0.
+/// Borrowed until the provider is next polled.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `out` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_unrouted_host(provider: *const WheelhouseTablesProvider, out: *mut Text) -> u32 {
+    // SAFETY: the caller's contract.
+    let (provider, out) = unsafe { (provider.as_ref(), out.as_mut()) };
+    let Some(host) = provider.and_then(|p| p.provider.unrouted_host()) else { return 0 };
+    if let Some(out) = out {
+        *out = Text::borrowed(host);
+    }
+    1
+}
+
 /// Opens again every table flotillad refused, and reads its listing again
 /// (wheelhouse-tables' `Provider::retry`), without starting the provider
 /// again.

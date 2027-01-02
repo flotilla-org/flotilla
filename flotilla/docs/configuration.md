@@ -393,7 +393,9 @@ anything; a draw is shown as its odds. Each value lists its options: one that
 does not go with a choice you made names it, and one no start here can use says
 why. One the weights never draw says that too, and can still be chosen: a model
 with the harness that runs it. In the JSON each model names the `harness` that
-goes with it, the likeliest drawn of those that run it. A start no machine takes is refused in one line that names what is missing,
+goes with it, the likeliest drawn of those that run it. Each machine, and the one picked, has the
+machine's own name as `machine` and whether the work runs in a sandbox there as `sandbox`; its `label`
+also tells two kinds on one machine apart. A start no machine takes is refused in one line that names what is missing,
 with each machine's own reason under it; the JSON has them as `summary` and
 `details` beside the start's own `reason`. Without `--project` it previews the fleet's designated project, which
 `convoy start` never assumes.

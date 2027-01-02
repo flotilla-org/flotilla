@@ -3377,6 +3377,11 @@ impl AdmissionReadContext<'_> {
                 .map_err(|error| error.to_string())?,
         );
         let mut rejected = crate::support::closed_host_refusals(&hosts, &kinds);
+        let on_host: BTreeSet<String> = kinds
+            .iter()
+            .filter(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect)
+            .map(|kind| kind.metadata.name.clone())
+            .collect();
         if purpose == PlacementPurpose::Routing {
             if let Some(pin) = pin {
                 if let Some(closed) = rejected.iter().find(|refusal| refusal.kind == pin) {
@@ -3747,13 +3752,15 @@ impl AdmissionReadContext<'_> {
                     let host = hosts.iter().find(|host| host.metadata.name == candidate.host_ref);
                     let host = host.map(|host| host.spec.display_name.clone()).filter(|name| !name.is_empty());
                     let name = candidate.kind.metadata.name.clone();
-                    let mut machine = Machine::new(&name, &candidate.host_ref, host.unwrap_or_else(|| candidate.host_ref.clone()));
+                    let host = host.unwrap_or_else(|| candidate.host_ref.clone());
+                    let mut machine = Machine::new(&name, &candidate.host_ref, host, !on_host.contains(&name));
                     machine.room = candidate.room.clone();
                     (name, machine)
                 });
                 let refused = rejected.iter().map(|refusal| {
                     let host = &refusal.target_host;
-                    let mut machine = Machine::new(&refusal.kind, host.reference.as_str(), host.display_name.clone());
+                    let mut machine =
+                        Machine::new(&refusal.kind, host.reference.as_str(), host.display_name.clone(), !on_host.contains(&refusal.kind));
                     // One taken only when it is pinned can still be chosen.
                     match refusal.reason == SSH_HOST_PIN_ONLY {
                         true => machine.condition = Some(refusal.reason.clone()),

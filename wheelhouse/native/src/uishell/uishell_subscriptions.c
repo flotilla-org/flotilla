@@ -57,6 +57,15 @@ uishell_subscription_set_stale(UIShell_Subscription *s, B32 stale)
   rd_request_frame();
 }
 
+// Says which machine there is no route to, or that it isn't for want of one.
+internal void
+uishell_subscription_tell_unrouted(UIShell_Subscription *s, WheelhouseCore *core)
+{
+  WheelhouseText host = {0};
+  if(s->unrouted) { wheelhouse_tables_provider_unrouted_host(s->tables, &host); }
+  wheelhouse_provider_set_unrouted(core, uishell_sidebar_text(s->id), host);
+}
+
 typedef struct UIShell_SubscriptionCore UIShell_SubscriptionCore;
 struct UIShell_SubscriptionCore
 {
@@ -85,6 +94,7 @@ uishell_subscriptions_prepare_core(WheelhouseCore *core)
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
     if(s->stale) { wheelhouse_provider_set_stale(core, uishell_sidebar_text(s->id), 1, 0); }
+    uishell_subscription_tell_unrouted(s, core);
     UIShell_SubscriptionCore to = {s, core};
     if(s->tables) { wheelhouse_tables_provider_snapshot(s->tables, uishell_subscription_apply_to_core, &to); }
   }
@@ -366,6 +376,16 @@ uishell_subscriptions_poll(void)
     wheelhouse_string_free(status);
     B32 stale = !wheelhouse_tables_provider_connected(s->tables);
     if(stale != s->stale) { uishell_subscription_set_stale(s, stale); }
+    B32 unrouted = stale && s->standing == WHEELHOUSE_STANDING_NO_ROUTE;
+    if(unrouted != s->unrouted)
+    {
+      s->unrouted = unrouted;
+      for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+      {
+        UIShell_SidebarState *state = uishell_sidebar_init(ws);
+        if(state->core) { uishell_subscription_tell_unrouted(s, state->core); uishell_sidebar_refresh(state); }
+      }
+    }
   }
   uishell_subscriptions_tell();
 }

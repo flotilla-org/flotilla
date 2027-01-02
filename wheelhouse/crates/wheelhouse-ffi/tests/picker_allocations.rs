@@ -53,8 +53,8 @@ fn a_pickers_frame_allocates_only_when_something_changed() {
         wheelhouse_picker_answer_previews(h, Some(previews));
         let frame = || {
             let mut picker = MaybeUninit::<PickerView>::zeroed();
-            assert_eq!(wheelhouse_picker_show(h, workspace, None, picker.as_mut_ptr(), ptr::null_mut()), 1);
-            assert_eq!(picker.assume_init_ref().tile_count, 1);
+            assert_eq!(wheelhouse_picker_show(h, workspace, 0, None, picker.as_mut_ptr(), ptr::null_mut()), 1);
+            assert_eq!(picker.assume_init_ref().kind_count, 1);
             let mut convoy = MaybeUninit::<Text>::zeroed();
             assert_eq!(wheelhouse_picker_started_convoy(h, workspace, convoy.as_mut_ptr()), 0);
             assert_eq!(wheelhouse_picker_started_published(h, workspace), 0);
@@ -96,6 +96,18 @@ fn a_pickers_frame_allocates_only_when_something_changed() {
         let idle: Vec<u64> = (0..200).map(|_| allocations(starting)).collect();
         eprintln!("a start's frame through the C ABI: {first} allocations at first, {:?} at most idle", idle.iter().max());
         assert!(idle.iter().all(|&n| n == 0), "an idle start's frame allocated: {idle:?}");
+
+        wheelhouse_provider_set_stale(h, text("fleet"), 1, ptr::null_mut());
+        wheelhouse_provider_set_unrouted(h, text("fleet"), text("feta"));
+        let lost = allocations(starting);
+        let away = || {
+            starting();
+            assert_eq!(wheelhouse_picker_started_out_of_reach(h, workspace, ptr::null_mut()), 0);
+        };
+        away();
+        let idle: Vec<u64> = (0..200).map(|_| allocations(away)).collect();
+        eprintln!("the same out of reach: {lost} allocations at first, {:?} at most idle", idle.iter().max());
+        assert!(idle.iter().all(|&n| n == 0), "a start out of reach allocated: {idle:?}");
         std::fs::remove_dir_all(&bin).unwrap();
         wheelhouse_destroy(h);
     }

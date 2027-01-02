@@ -464,11 +464,20 @@ enum Pending {
     Outcome(EntityRef),
 }
 
+/// The picker's origin for a workspace's home. A project row's home is its entity's ID, its address.
+fn origin_of(home: EffectiveHome) -> picker::Origin {
+    match home {
+        EffectiveHome::Project(project) => picker::Origin::Project(project.strip_prefix("project:").unwrap_or(&project).to_owned()),
+        EffectiveHome::Group(group) => picker::Origin::Group(group),
+    }
+}
+
 /// A convoy started by a picker that stays: its address, and the start to
 /// remember once flotilla publishes it.
 #[derive(Debug, Clone)]
 struct Starting {
     address: String,
+    provider: Option<String>,
     start: ConvoyStart,
 }
 
@@ -548,6 +557,8 @@ pub struct Sidebar {
     changing: BTreeSet<WorkspaceId>,
     /// The provider of the row each picker was opened from, where it was one.
     picker_providers: BTreeMap<WorkspaceId, String>,
+    /// The machine each stale provider is read through, where there is no route to it.
+    unrouted: BTreeMap<String, String>,
     /// Why flotilla refused a picker's last start, until it starts again.
     start_refusals: BTreeMap<WorkspaceId, String>,
     /// What the picker remembers, kept in the dashboard record.
@@ -767,6 +778,27 @@ impl Sidebar {
             }
         }
         changed
+    }
+
+    /// Says that what keeps `provider` stale is that there is no route to `host`, the one machine
+    /// it is read through; or, with none, that it is something else.
+    pub fn set_provider_unrouted(&mut self, provider: &str, host: Option<&str>) {
+        if self.unrouted.get(provider).map(String::as_str) == host {
+            return;
+        }
+        match host {
+            Some(host) => drop(self.unrouted.insert(provider.to_owned(), host.to_owned())),
+            None => drop(self.unrouted.remove(provider)),
+        }
+        self.invalidate();
+    }
+
+    /// That `provider` is out of reach, in words, while it is.
+    fn out_of_reach(&self, provider: &str) -> Option<String> {
+        self.state.provider_is_stale(provider).then(|| {
+            let what = self.unrouted.get(provider).map_or("the fleet", String::as_str);
+            format!("Can't reach {what}. Still trying.")
+        })
     }
 
     pub fn provider_is_stale(&self, provider: &str) -> bool {
@@ -1210,7 +1242,8 @@ impl Sidebar {
         // Remembered only once flotilla publishes it: a refused start's
         // choices would refuse the next one too.
         let argv = start.argv(&daemon, &name);
-        self.starting.insert(id, Starting { address: start.address(&name), start });
+        let provider = self.state.start_provider(self.picker_providers.get(&id).map(String::as_str), &start.project).ok();
+        self.starting.insert(id, Starting { address: start.address(&name), provider, start });
         self.start_refusals.remove(&id);
         self.invalidate();
         Ok(vec![HostEffect::RunCommand { argv }])
@@ -1234,13 +1267,15 @@ impl Sidebar {
             return Ok(picker::Origin::Project(started.start.project.clone()));
         }
         Ok(match lifecycle::effective_home(record, &Groups::of(&self.locals)) {
-            // A project row's home is its entity's ID, its address.
-            Some(EffectiveHome::Project(project)) => {
-                picker::Origin::Project(project.strip_prefix("project:").unwrap_or(&project).to_owned())
-            }
-            Some(EffectiveHome::Group(group)) => picker::Origin::Group(group),
+            Some(home) => origin_of(home),
             None => picker::Origin::Outside,
         })
+    }
+
+    /// Remembers `start`, which flotilla took, for where its `+` was pressed.
+    fn remember_start(&mut self, id: WorkspaceId, start: &ConvoyStart) {
+        let home = self.workspaces.get(&id).map(|entry| lifecycle::kept_home(&entry.record, &Groups::of(&self.locals)));
+        self.picker.started(&home.map_or(picker::Origin::Outside, origin_of), start);
     }
 
     /// The picker in `workspace` was opened from a row of `provider`'s, so
@@ -1263,16 +1298,6 @@ impl Sidebar {
         self.state.picker_daemon(provider.map(String::as_str), project)
     }
 
-    /// What people call where the picker in `workspace` was opened: its
-    /// project's name, or its group's.
-    pub fn picker_place(&self, origin: &picker::Origin) -> String {
-        match origin {
-            picker::Origin::Project(project) => project.clone(),
-            picker::Origin::Group(group) => self.locals.group(group).map(|(_, group)| group.label.clone()).unwrap_or_default(),
-            picker::Origin::Outside => String::new(),
-        }
-    }
-
     /// What the picker remembers.
     pub fn picker_memory(&self) -> &picker::Memory {
         &self.picker
@@ -1282,6 +1307,11 @@ impl Sidebar {
     /// started, while it waits for it.
     pub fn started_convoy(&self, workspace: WorkspaceId) -> Option<&str> {
         self.starting.get(&workspace).map(|starting| starting.address.as_str())
+    }
+
+    /// That the fleet of the convoy [`started_convoy`](Self::started_convoy) gives is out of reach.
+    pub fn started_out_of_reach(&self, workspace: WorkspaceId) -> Option<String> {
+        self.out_of_reach(self.starting.get(&workspace)?.provider.as_deref()?)
     }
 
     /// Whether the convoy the picker in `workspace` started is published,
@@ -1295,7 +1325,7 @@ impl Sidebar {
         let address = &self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?.address;
         let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
         if let Some(starting) = self.starting.remove(&id) {
-            self.picker.started(&starting.start);
+            self.remember_start(id, &starting.start);
         }
         self.start_refusals.remove(&id);
         self.open(convoy, Opening::OwnWorkspace)

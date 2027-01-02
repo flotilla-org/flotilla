@@ -33,6 +33,10 @@ const FAILING: &str = "realise_delay_ms = 20000\nfailure_rate = 1.0";
 /// Vessels that take a while to be ready.
 const READY: &str = "realise_delay_ms = 20000";
 
+/// Vessels that are still being made when the test is over.
+const SLOW: &str = "realise_delay_ms = 2000000";
+const AWAY: &str = "Can't reach the fleet. Still trying.";
+
 /// Wheelhouse as its host runs it, reading a daemon.
 struct Desk {
     daemon: TestDaemon,
@@ -207,22 +211,29 @@ enum Fault {
     Refused,
 }
 
-/// A socket before the daemon's. The first read by address takes it down,
-/// and every connection with it, until it is mended.
+/// A socket before the daemon's. The first read by address takes it down
+/// where there is a fault to come, as [`Gate::close`] does, and every
+/// connection with it, until it is mended.
 struct Gate {
     path: PathBuf,
     down: Arc<AtomicBool>,
+    cut: Arc<Notify>,
 }
 
 impl Gate {
-    fn before(socket: &Path, fault: Fault) -> Gate {
+    fn close(&self) {
+        self.down.store(true, SeqCst);
+        self.cut.notify_waiters();
+    }
+
+    fn before(socket: &Path, fault: Option<Fault>) -> Gate {
         let path = socket.with_file_name("gate.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let down = Arc::new(AtomicBool::new(false));
-        let (gate, socket) = (Gate { path, down: down.clone() }, socket.to_owned());
+        let cut = Arc::new(Notify::new());
+        let (gate, socket) = (Gate { path, down: down.clone(), cut: cut.clone() }, socket.to_owned());
         tokio::spawn(async move {
-            let cut = Arc::new(Notify::new());
-            let mut failed = false;
+            let mut failed = fault.is_none();
             loop {
                 let (mut from, _) = listener.accept().await.unwrap();
                 let mut head = vec![0; 16 << 10];
@@ -233,7 +244,7 @@ impl Gate {
                     cut.notify_waiters();
                 }
                 if down.load(SeqCst) {
-                    if fault == Fault::Refused {
+                    if fault == Some(Fault::Refused) {
                         let _ = from.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n").await;
                     }
                     continue;
@@ -330,7 +341,7 @@ async fn a_start_that_fails_unwatched_reads_as_failed() {
 async fn a_start_that_couldnt_be_asked_about_isnt_over() {
     for fault in [Fault::Dropped, Fault::Refused] {
         let mut desk = Desk::new(FAILING).await;
-        let gate = Gate::before(&desk.socket, fault);
+        let gate = Gate::before(&desk.socket, Some(fault));
         (desk.provider, desk.woken) = reading(&gate.path);
         desk.until("the fleet through the gate", |desk| desk.provider.connected()).await;
         let workspace = desk.plus();
@@ -340,13 +351,34 @@ async fn a_start_that_couldnt_be_asked_about_isnt_over() {
         for _ in 0..100 {
             desk.until("a turn", |_| true).await;
             tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(3))).await.unwrap();
-            assert_eq!(desk.says(workspace).0, "Starting");
+            assert_eq!(desk.says(workspace), ("Starting".to_owned(), AWAY.to_owned()));
             assert!(desk.sidebar.dispatch(Action::RetryStart { workspace }).is_err(), "it may yet be running");
         }
         gate.down.store(false, SeqCst);
         desk.until("how it went", |desk| desk.says(workspace).0 == "This failed").await;
         assert_eq!(rows(&desk.sidebar), [(TITLE.to_owned(), Some(Outcome::Failed))]);
     }
+}
+
+/// The connection goes while its sandbox is made: its workspace says so, and
+/// what is happening once flotilla can be reached again.
+#[tokio::test(start_paused = true)]
+async fn a_start_says_its_fleet_is_out_of_reach_until_it_is_back() {
+    let mut desk = Desk::new(SLOW).await;
+    let gate = Gate::before(&desk.socket, None);
+    (desk.provider, desk.woken) = reading(&gate.path);
+    desk.until("the fleet through the gate", |desk| desk.provider.connected()).await;
+    let workspace = desk.plus();
+    desk.start(workspace).await;
+    desk.until("its sandbox", |desk| desk.says(workspace).1.starts_with("Making its sandbox ready on ")).await;
+    let before = desk.says(workspace);
+
+    gate.close();
+    desk.until("the fleet to go", |desk| !desk.provider.connected()).await;
+    assert_eq!(desk.says(workspace), ("Starting".to_owned(), AWAY.to_owned()));
+    gate.down.store(false, SeqCst);
+    desk.until("the fleet again", |desk| desk.provider.connected()).await;
+    assert_eq!(desk.says(workspace), before);
 }
 
 /// From + to an agent at work, in one workspace.
