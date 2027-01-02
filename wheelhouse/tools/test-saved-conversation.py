@@ -158,8 +158,8 @@ class SavedConversation(ServedApp):
         body = body.encode()
         return ('HTTP/1.1 %s\r\ncontent-type: %s\r\ncontent-length: %d\r\nconnection: close\r\n\r\n' % (status, kind, len(body))).encode() + body
 
-    def start(self, theme='dark'):
-        self.open(self.front(fleet()), user='theme: "Default (%s)"\n' % theme.title())
+    def start(self, theme='dark', state='Ended'):
+        self.open(self.front(fleet(state)), user='theme: "Default (%s)"\n' % theme.title())
 
     def show(self, name):
         """Opens a crew's workspace, as a click on its row does, and waits for
@@ -171,6 +171,8 @@ class SavedConversation(ServedApp):
                 'entity': {'provider': found['props']['entity']['provider'], 'kind': 'convoy', 'id': 'project:wheelhouse/convoy:' + name}})
             return answer and answer[0] == 200
         self.until(name, done)
+
+    def read(self, name):
         self.until("%s's conversation" % name, lambda: self.of(name))
 
     def of(self, name):
@@ -180,10 +182,38 @@ class SavedConversation(ServedApp):
         self.start(theme)
         for name in CONVOYS:
             self.show(name)
+            self.read(name)
             self.pictures('%s-%s' % (name, theme))
         # Long past the client's first tries again.
         time.sleep(3)
         self.assertEqual({name: self.of(name) for name in CONVOYS}, {name: ['GET'] for name in CONVOYS}, 'each is read once, and nothing is sent')
+
+    def views(self):
+        """The Views, and what the conversation's own bar offers."""
+        return [(n['kind'], n.get('name'), n['bounds']) for n in self.nodes() if n['kind'] == 'view' or n.get('name') == 'Copy conversation']
+
+    def test_an_open_conversation_outlives_its_crews_rows(self):
+        # flotillad drops a finished session's row once nothing holds it, and its convoy's after.
+        self.start()
+        self.show('terminal')
+        self.read('terminal')
+        time.sleep(1)
+        before = self.views()
+        self.assertEqual(len(before), 2, before)
+        for table in ('agent_session', 'convoys'):
+            self.drop(table, 'terminal')
+            time.sleep(1.5)
+            self.pictures('gone-' + table)
+            self.assertEqual(self.views(), before, table)
+        self.assertEqual(self.of('terminal'), ['GET'], 'and it is not read again')
+
+    def test_a_running_crews_panel_goes_over_to_its_conversation_as_its_row_goes(self):
+        self.start(state='Live')
+        self.show('terminal')
+        time.sleep(1)
+        self.assertEqual(self.of('terminal'), [])
+        self.drop('agent_session', 'terminal')
+        self.read('terminal')
 
     def test_each_finished_crew_is_read_once_dark(self):
         self.look('dark')

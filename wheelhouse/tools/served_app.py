@@ -134,7 +134,8 @@ class ServedApp(unittest.TestCase):
             path.write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' + json.dumps({'type': 'rows', 'rows': rows}) + '\n')
             arguments += ['--fixture', str(path)]
         daemon = root / 'd.sock'
-        self.server = self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), *arguments], root / 'fake.log')
+        self.server = self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), '--stdin', *arguments], root / 'fake.log',
+                                       stdin=subprocess.PIPE)
         return daemon
 
     def open(self, daemon, user='', size=(1200, 760), restores=True, shows='text'):
@@ -160,9 +161,14 @@ class ServedApp(unittest.TestCase):
                                     env={**({'FLOTILLA_DAEMON_SOCKET': str(daemon)} if daemon else {}), **self.env})
         self.until('the window', lambda: os.path.exists(self.path) and self.windows())
 
-    def run_process(self, argv, log, env={}):
+    def drop(self, table, *key):
+        """The server's `table` loses the row of this primary key."""
+        self.server.stdin.write(json.dumps({'step': 'delete', 'table': table, 'key': key}).encode() + b'\n')
+        self.server.stdin.flush()
+
+    def run_process(self, argv, log, env={}, stdin=None):
         with open(log, 'wb') as out:
-            process = subprocess.Popen(argv, stdout=out, stderr=out, env={**os.environ, **env})
+            process = subprocess.Popen(argv, stdout=out, stderr=out, stdin=stdin, env={**os.environ, **env})
 
         def stop():
             if process.poll() is None:
@@ -172,6 +178,8 @@ class ServedApp(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if process.stdin:
+                process.stdin.close()
         self.addCleanup(stop)
         return process
 

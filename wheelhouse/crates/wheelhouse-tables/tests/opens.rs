@@ -386,7 +386,9 @@ fn a_finished_crews_panel_outlives_its_sessions_row() {
     fleet.upsert("terminal_session", json!(["feta", "t2"]), terminal("t1", "s1#2", "Realised"));
     assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
     let first = session_address("s1", "c1", "coder");
-    let unset = |patch: &&MetadataPatch| matches!(&patch.target, MetadataTarget::Entity(entity) if entity.id == first) && patch.unset.iter().any(|key| key == "entity.kind");
+    let unset = |patch: &&MetadataPatch| {
+        matches!(&patch.target, MetadataTarget::Entity(entity) if entity.id == first) && patch.unset.iter().any(|key| key == "entity.kind")
+    };
     assert!(patches.iter().any(|patch| unset(&patch)), "{patches:?}");
 
     // One listed again is as its table says.
