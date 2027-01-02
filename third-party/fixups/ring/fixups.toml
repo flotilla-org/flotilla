@@ -16,6 +16,8 @@ cargo_env = [
     "CARGO_PKG_VERSION_PATCH",
     "CARGO_PKG_VERSION_PRE",
 ]
+# For iOS, as in getrandom's.
+extra_deps = [":libc-0.2"]
 ['cfg(version = "=0.17.14")'.env]
 RING_CORE_PREFIX = "ring_core_0_17_14"
 
