@@ -9,71 +9,14 @@ step and the next, so what a case finds in its second step is what survived that
 """
 import argparse
 import concurrent.futures
-import json
-import os
 import pathlib
-import shutil
-import subprocess
 import sys
 import tempfile
-import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "ci"))
 
-
-def configuration(package, storage):
-    """workerd's configuration, for a file beside `package`. The first module is the main one."""
-    scripts = ["entry.mjs", "suite.js"] + sorted(p.relative_to(package).as_posix() for p in package.glob("snippets/**/*.js"))
-    files = [(name, "esModule") for name in scripts] + [("suite_bg.wasm", "wasm")]
-    modules = ", ".join(f"(name = {json.dumps(name)}, {kind} = embed {json.dumps(f'{package.name}/{name}')})" for name, kind in files)
-    return f"""using Workerd = import "/workerd/workerd.capnp";
-const config :Workerd.Config = (
-  services = [
-    (name = "main", worker = .suite),
-    (name = "storage", disk = (path = {json.dumps(str(storage))}, writable = true)),
-  ],
-  sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
-);
-const suite :Workerd.Worker = (
-  modules = [{modules}],
-  compatibilityDate = "2026-09-26",
-  durableObjectNamespaces = [(className = "Suite", uniqueKey = "suite", enableSql = true)],
-  durableObjectStorage = (localDisk = "storage"),
-  bindings = [(name = "SUITE", durableObjectNamespace = "Suite")],
-);
-"""
-
-
-class Runtime:
-    """workerd serving `config`, killed on leaving."""
-
-    def __init__(self, workerd, config, log):
-        self.command, self.log = [str(workerd), "serve", str(config)], log
-
-    def __enter__(self):
-        read, write = os.pipe()
-        self.process = subprocess.Popen(self.command + [f"--control-fd={write}"], pass_fds=[write], stdout=self.log, stderr=self.log)
-        os.close(write)
-        with os.fdopen(read) as control:
-            for line in control:
-                event = json.loads(line)
-                if event.get("event") == "listen":
-                    self.url = f"http://127.0.0.1:{event['port']}/"
-                    return self
-        self.process.wait()
-        self.log.seek(0)
-        raise SystemExit("workerd did not start:\n" + self.log.read())
-
-    def __exit__(self, *_):
-        self.process.kill()
-        self.process.wait()
-
-    def ask(self, path):
-        try:
-            with urllib.request.urlopen(self.url + path, timeout=60) as reply:
-                return reply.read().decode()
-        except OSError as error:
-            return f"failed: {error}"
+from workerd import Runtime, lay_out  # noqa: E402
 
 
 def main():
@@ -83,12 +26,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         directory = pathlib.Path(directory)
-        (directory / "storage").mkdir()
-        # workerd embeds only what is under its configuration.
-        shutil.copytree(args.package, directory / "package")
-        shutil.copy(HERE / "entry.mjs", directory / "package")
-        config = directory / "config.capnp"
-        config.write_text(configuration(directory / "package", directory / "storage"))
+        config = lay_out(directory, args.package, HERE / "entry.mjs", "suite", "Suite")
         failed, step, steps = {}, 0, 1
         with open(directory / "log", "w+") as log:
             while step < steps:

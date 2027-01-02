@@ -7717,7 +7717,7 @@ version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
 dependencies = [
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -10691,7 +10691,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
- "rustix 1.1.6",
+ "rustix",
 ]
 
 [[package]]
@@ -11539,6 +11539,48 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "tender-hub"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "serde",
+]
+
+[[package]]
+name = "tender-hub-server"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tender-hub",
+ "tender-hub-testkit",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+]
+
+[[package]]
+name = "tender-hub-testkit"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tender-hub",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "tender-hub-worker"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "tender-hub",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "worker",
 ]
 
 [[package]]
@@ -12743,7 +12785,7 @@ dependencies = [
  "postcard",
  "pulley-interpreter",
  "rayon",
- "rustix 1.1.6",
+ "rustix",
  "semver",
  "serde",
  "serde_derive",
@@ -12857,7 +12899,7 @@ checksum = "2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69"
 dependencies = [
  "cc",
  "libc",
- "rustix 1.1.6",
+ "rustix",
  "wasmtime-environ",
  "wasmtime-internal-versioned-export-macros",
  "windows-sys 0.61.2",
@@ -12933,7 +12975,7 @@ dependencies = [
  "futures",
  "libc",
  "rand 0.10.5",
- "rustix 1.1.6",
+ "rustix",
  "rustix-linux-procfs",
  "tokio",
  "tracing",

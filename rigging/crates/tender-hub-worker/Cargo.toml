@@ -1,0 +1,23 @@
+[package]
+name = "tender-hub-worker"
+description = "The hub as a Cloudflare Worker: one Durable Object for each fleet's place"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# What `#[durable_object]` expands to names js-sys and the wasm-bindgen crates.
+js-sys = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+tender-hub = {workspace = true}
+wasm-bindgen = {workspace = true}
+wasm-bindgen-futures = {workspace = true}
+worker = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

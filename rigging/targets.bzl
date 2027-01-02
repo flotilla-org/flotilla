@@ -27,9 +27,34 @@ def targets():
             "--package",
             "$(location :rigging-sqlite-worker)",
         ],
-        srcs = native.glob(["crates/rigging-sqlite-testkit/durable/**"]),
+        srcs = native.glob(["crates/rigging-sqlite-testkit/durable/**"]) + ["ci/workerd.py"],
         target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
     )
+
+    # The hub's suite against its Cloudflare program, as `tender-hub-server-test-cases`
+    # runs it against the ordinary one.
+    wasm_bindgen_package(
+        name = "tender-hub-cloudflare",
+        crate = ":tender-hub-worker",
+        out_name = "hub",
+    )
+    script_test(
+        name = "tender-hub-durable-object",
+        cmd = [
+            "{python}",
+            "crates/tender-hub-testkit/durable/run.py",
+            "--workerd",
+            "$(location toolchains//workerd:dist[bin/workerd])",
+            "--package",
+            "$(location :tender-hub-cloudflare)",
+            "--cases",
+            "$(location :tender-hub-testkit-bin-tender-hub-cases)",
+        ],
+        srcs = native.glob(["crates/tender-hub-testkit/durable/**"]) + ["ci/workerd.py"],
+        target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    )
+    # An app with no Tender beside it uses the rules of an end.
+    native.configured_alias(name = "tender-hub-ios", actual = ":tender-hub[static]", platform = "toolchains//ios:ios")
 
     # Tender's client library as a browser and an iPhone client build it: the
     # interface, without the sockets of a Tender beside it. The iOS one is a

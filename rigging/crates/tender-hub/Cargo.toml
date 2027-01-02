@@ -1,0 +1,19 @@
+[package]
+name = "tender-hub"
+version = "0.1.0"
+publish = false
+
+# The hub's rules, and what its callers and it say to each other: no sockets, files, clock or
+# Cloudflare. Callers take it too, so it builds wherever `tender-client` does.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+serde = {workspace = true, features = ["derive"]}
+
+[dev-dependencies]
+hegeltest.workspace = true
+
+[lints.clippy]
+absolute_paths = "warn"

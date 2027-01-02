@@ -1,0 +1,22 @@
+[package]
+name = "tender-hub-server"
+description = "The hub as an ordinary server, which anyone can run"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+futures-util = {workspace = true, features = ["sink"]}
+tender-hub = {workspace = true}
+tokio = {workspace = true, features = ["macros", "net", "rt", "sync", "time"]}
+tokio-tungstenite = {workspace = true, features = ["handshake"]}
+tracing = {workspace = true}
+
+[dev-dependencies]
+tender-hub-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+
+[lints.clippy]
+absolute_paths = "warn"

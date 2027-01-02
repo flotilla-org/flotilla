@@ -35,6 +35,9 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
 | `fleet-doors` | The fleets a machine can use, grouped from the front doors its Tender holds Bindings for; shared by flotilla's clients and Wheelhouse |
 | `tender-client` | A program's client of its account's Tender, or of one machine's where it has none beside it (`Machine`): list and watch publications, open connections to one with typed reasons and how each is protected, publish, and ask who is behind a connection. Its interface builds for browsers and phones |
+| `tender-hub` | The hub's rules, which join two machines that can only dial out, and the limits on a slow reader. No sockets, files, clock or Cloudflare; builds for iOS and wasm32 |
+| `tender-hub-server`, `tender-hub-worker` | The hub as an ordinary server, and as a Cloudflare Worker. For tests alone so far: nobody proves a key yet |
+| `tender-hub-testkit` | What every hub does, as one suite over real WebSockets, run against both |
 | `tender-protocol` | What one Tender instance says to another, as data and state: both keys proven, requests, answers and refusals, and how they are framed. No sockets, files, clock or random source; builds for iOS and wasm32 |
 | `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
 | `purser` | The vessel egress proxy: `CONNECT` with per-client destination policy, TLS ended under minted leaves for named destinations, credentials injected from outside the harness; and its driver. Unix only |
