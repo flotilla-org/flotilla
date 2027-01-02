@@ -6,6 +6,8 @@ mod encode;
 pub(crate) mod filter;
 mod keyed;
 mod live;
+#[cfg(test)]
+mod log_tests;
 pub(crate) mod login;
 mod place;
 mod position;
