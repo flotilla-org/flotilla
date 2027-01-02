@@ -93,6 +93,7 @@ impl HeldSession {
             rows: self.record.terminal.rows,
             epoch: None,
             protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+            at_prompt: false,
         }
     }
 }

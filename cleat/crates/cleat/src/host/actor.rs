@@ -5,7 +5,7 @@ use std::{
 };
 use std::{
     sync::{
-        atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering as AtomicOrdering},
         mpsc,
         mpsc::{Receiver, SyncSender},
         Arc,
@@ -39,7 +39,7 @@ use super::{
     },
 };
 #[cfg(unix)]
-use crate::host::source::ByteSource;
+use crate::host::{prompt::PromptWatch, source::ByteSource};
 use cleat_protocol::{
     history::{HistoryRequest, HistoryRows},
     protocol::{ChildExit, InspectResult},
@@ -211,6 +211,15 @@ impl ObservationState {
         }
     }
 
+    #[cfg(unix)]
+    fn set_at_prompt(&self, at_prompt: bool, wake: &WakeCallback) {
+        if let Some(mirror) = &self.mirror {
+            if mirror.at_prompt.swap(at_prompt, AtomicOrdering::SeqCst) != at_prompt {
+                wake();
+            }
+        }
+    }
+
     pub(crate) fn sync_terminal_modes(&mut self, terminal_modes: cleat_protocol::vt::TerminalModeState) -> bool {
         let previous = self.terminal_modes.replace(terminal_modes);
         match previous {
@@ -269,6 +278,7 @@ pub(crate) struct ObservationMirror {
     /// daemon's servicing loop poll for exit without a blocking round-trip
     /// into a possibly-busy actor (ADR 0004: never-blocked servicing side).
     exit_code: AtomicI64,
+    at_prompt: AtomicBool,
 }
 
 impl ObservationMirror {
@@ -278,6 +288,7 @@ impl ObservationMirror {
             observed_generation: AtomicU64::new(0),
             dirty: AtomicU8::new(dirty_state_to_u8(DirtyState::Clean)),
             exit_code: AtomicI64::new(EXIT_CODE_UNSET),
+            at_prompt: AtomicBool::new(false),
         }
     }
 
@@ -307,6 +318,12 @@ impl ObservationMirror {
     /// True once the child has exited, whether or not its status is known.
     pub(crate) fn exited(&self) -> bool {
         self.exit_code.load(AtomicOrdering::SeqCst) != EXIT_CODE_UNSET
+    }
+
+    /// Whether the program is a shell waiting at its prompt with nothing
+    /// running under it. False where that can't be told.
+    pub(crate) fn at_prompt(&self) -> bool {
+        self.at_prompt.load(AtomicOrdering::SeqCst) && !self.exited()
     }
 
     pub(crate) fn store(&self, render_generation: u64, observed_generation: u64, dirty: DirtyState) {
@@ -1290,6 +1307,8 @@ struct SessionActorLoopState {
     images: cleat_protocol::image_delivery::CaptureImages,
     observation: ObservationState,
     presentation: PresentationGate,
+    #[cfg(unix)]
+    prompt: PromptWatch,
     exited: bool,
     exit: Option<ChildExit>,
     /// The PTY is not read while set: an adoption awaiting its commit, or a
@@ -1374,6 +1393,8 @@ fn session_actor_loop(
         images: Default::default(),
         observation,
         presentation: PresentationGate::default(),
+        #[cfg(unix)]
+        prompt: PromptWatch::new(Instant::now()),
         exited: false,
         exit: None,
         pty_paused,
@@ -1410,6 +1431,7 @@ fn session_actor_loop(
                 .into_iter()
                 .chain(state.submission.as_ref().map(|s| s.enter_at))
                 .chain(runtime.recognition_deadline())
+                .chain(state.prompt.deadline())
                 .min();
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
             let readiness = match wait_actor_ready(runtime.source(), command_wake.raw_fd(), timeout) {
@@ -1429,6 +1451,9 @@ fn session_actor_loop(
                 session_actor_pump(&mut runtime, &mut state, &wake);
             } else if state.presentation.expired(Instant::now()) {
                 reconcile_presentation(&mut runtime, &mut state, &wake);
+            }
+            if let Some(at_prompt) = state.prompt.look(Instant::now(), || runtime.shell_state()) {
+                state.observation.set_at_prompt(at_prompt, &wake);
             }
         }
         #[cfg(not(unix))]
@@ -2068,6 +2093,8 @@ fn session_actor_pump(runtime: &mut SessionRuntime, state: &mut SessionActorLoop
                 for chunk in &result.chunks {
                     state.controller.observe_output(chunk, Instant::now());
                 }
+                #[cfg(unix)]
+                state.prompt.output(Instant::now());
                 maybe_panic_actor_for_test(runtime.session_id());
             }
             publish_raw_output(&mut state.raw_output_taps, &mut state.last_raw_output_sequence, &result.chunks);

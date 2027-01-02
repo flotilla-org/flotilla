@@ -276,6 +276,14 @@ impl Sessions {
                     let _ = self.clients[CLIENT].send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
                 }
             }
+            if hosted.prompt_changed() {
+                let told = directory_entry_for_session(&self.layout, hosted, &self.clients)
+                    .and_then(|entry| broadcast_directory_upsert(entry, &mut self.clients));
+                if told.is_err() {
+                    failed.push(id.clone());
+                    continue;
+                }
+            }
             let owed = next_look(id, hosted, &self.clients);
             look_again = look_again.into_iter().chain(owed).min();
         }

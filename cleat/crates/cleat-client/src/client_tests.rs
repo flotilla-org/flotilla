@@ -34,6 +34,7 @@ fn entry(session_id: &str) -> DirectoryEntry {
         rows: 24,
         epoch: None,
         protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+        at_prompt: false,
     }
 }
 
@@ -838,6 +839,20 @@ fn the_protocol_is_of_the_process_that_has_the_session() {
     assert_eq!(client.session_protocol(channel), Some(cleat_protocol::compact::VERSION));
     client.disconnected(NOW);
     assert_eq!(client.session_protocol(channel), None);
+}
+
+#[test]
+fn a_shell_at_its_prompt_is_as_the_daemon_last_said() {
+    let mut client = connected(true);
+    let channel = attach(&mut client, ChannelRole::Controller);
+    assert!(!client.at_prompt(channel), "a daemon that doesn't say");
+    for at_prompt in [true, false, true] {
+        let upserted = vec![DirectoryEntry { at_prompt, ..entry("alpha") }];
+        client.received(DaemonMessage::DirectoryChanged(DirectoryDelta { daemon: None, upserted, removed_session_ids: vec![] }));
+        assert_eq!(client.at_prompt(channel), at_prompt);
+    }
+    client.disconnected(NOW);
+    assert!(!client.at_prompt(channel));
 }
 
 #[test]

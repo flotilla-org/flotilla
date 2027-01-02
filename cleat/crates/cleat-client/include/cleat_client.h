@@ -649,6 +649,15 @@ uint32_t cleat_session_connection_state(const cleat_session *session);
  */
 uint32_t cleat_session_program_state(const cleat_session *session, int32_t *exit_code);
 /*
+ * Whether the session's program is a shell waiting at its prompt with nothing
+ * running under it, background jobs included. False too where the host can't
+ * tell (Windows, a shell that leaves line editing to the terminal), when the
+ * daemon predates this, while disconnected, and once the program exited. It
+ * follows what the shell does by up to two seconds, and a change comes with
+ * the wake callback. Additive export; no ABI version change.
+ */
+bool cleat_session_at_prompt(const cleat_session *session);
+/*
  * Granted attachment role (CLEAT_ROLE_*). UNKNOWN until the host's grant
  * arrives; the role can change later (another client may take control — the
  * wake callback fires on the change). Watcher input is refused, except after a

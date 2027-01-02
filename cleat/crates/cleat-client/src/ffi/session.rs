@@ -350,6 +350,17 @@ pub unsafe extern "C" fn cleat_session_program_state(session: *const CleatSessio
     }
 }
 
+/// Whether the session's program is a shell waiting at its prompt with nothing
+/// running under it. False where that can't be told, or the daemon doesn't say.
+///
+/// # Safety
+///
+/// `session` must be null or a valid session pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_session_at_prompt(session: *const CleatSession) -> bool {
+    unsafe { session.as_ref() }.is_some_and(|session| session.attached.view.read(|client, channel, _| client.at_prompt(channel)))
+}
+
 /// # Safety
 ///
 /// `session` must be null or a session handle that has not

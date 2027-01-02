@@ -176,6 +176,7 @@ fn opening() -> Vec<Vec<u8>> {
         rows: 24,
         epoch: None,
         protocol: cleat_protocol::packet::PROTOCOL_VERSION,
+        at_prompt: false,
     };
     let role = RoleState {
         clipboard_writes: false,

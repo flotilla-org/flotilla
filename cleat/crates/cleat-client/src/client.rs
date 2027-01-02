@@ -683,6 +683,16 @@ impl Client {
         }
     }
 
+    /// Whether the program is a shell waiting at its prompt with nothing
+    /// running under it, as far as the daemon says.
+    pub fn at_prompt(&self, channel: u32) -> bool {
+        let session = match self.attachments.get(&channel) {
+            Some(Attachment { exit: None, closed: None, session_id, .. }) if self.status.connected => session_id,
+            _ => return false,
+        };
+        self.directory.entries.get(session).is_some_and(|entry| entry.at_prompt)
+    }
+
     // --- roles, size and input ---------------------------------------------
 
     /// The role the daemon granted, once it has.

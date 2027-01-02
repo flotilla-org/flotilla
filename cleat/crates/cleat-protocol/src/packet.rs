@@ -214,6 +214,11 @@ pub struct DirectoryEntry {
     /// The newest protocol of the process that has the session.
     #[serde(skip, default = "packet_protocol")]
     pub protocol: u16,
+    /// Its program is a shell waiting at its prompt, with nothing running
+    /// under it. False where the daemon can't tell, or doesn't say, so
+    /// something may run.
+    #[serde(skip)]
+    pub at_prompt: bool,
 }
 
 fn packet_protocol() -> u16 {

@@ -21,12 +21,14 @@ use nix::{
     pty::{forkpty, ForkptyResult, Winsize},
     sys::{
         signal::{killpg, Signal},
+        termios::{tcgetattr, LocalFlags},
         wait::{waitpid, WaitPidFlag, WaitStatus},
     },
     unistd::{read as nix_read, tcgetpgrp, write as nix_write, Pid},
 };
 
 use crate::{
+    host::prompt::ShellState,
     platform::ipc::{SessionListener, SessionStream},
     protocol::SignalTarget,
     runtime::{AmbientSessionCoordinates, SessionMetadata, SessionProgram, AMBIENT_COORDINATE_ENV_NAMES},
@@ -184,6 +186,22 @@ impl PtyChild {
 
     pub fn foreground_pgid(&self) -> Option<u32> {
         self.foreground_group().ok().flatten().map(|pgid| pgid.as_raw() as u32)
+    }
+
+    /// What the session's shell is doing. A shell that leaves line editing to
+    /// the terminal, as dash does, can't be told from one running a built-in,
+    /// so it reads as busy.
+    pub(crate) fn shell_state(&self) -> ShellState {
+        let leader = self.leader_pid();
+        let edits_line = || tcgetattr(self.master_fd.as_fd()).is_ok_and(|attrs| !attrs.local_flags.contains(LocalFlags::ICANON));
+        if self.foreground_pgid() != Some(leader) || !edits_line() || !process_name(leader).is_some_and(|name| is_shell(&name)) {
+            return ShellState::Busy;
+        }
+        match has_children(leader) {
+            Some(false) => ShellState::AtPrompt,
+            Some(true) => ShellState::HasJobs,
+            None => ShellState::Busy,
+        }
     }
 
     pub fn leader_cwd(&self) -> Option<PathBuf> {
@@ -804,6 +822,60 @@ fn has_pollin(fd: &PollFd<'_>) -> bool {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn has_pollout(fd: &PollFd<'_>) -> bool {
     fd.revents().map(|flags| flags.contains(PollFlags::POLLOUT)).unwrap_or(false)
+}
+
+/// By the name its process goes by, which a login shell prefixes with `-`.
+fn is_shell(name: &str) -> bool {
+    const SHELLS: &[&str] = &["bash", "csh", "dash", "elvish", "fish", "ksh", "ksh93", "mksh", "nu", "pwsh", "sh", "tcsh", "xonsh", "zsh"];
+    SHELLS.contains(&name.trim_start_matches('-'))
+}
+
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: u32) -> Option<String> {
+    let mut name = [0u8; 64];
+    // SAFETY: the buffer is writable for the length given.
+    let len = unsafe { libc::proc_name(pid as libc::c_int, name.as_mut_ptr().cast(), name.len() as u32) };
+    let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
+    Some(String::from_utf8_lossy(name.get(..len)?).into_owned())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_name(_pid: u32) -> Option<String> {
+    None
+}
+
+/// Whether the process has children, or none where the system doesn't say.
+#[cfg(target_os = "linux")]
+fn has_children(pid: u32) -> Option<bool> {
+    // Each thread lists those it started.
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        match std::fs::read(task.ok()?.path().join("children")) {
+            Ok(children) if children.is_empty() => {}
+            Ok(_) => return Some(true),
+            Err(_) => return None,
+        }
+    }
+    Some(false)
+}
+
+#[cfg(target_os = "macos")]
+fn has_children(pid: u32) -> Option<bool> {
+    let mut children = [0 as libc::pid_t; 16];
+    // SAFETY: the buffer is writable for the length given.
+    let count = unsafe {
+        libc::proc_listchildpids(pid as libc::pid_t, children.as_mut_ptr().cast(), std::mem::size_of_val(&children) as libc::c_int)
+    };
+    (count >= 0).then_some(count > 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn has_children(_pid: u32) -> Option<bool> {
+    None
 }
 
 #[cfg(target_os = "linux")]
