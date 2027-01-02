@@ -54,7 +54,7 @@ pub struct WheelhouseOpenedView {
     pub join_count: usize,
 }
 
-/// A fleet this machine is joining, or has joined.
+/// A fleet this machine is joining, or has joined by an invite and reads.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct WheelhouseJoinView {
@@ -266,7 +266,7 @@ pub unsafe extern "C" fn wheelhouse_joining_close(joining: *mut WheelhouseJoinin
     unsafe { &mut *joining }.joining.close();
 }
 
-/// Forgets the join of `reply`: its person is done with it, or gives up.
+/// Forgets the join of `reply`: its person gives up on it.
 ///
 /// # Safety
 /// `joining` is a live handle and `reply` is valid text for the call.
@@ -275,6 +275,19 @@ pub unsafe extern "C" fn wheelhouse_joining_forget(joining: *mut WheelhouseJoini
     // SAFETY: the caller's contract.
     if let (joining, Ok(reply)) = unsafe { (&mut (*joining).joining, reply.read()) } {
         joining.forget(&reply);
+    }
+}
+
+/// Forgets how the fleet read by the publication `door` was joined: the
+/// Dashboard no longer reads it.
+///
+/// # Safety
+/// `joining` is NULL or a live handle; `door` is valid text for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_joining_leave(joining: *mut WheelhouseJoining, door: Text) {
+    // SAFETY: the caller's contract.
+    if let (Some(joining), Ok(door)) = unsafe { (joining.as_mut(), door.read()) } {
+        joining.joining.leave(&door);
     }
 }
 

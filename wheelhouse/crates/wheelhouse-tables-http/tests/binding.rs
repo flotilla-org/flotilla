@@ -387,7 +387,7 @@ fn no_route_and_not_let_in_are_told_apart() {
     remote.until("not paired", stands(Standing::NoRoute, unpaired));
     remote.tender.member(PeerState::Unreachable { reason: "ssh feta: timed out".into() });
     remote.until("unreachable", stands(Standing::NoRoute, "waiting: no route to its host (ssh feta: timed out)"));
-    let untrusted = "waiting: its host's Tender doesn't trust this machine's yet";
+    let untrusted = "waiting: its host's Tender doesn't trust this machine's";
     remote.tender.member(PeerState::Unreachable { reason: "Denied".into() });
     remote.until("not trusted", stands(Standing::NotAdmitted, untrusted));
     // Trying again says nothing new until it succeeds.
@@ -401,6 +401,39 @@ fn no_route_and_not_let_in_are_told_apart() {
     remote.tender.set(available());
     remote.until("the fleet", Remote::following);
     assert_eq!(remote.provider.standing(), (Standing::Clear, None));
+}
+
+/// A machine the fleet had let in is told it was taken out, where the host
+/// says so, and not where it says only that it doesn't offer the fleet.
+#[test]
+fn being_taken_out_is_told_from_never_being_let_in() {
+    let mut remote = Remote::serve("taken-out", available(), |fake| fake);
+    let following = || PeerState::Following { publications: 1 };
+    let standing = |standing: Standing| move |r: &Remote| r.provider.standing().0 == standing;
+    remote.tender.member(following());
+    remote.until("the fleet", Remote::following);
+    remote.tender.set(None);
+    remote.until("no door", standing(Standing::NotAdmitted));
+    remote.tender.set(Some(BindingState::Revoked));
+    remote.until("the door shut", standing(Standing::TakenOut));
+    // Tender drops the Binding soon after.
+    remote.tender.set(None);
+    remote.tender.member(PeerState::Unreachable { reason: "ssh feta: timed out".into() });
+    remote.until("unreachable", standing(Standing::NoRoute));
+    remote.tender.member(following());
+    remote.until("still shut", standing(Standing::TakenOut));
+    remote.tender.set(available());
+    remote.until("let back in", Remote::following);
+    remote.tender.set(None);
+    remote.tender.member(PeerState::Unreachable { reason: "Denied".into() });
+    remote.until("no longer trusted", standing(Standing::TakenOut));
+
+    // One that starts on it knows only what its host was told.
+    let mut remote = Remote::serve("denied", None, |fake| fake);
+    remote.tender.member(PeerState::Unreachable { reason: "Denied".into() });
+    remote.until("not trusted", standing(Standing::NotAdmitted));
+    remote.provider.was_let_in();
+    assert_eq!(remote.provider.standing().0, Standing::TakenOut);
 }
 
 /// A flotillad that doesn't know the caller refuses its listing: said, not

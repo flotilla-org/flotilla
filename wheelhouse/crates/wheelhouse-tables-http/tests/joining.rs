@@ -153,8 +153,10 @@ impl Person {
 
     /// Looks only when woken, as an idle host does.
     fn until(&mut self, what: &str, done: impl Fn(&Joining) -> bool) {
+        let started = Instant::now();
         while !done(&self.joining) {
-            self.woken.recv_timeout(WAIT).unwrap_or_else(|_| panic!("waited too long for {what}: {:?}", self.joining.trouble()));
+            // Tender's news of other things wakes it too.
+            self.woken.recv_timeout(WAIT.saturating_sub(started.elapsed())).unwrap_or_else(|_| panic!("waited too long for {what}: {:?}", self.joining.trouble()));
             self.joining.poll();
         }
     }
@@ -180,7 +182,7 @@ impl Person {
         self.joining.join("grace", "Grace's Studio");
         self.answered();
         assert_eq!((self.joining.trouble(), self.joining.opened()), ("", None));
-        let join = &self.joining.joins()[0];
+        let join = self.joining.joins().last().unwrap();
         (join.reply.link.clone(), join.reply.check.clone())
     }
 }
@@ -229,8 +231,8 @@ fn a_fleet_is_joined_once_both_people_say_the_numbers_match() {
 
     // It reaches the other machine, and isn't in the fleet for that.
     let instance = home.ask(|tender| async move { tender.identity().await.unwrap() });
-    let route = Some(PeerRoute::local(instance.peer_socket));
-    let _: serde_json::Value = studio.post(TRUSTED, &TrustedInstance { key: instance.key, name: "kiwi".into(), route });
+    let reachable = TrustedInstance { key: instance.key, name: "kiwi".into(), route: Some(PeerRoute::local(instance.peer_socket)) };
+    let _: serde_json::Value = studio.post(TRUSTED, &reachable);
     grace.until("the other machine", |joining| joining.joins()[0].reached);
     home.publish("flotilla/http/another/kiwi");
     home.publish("cleat/default");
@@ -243,7 +245,17 @@ fn a_fleet_is_joined_once_both_people_say_the_numbers_match() {
     grace.restart();
     assert_eq!((grace.stage(), grace.joining.joins()[0].door()), (Stage::In, door.as_str()));
     assert_eq!(grace.joining.take_door(), None);
-    grace.joining.forget(&reply);
+
+    // Joined again by another invite, it is in it once, as it joined last.
+    let (again, _) = grace.replies(&home.invite(&LAB));
+    grace.joining.compared(&again, true);
+    grace.answered();
+    let _: serde_json::Value = studio.post(TRUSTED, &reachable);
+    grace.until("the fleet again", |joining| joining.joins().iter().all(|join| join.stage == Stage::In));
+    assert_eq!(grace.joining.joins().iter().map(|join| join.reply.link.as_str()).collect::<Vec<_>>(), [again.as_str()]);
+    grace.joining.leave("tender/other:flotilla/http/lab/kiwi");
+    assert_eq!(grace.joining.joins().len(), 1);
+    grace.joining.leave(&door);
     grace.restart();
     assert!(grace.joining.joins().is_empty());
 

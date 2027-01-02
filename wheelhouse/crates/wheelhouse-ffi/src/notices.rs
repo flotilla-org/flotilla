@@ -154,6 +154,15 @@ pub unsafe extern "C" fn wheelhouse_notices_fleet(
     n.notices.fleet(key, name, why, connected != 0, now.get());
 }
 
+/// Whether the fleet `key`, told of already, took this machine out: then that
+/// is said of it while it is gone, and not that it isn't followed.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_notices_taken_out(n: *mut WheelhouseNotices, key: Text, out: u32) {
+    if let (Some(n), Ok(key)) = (n.as_mut(), key.borrow()) {
+        n.notices.taken_out(key, out != 0);
+    }
+}
+
 /// The Dashboard no longer reads the fleet `key`.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_notices_forget_fleet(n: *mut WheelhouseNotices, key: Text) {

@@ -275,8 +275,7 @@ impl Joining {
         }
     }
 
-    /// Forgets the join that `reply` is of, once its person has seen it is
-    /// done, or has given up on it.
+    /// Forgets the join that `reply` is of: its person has given up on it.
     pub fn forget(&mut self, reply: &str) {
         let Some(at) = self.joins.iter().position(|join| join.reply.link == reply).filter(|_| !self.busy) else { return };
         let join = self.joins.remove(at);
@@ -291,6 +290,16 @@ impl Joining {
         }
         self.save();
         self.follow();
+    }
+
+    /// Forgets how the fleet of the front door `door` was joined, as it is no
+    /// longer read. One that is kept says who this person is in it.
+    pub fn leave(&mut self, door: &str) {
+        let before = self.joins.len();
+        self.joins.retain(|join| join.stage != Stage::In || join.door != door);
+        if self.joins.len() != before {
+            self.save();
+        }
     }
 
     /// A front door to read from now on, given once.
@@ -392,15 +401,19 @@ impl Joining {
         if !self.current {
             return;
         }
-        let mut arrived = false;
+        let mut arrived = Vec::new();
         for join in self.joins.iter_mut().filter(|join| join.stage == Stage::Waiting) {
             if let Some(door) = door(&self.doors, &join.reply.invite) {
                 join.door = door.to_string();
                 join.stage = Stage::In;
-                arrived = true;
+                arrived.push(join.reply.link.clone());
             }
         }
-        if arrived {
+        if !arrived.is_empty() {
+            // Joined again, it is as it was joined last.
+            let again = |join: &Join| arrived.contains(&join.reply.link);
+            let doors: Vec<_> = self.joins.iter().filter(|join| again(join)).map(|join| join.door.clone()).collect();
+            self.joins.retain(|join| again(join) || !doors.contains(&join.door));
             self.save();
             self.follow();
         }
