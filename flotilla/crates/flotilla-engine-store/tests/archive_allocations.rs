@@ -111,3 +111,17 @@ async fn an_expunge_refused_for_a_reference_writes_nothing() {
     }
     assert!(every.iter().all(|bytes| *bytes < 1024), "{every:?}");
 }
+
+// A candidate waits a week, and a busy home has thousands: each is held as its name once, and the
+// times that order it.
+#[tokio::test]
+async fn a_candidate_is_held_once() {
+    const RECORDS: usize = 200;
+    let (store, mut archiver) = archived(RECORDS);
+    archiver.refresh(&mut store.lock().expect("store")).expect("startup scan");
+    assert_eq!(archiver.candidates().count(), RECORDS);
+    let ((), given_back) = counted(|| drop(archiver));
+    let each = given_back.freed_bytes / RECORDS as u64;
+    println!("{each} bytes a candidate");
+    assert!(each < 200, "{each} bytes a candidate");
+}
