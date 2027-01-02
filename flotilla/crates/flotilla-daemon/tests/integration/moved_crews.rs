@@ -1004,20 +1004,24 @@ async fn a_host_that_cannot_read_a_moved_crews_ended_launch_serves_its_other_cre
     role.received_once_by(&moved, &["waiting"]).await;
 }
 
-// Behaviour: a launch that could not read its crew's memory files says so, and does not go on to
-// say they are restored.
+// Behaviour (#6196): a launch that cannot read its crew's memory files waits for them, and does not say
+// they are restored until they are.
 #[tokio::test(start_paused = true)]
-async fn memory_files_that_could_not_be_read_are_not_said_to_be_restored() {
+async fn a_launch_waits_for_memory_files_that_cannot_be_read() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
     let _logs = tracing::dispatcher::set_default(&dispatch);
     let mut role = Move::ready(FEEDER, "").await;
     let (_, thread) = role.launched(&role.old.fleet).await;
     shipped_log(&role.old.fleet, "dummy", &thread, |_| true).await;
     role.new_uplink.now_serves(Serves::NoMemory);
+    let restored = lines(&logs, &["memory files are restored"]);
     role.roll().await;
-    let (second, _) = role.launched(&role.new).await;
-    logged(&logs, &["memory files could not be read", &second]).await;
-    assert_eq!(lines(&logs, &["memory files are restored", &second]), 0, "{}", logs.text());
+    logged(&logs, &["its saved conversation cannot be read, and it waits for the store"]).await;
+    assert_eq!(lines(&logs, &["memory files are restored"]), restored, "{}", logs.text());
+    role.new_uplink.now_serves(Serves::Promptly);
+    let (second, continued) = role.launched(&role.new).await;
+    assert_eq!(continued, thread, "{second} continues the crew's thread");
+    assert_eq!(lines(&logs, &["memory files are restored", &second]), 1, "{}", logs.text());
 }
 
 // Behaviour: a session that cannot be reached delays only its own messages. One crew's environment is

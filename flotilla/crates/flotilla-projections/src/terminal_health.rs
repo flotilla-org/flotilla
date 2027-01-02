@@ -28,9 +28,9 @@ pub fn condition(session: &CrewSession) -> Option<ExplainedTerminalCondition> {
                 },
             });
             // The environment it runs in, or waits on, cannot serve it; else (#3618) a crew that
-            // cannot reach its daemon loses hooks and settlement.
+            // cannot reach its daemon loses hooks and settlement; else its launch waits on something.
             let unreachable = || session.terminal()?.observation.daemon_unreachable.as_deref();
-            let unavailable = session.environment_unavailable().or_else(unreachable);
+            let unavailable = session.environment_unavailable().or_else(unreachable).or_else(|| session.launch().waiting());
             unconfirmed
                 .or_else(|| unavailable.map(|message| ExplainedTerminalCondition::ProviderUnavailable { message: message.to_owned() }))
         }

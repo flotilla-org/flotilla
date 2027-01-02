@@ -9,7 +9,7 @@ use std::{
 };
 
 use flotilla_provisioning::engine::terminal_actuator::{AfterFailure, LaunchFailure, TerminalLaunched};
-use flotilla_resources::terminal_records::AgentLaunch;
+use flotilla_resources::{attentions::Attention, terminal_records::AgentLaunch};
 
 use super::{environments::gone_or_silent, ssh_host_vessels::VesselAccess, state::ControllerRuntimeState};
 
@@ -58,6 +58,8 @@ pub(super) struct SessionAsk {
     pub launched: TerminalLaunched,
     /// Whether it replaces a session its pool lost, whose recording is then kept.
     pub recovered_from_lost: bool,
+    /// What a person is told once it starts: that its conversation is a new one.
+    pub anew: Option<Attention>,
 }
 
 /// A feeder asked of its vessel's Fearnought server.
@@ -71,6 +73,8 @@ pub(super) struct FeederAsk {
     pub resumed: bool,
     pub prompt: String,
     pub agent: AgentLaunch,
+    /// What a person is told once it starts: that its conversation is a new one.
+    pub anew: Option<Attention>,
 }
 
 /// The connection to the agent of `environment`, or of `vessel` there, which a launch goes through:

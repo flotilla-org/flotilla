@@ -30,7 +30,7 @@ use flotilla_schema::{
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{judgement_in_place, ReadError, Reading, StoreReads},
+    reads::{judgement_and_hold, ReadError, Reading, StoreReads},
     record_feed::{RecordFeed, EACH_CREW},
     EngineError, Lifecycles, LiveKind,
 };
@@ -147,6 +147,7 @@ fn record_with(
         .get(Request::AGENT_SESSION)?
         .map(|session| session.name.to_owned())
         .or_else(|| matches!(program, TerminalProgram::Agent { .. }).then(|| held.name().to_owned()));
+    let (judgement, waiting) = judgement_and_hold::<TerminalSessionKind>(read, held)?;
     Ok(TerminalRecord {
         environment: environment.name.to_owned(),
         environment_home: environment.home.to_owned(),
@@ -157,7 +158,8 @@ fn record_with(
         program,
         requested_at: held.created()?.unwrap_or(CreatedAt(0)).to_datetime(),
         since: time(held.since(TerminalSessionKind::STATE)?),
-        reading: judgement_in_place::<TerminalSessionKind>(read, held)?.reading(),
+        reading: judgement.reading(),
+        waiting,
         facts: facts.map(launch_facts).transpose()?,
         agent_session,
         name: held.name().to_owned(),

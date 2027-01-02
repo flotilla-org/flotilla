@@ -52,7 +52,7 @@ use super::{
     environment_actuator::{environment_realised, has_ended},
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
-    terminal_actuator::{environment_teardown, tried_again, AfterFailure, LaunchFailure},
+    terminal_actuator::{environment_teardown, retried_after, tried_again, AfterFailure, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
 use crate::stored::{
@@ -153,15 +153,15 @@ where
 
     async fn realise(&self, name: &str, request: &ProcessRequest) -> Result<String, ProviderFailure> {
         let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
+        // Waiting is no failed try, as for a terminal's launch.
+        let waits = |missing: String| ProviderFailure::awaiting(transient(missing), request.environment.identity());
         match self.provider.launch(&record).await {
             Ok(FeederLaunched { feeder, agent }) => {
                 self.staged.stage(name, ProcessLaunchFacts { agent: stored_agent(&agent) });
                 Ok(feeder)
             }
-            // Waiting is no failed try, as for a terminal's launch.
-            Err(LaunchFailure { message, next: AfterFailure::Wait }) => {
-                Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
-            }
+            Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
+            Err(LaunchFailure { message, next: AfterFailure::WaitOrRetry(after) }) => Err(retried_after(after, waits(message))),
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
             Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {

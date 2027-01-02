@@ -368,6 +368,7 @@ fn a_person_is_told_whom_it_happened_to() {
         (Fact::AccountLimit { convoy: of(), role: role() }, "why", "fixer stopped at its account's usage limit"),
         (Fact::AgentUnreachable { convoy: of(), vessel: vessel() }, "why", "fixer can't be reached in its vessel"),
         (Fact::ConversationEndLost { convoy: of(), role: role() }, "why", "fixer lost the end of its conversation"),
+        (Fact::ConversationStartedAnew { convoy: of(), role: role() }, "why", "fixer started a new conversation"),
         (
             Fact::CheckoutLost { convoy: of(), host: "kiwi".into(), checkout: "demo-work".into() },
             "why",

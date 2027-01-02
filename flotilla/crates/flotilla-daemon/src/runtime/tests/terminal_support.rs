@@ -367,6 +367,7 @@ pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
         requested_at: now,
         since: now,
         reading: flotilla_protocol::LifecycleReading::InProgress,
+        waiting: None,
         facts: None,
         name,
     }
