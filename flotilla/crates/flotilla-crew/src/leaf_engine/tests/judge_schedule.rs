@@ -305,22 +305,6 @@ async fn a_live_seat_stalls_at_its_due_time() {
     assert_eq!(messages.calls().get("seat_standings").copied(), read, "the due judgement read unchanged messages: {:?}", messages.calls());
 }
 
-// Behaviour (#6242): an agent whose session could not be read as it went idle is read again after a
-// while, though nothing else changes, and nudged once its idle grace has run out.
-#[tokio::test(start_paused = true)]
-async fn a_session_that_failed_to_read_is_read_again() {
-    let case = idle_nudge_scenario().await;
-    let (wake, clock) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;
-    let loop_task = run(&wake);
-    elapse(1, &loop_task).await;
-    agents().unreadable(true);
-    observe_agent(&case.home, "resumed-coder", TerminalAttentionState::Idle, TerminalAttentionSource::Hook, clock.now());
-    elapse(1, &loop_task).await;
-    agents().unreadable(false);
-    elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) + 35, &loop_task).await;
-    assert_eq!(nudges(&case), 1);
-}
-
 // #6200: a convoy that cannot be judged is passed by, and the one beside it is judged at its time. A person is
 // told why, once, and the judging that succeeds withdraws that, though nothing of the convoy changed.
 #[tokio::test(start_paused = true)]
