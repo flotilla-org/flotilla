@@ -3674,6 +3674,328 @@ rustfmt_check(
 )
 
 export_file(
+    name = "rigging-packed.Cargo.toml",
+    src = "crates/rigging-packed/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-packed",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**", "crates/rigging-packed/tests/**", "crates/rigging-packed/benches/**"]),
+    crate = "rigging_packed",
+    crate_root = "crates/rigging-packed/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_packed",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-packed.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A program made small to send: one executable that puts the program in its own place the first time it runs",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-packed",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:lzma-rust2",
+        "//third-party:sha2",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("rigging-packed"),
+    use_content_based_paths = not incremental("rigging-packed"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-packed-unittest",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**"]),
+    crate = "rigging_packed",
+    crate_root = "crates/rigging-packed/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_packed",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-packed.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A program made small to send: one executable that puts the program in its own place the first time it runs",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-packed",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:lzma-rust2",
+        "//third-party:sha2",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+            "//third-party:tempfile",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-packed"),
+    use_content_based_paths = not incremental("rigging-packed"),
+    run_env = select({
+        "prelude//os:macos": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "prelude//os:windows": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "DEFAULT": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RIGGING_TEST_UNPACKER": "$(location :rigging-unpacker)",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+    }),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "rigging-packed-bin-rigging-pack",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**", "crates/rigging-packed/tests/**", "crates/rigging-packed/benches/**"]),
+    crate = "rigging_pack",
+    crate_root = "crates/rigging-packed/src/bin/rigging-pack.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_BIN_NAME": "rigging-pack",
+        "CARGO_CRATE_NAME": "rigging_pack",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-packed.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A program made small to send: one executable that puts the program in its own place the first time it runs",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-packed",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:lzma-rust2",
+        "//third-party:sha2",
+        ":rigging-packed",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-packed"),
+    use_content_based_paths = not incremental("rigging-packed"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+output_path(
+    name = "rigging-packed-bin-rigging-pack-path",
+    actual = ":rigging-packed-bin-rigging-pack",
+    anchor = ":rigging-packed.Cargo.toml",
+)
+
+rust_test(
+    name = "rigging-packed-bin-rigging-pack-unittest",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**"]),
+    crate = "rigging_pack",
+    crate_root = "crates/rigging-packed/src/bin/rigging-pack.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_BIN_EXE_rigging-pack": "$(path_of :rigging-packed-bin-rigging-pack-path)",
+        "CARGO_BIN_NAME": "rigging-pack",
+        "CARGO_CRATE_NAME": "rigging_pack",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-packed.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A program made small to send: one executable that puts the program in its own place the first time it runs",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-packed",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:lzma-rust2",
+        "//third-party:sha2",
+        ":rigging-packed",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+            "//third-party:tempfile",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-packed"),
+    use_content_based_paths = not incremental("rigging-packed"),
+    run_env = select({
+        "prelude//os:macos": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "prelude//os:windows": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "DEFAULT": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RIGGING_TEST_UNPACKER": "$(location :rigging-unpacker)",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+    }),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-packed-test-unpacking",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**"]),
+    crate = "unpacking",
+    crate_root = "crates/rigging-packed/tests/unpacking.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_BIN_EXE_rigging-pack": "$(path_of :rigging-packed-bin-rigging-pack-path)",
+        "CARGO_CRATE_NAME": "unpacking",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-packed.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A program made small to send: one executable that puts the program in its own place the first time it runs",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-packed",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:lzma-rust2",
+        "//third-party:sha2",
+        ":rigging-packed",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+            "//third-party:tempfile",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-packed"),
+    use_content_based_paths = not incremental("rigging-packed"),
+    run_env = select({
+        "prelude//os:macos": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "prelude//os:windows": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+        "DEFAULT": {
+            "CARGO_BIN_EXE_rigging-pack": "$(location :rigging-packed-bin-rigging-pack)",
+            "CARGO_MANIFEST_DIR": "rigging/crates/rigging-packed",
+            "INSTA_WORKSPACE_ROOT": ".",
+            "RIGGING_TEST_UNPACKER": "$(location :rigging-unpacker)",
+            "RUST_MIN_STACK": "8388608",
+            "SHELL": "/bin/bash",
+        },
+    }),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-packed-rustfmt",
+    srcs = glob(["crates/rigging-packed/**"], exclude = ["crates/rigging-packed/target/**", "crates/rigging-packed/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-packed/src/bin/rigging-pack.rs", "crates/rigging-packed/src/lib.rs", "crates/rigging-packed/tests/unpacking.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rigging-paths.Cargo.toml",
     src = "crates/rigging-paths/Cargo.toml",
     mode = "reference",
@@ -9821,6 +10143,12 @@ filegroup(
 filegroup(
     name = "rigging-old-names-srcs",
     srcs = glob(["crates/rigging-old-names/Cargo.toml", "crates/rigging-old-names/build.rs", "crates/rigging-old-names/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-packed-srcs",
+    srcs = glob(["crates/rigging-packed/Cargo.toml", "crates/rigging-packed/build.rs", "crates/rigging-packed/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

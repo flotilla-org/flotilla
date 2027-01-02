@@ -20,12 +20,13 @@ for name; do
     drydock | drydockd) target=drydock-bin-$name ;;
     drydock-host | drydock-agent) target=$name-bin-$name ;;
     drydock-init | drydock-builder) target=drydock-init-bin-$name ;;
-    tools_probe | tunnel_check | link_throughput) target=drydock-agent-example-$name ;;
+    tools_probe | tunnel_check | link_throughput | program_speed) target=drydock-agent-example-$name ;;
     *) echo "build-binaries.sh: unknown program $name" >&2; exit 2 ;;
   esac
-  # The guest's programs as they ship: static, so that any image runs them.
+  # The guest's programs as they ship: static, so that any image runs them, and the agent packed, as
+  # hosts send it. Its symbols are //drydock:drydock-agent-static-symbols.
   if [ "$profile" = release ] && [ "$(uname -s)" = Linux ]; then
-    case "$name" in drydock-agent | drydock-init | drydock-builder) target=$name-static ;; esac
+    case "$name" in drydock-agent) target=$name-packed ;; drydock-init | drydock-builder) target=$name-static ;; esac
   fi
   .tools/bin/buck2 build --materializations all ${config[@]+"${config[@]}"} "//drydock:$target" --out "$out/$name$exe"
 done

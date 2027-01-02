@@ -225,6 +225,72 @@ async fn supervised_tools_upgrade_and_restart_current_agent() {
     assert_eq!(hello(&socket).await, desired);
 }
 
+/// The packed agent, and it with a byte of the agent in it changed: whole for the host that sends it, and
+/// for the agent that checks its digest, and not to be unpacked.
+#[cfg(target_os = "linux")]
+fn packed_builds() -> (Vec<u8>, Vec<u8>) {
+    let packed = std::fs::read(std::env::var_os("DRYDOCK_TEST_PACKED_AGENT_BIN").expect("DRYDOCK_TEST_PACKED_AGENT_BIN")).unwrap();
+    let mut damaged = packed.clone();
+    damaged[packed.len() / 2] ^= 0x55;
+    (packed, damaged)
+}
+
+// A vessel whose agent was put there packed: bootstrap starts it, and the host that sent it finds the
+// agent it expects.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bootstrap_starts_a_packed_agent() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    let directory = tempfile::tempdir().unwrap();
+    let (installed, socket) = (directory.path().join("drydock-agent"), directory.path().join("agent.sock"));
+    let (packed, _) = packed_builds();
+    std::fs::write(&installed, &packed).unwrap();
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _supervisor = ProcessGroup(spawn(
+        Command::new(&installed).args(["--supervisor", "--socket"]).arg(&socket).env("PATH", "/nonexistent").process_group(0),
+    ));
+    let first = hello(&socket).await;
+    let boot = agents(&socket);
+    let client = drydock_agent::Client::connect_current(
+        || async { Ok(Box::new(tokio::net::UnixStream::connect(&socket).await?) as drydock_transport::ByteStream) },
+        &drydock_agent::Platform::current(),
+        &packed[..],
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap();
+    assert_eq!(client.hello().fingerprint, first);
+    assert_eq!(agents(&socket), boot, "nothing was upgraded");
+}
+
+// A packed build that can't be unpacked where the agent puts it: the vessel goes back to the agent it
+// had, whole, and the next build sent is taken.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_build_that_does_not_unpack_is_rolled_back() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    let directory = tempfile::tempdir().unwrap();
+    let (installed, socket) = (directory.path().join("drydock-agent"), directory.path().join("agent.sock"));
+    let old = std::fs::read(env!("CARGO_BIN_EXE_drydock-agent")).unwrap();
+    std::fs::write(&installed, &old).unwrap();
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _supervisor = ProcessGroup(spawn(
+        Command::new(&installed).args(["--supervisor", "--socket"]).arg(&socket).env("PATH", "/nonexistent").process_group(0),
+    ));
+    let before = hello(&socket).await;
+    let (packed, damaged) = packed_builds();
+    let upgrade = async |build: &[u8]| {
+        let open = || async { Ok(Box::new(tokio::net::UnixStream::connect(&socket).await?) as drydock_transport::ByteStream) };
+        drydock_agent::Client::connect_current(open, &drydock_agent::Platform::current(), build, Duration::from_secs(20)).await
+    };
+    assert!(upgrade(&damaged).await.is_err());
+    assert_eq!(hello(&socket).await, before);
+    assert!(std::fs::read(&installed).unwrap() == old);
+    let client = upgrade(&packed).await.unwrap();
+    assert_ne!(client.hello().fingerprint, before);
+    assert!(!client.hello().probation);
+}
+
 // Killing only the supervisor leaves an orphan agent. Bootstrap must preserve
 // that live agent and its socket; once it exits, the new supervisor recovers it.
 #[tokio::test]

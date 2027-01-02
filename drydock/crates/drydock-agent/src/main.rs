@@ -1,16 +1,22 @@
 use drydock_agent::Agent;
 use std::{io, path::PathBuf};
 use tokio::net::UnixListener;
+use tracing_subscriber::{filter::Targets, prelude::*};
+#[cfg(target_os = "linux")]
+mod crash;
 mod supervisor;
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
-        .with_writer(std::io::stderr)
-        // It would tell stderr that stderr can't be written, and panic, when
-        // the log is on a full disk.
-        .log_internal_errors(false)
-        .init();
+    #[cfg(target_os = "linux")]
+    crash::report();
+    // `Targets` reads RUST_LOG's levels and targets. `EnvFilter` also reads spans and their fields,
+    // for which it brings the regex crates: 0.8 MB of this program.
+    let levels = std::env::var("RUST_LOG").ok().and_then(|levels| levels.parse().ok());
+    let levels = levels.unwrap_or_else(|| Targets::new().with_default(tracing::Level::WARN));
+    // It would tell stderr that stderr can't be written, and panic, when
+    // the log is on a full disk.
+    let log = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).log_internal_errors(false);
+    tracing_subscriber::registry().with(log.with_filter(levels)).init();
     if std::process::id() == 1 {
         return Err(io::Error::other("drydock-agent must not be PID 1"));
     }
