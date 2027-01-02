@@ -104,7 +104,6 @@ fn a_subject_without_a_page_says_why() {
         sidebar.apply(0, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
     };
     let text = |value: &str| serde_json::json!({"value": {"type": "text", "value": value}});
-    let entity = reference("issue", "forge:lab/repo:org%2Fb/issue:7");
     let why = "No page to open for org/b#7: flotilla declares no GitHub or Forgejo Forge named \"lab\"";
     let says_why = |sidebar: &mut Sidebar| {
         assert!(!sidebar.offers(&entity).has_link);

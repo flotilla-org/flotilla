@@ -143,8 +143,6 @@ pub struct Subjects {
     /// The rows to read again, and the entities to give again.
     changed: BTreeSet<RowId>,
     touched: BTreeSet<Subject>,
-    /// The table of Forges went, and every page with it.
-    forges_changed: bool,
     published: BTreeMap<Subject, Facts>,
     /// Counts the rounds of changes to the rows.
     revision: u64,
@@ -166,7 +164,6 @@ impl Subjects {
             referred: BTreeMap::new(),
             changed: BTreeSet::new(),
             touched: BTreeSet::new(),
-            forges_changed: false,
             published: BTreeMap::new(),
             revision: 0,
             daemon: Vec::new(),
@@ -206,7 +203,9 @@ impl Subjects {
                             self.changed.extend(referring.iter().copied());
                         }
                     }
-                    self.forges_changed |= table.name == FORGES;
+                    if table.name == FORGES {
+                        self.touch_paged();
+                    }
                     gone.push(table.id);
                 }
             }
@@ -348,8 +347,8 @@ impl Subjects {
         let mut rows: Vec<RowId> = std::mem::take(&mut self.changed).into_iter().collect();
         self.revision += !rows.is_empty() as u64;
         let forges = self.tables.iter().find(|table| table.name == FORGES).map(|table| table.id);
-        if std::mem::take(&mut self.forges_changed) || rows.iter().any(|(id, _)| Some(*id) == forges) {
-            self.touched.extend(self.rows_of.keys().filter(|subject| number(subject).is_some()).cloned());
+        if rows.iter().any(|(id, _)| Some(*id) == forges) {
+            self.touch_paged();
         }
         while let Some(row) = rows.pop() {
             if let Some(referring) = self.read_again(row) {
@@ -590,6 +589,12 @@ impl Subjects {
         }
         publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &self.daemon, &mut facts);
         Some(facts)
+    }
+
+    /// Every change request and issue is to be given again, as a page of
+    /// theirs may have changed with its Forge.
+    fn touch_paged(&mut self) {
+        self.touched.extend(self.rows_of.keys().filter(|subject| number(subject).is_some()).cloned());
     }
 
     /// A change request's or issue's page: under the address of the Forge its
