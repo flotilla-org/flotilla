@@ -368,7 +368,7 @@ impl std::fmt::Display for ExplainedTerminalCondition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProviderUnavailable { message } => {
-                write!(f, "terminal provider unavailable: {message}; retrying without failing the crew")
+                write!(f, "crew provider unavailable: {message}; retrying")
             }
             Self::SessionLost { message } => write!(f, "terminal session lost: {message}; recovering from the durable brief"),
             Self::ProcessExited { message } => write!(f, "crew {message}"),
@@ -2720,6 +2720,7 @@ mod tests {
                     linked: true,
                     has_summary: true,
                     repo_count: 1,
+                    stopped_controllers: vec!["manifest controller exhausted its budget".into()],
                 }],
             })),
             CommandValue::ProjectList(Box::new(crate::ProjectListResponse { projects: vec![] })),

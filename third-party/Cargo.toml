@@ -172,6 +172,7 @@ path = "lib.rs"
 "uuid" = {version = "=1.29.3", features = ["serde", "v4"]}
 "visibility" = {version = "=0.1.1"}
 "wasm-bindgen" = {version = "=0.2.130"}
+"wasm-bindgen-futures" = {version = "=0.4.80"}
 "wasm-bindgen-test" = {version = "=0.3.80"}
 "wasmtime" = {version = "=52.0.1", default-features = false, features = ["call-hook", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"]}
 "webpki-root-certs" = {version = "=1.0.12"}
@@ -228,7 +229,6 @@ path = "lib.rs"
 "wasmtime-wasi" = {version = "=52.0.1", default-features = false, features = ["p2", "p3"]}
 
 [target."cfg(target_arch = \"wasm32\")".dependencies]
-"wasm-bindgen-futures" = {version = "=0.4.80"}
 "worker" = {version = "=0.9.0"}
 
 [target."cfg(target_family = \"wasm\")".dependencies]

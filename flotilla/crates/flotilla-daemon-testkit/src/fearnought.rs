@@ -122,6 +122,12 @@ exec '{}' --thread "$thread"
     write_program(&path, &script)
 }
 
+/// Writes in `dir` a test feeder that runs the shell command `command` as it starts, as a harness
+/// runs its agent's.
+pub fn feeder_running(dir: &Path, command: &str) -> PathBuf {
+    write_program(&dir.join(TEST_FEEDER), &format!("#!/bin/sh\n{command}\nexec '{}' \"$@\"\n", test_feeder().display()))
+}
+
 /// Writes in `dir` a stand-in for OpenCode's feeder: the test feeder, on the session its arguments
 /// name or else a new one. It adds the key it was given, and its home, to [`opencode_starts`], and
 /// leaves OpenCode's sessions in the home with no log of them, as a feeder before #6072 did. While

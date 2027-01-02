@@ -7,6 +7,7 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use binnacle_described::Listing;
 use serde_json::json;
 use support::*;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
@@ -246,6 +247,33 @@ fn a_table_no_longer_listed_takes_its_entities_away() {
     fleet.subjects.relist(&listing);
     fleet.sidebar.apply(fleet.now + 10, PROVIDER, fleet.subjects.changes()).unwrap();
     assert_eq!(fleet.tree(), convoy_tree());
+}
+
+/// An issue's page goes when its Forge becomes one of a kind whose pages
+/// aren't known, and when the daemon no longer lists its Forges.
+#[test]
+fn a_page_goes_with_the_forge_it_is_under() {
+    let without = listing();
+    let mut with = listing();
+    with.kinds.extend(Listing::from_json(&json!({"kinds": [{"kind": "Forge", "tables": ["forge"]}]})).unwrap().kinds);
+    let mut fleet = crewed();
+    fleet.rows("convoy_subjects", vec![link("c1", 0, ISSUE, "branch")]);
+    let page = |fleet: &Fleet| fleet.sidebar.subject_url(&fleet.entity("issue", ISSUE));
+    assert_eq!(page(&fleet), None);
+
+    let forge = |kind: &str| json!({"resource.name": "github", "forge_kind": kind, "https_url": "https://github.com/"});
+    fleet.subjects.relist(&with);
+    fleet.send("forge", json!({"type": "table", "schema": description("forge")}));
+    fleet.rows("forge", vec![forge("Github")]);
+    assert_eq!(page(&fleet).as_deref(), Some("https://github.com/org/repo/issues/7"));
+    fleet.upsert("forge", json!(["github"]), forge("Sourcehut"));
+    assert_eq!(page(&fleet), None);
+
+    fleet.upsert("forge", json!(["github"]), forge("Github"));
+    assert!(page(&fleet).is_some());
+    fleet.subjects.relist(&without);
+    fleet.sidebar.apply(fleet.now + 10, PROVIDER, fleet.subjects.changes()).unwrap();
+    assert_eq!(page(&fleet), None);
 }
 
 #[test]

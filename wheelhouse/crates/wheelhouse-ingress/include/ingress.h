@@ -152,6 +152,7 @@ extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutom
 #define WHEELHOUSE_PLACEMENT_TAB 11u
 #define WHEELHOUSE_PLACEMENT_MARK 12u
 #define WHEELHOUSE_PLACEMENT_STRIP_ENTRY 13u
+#define WHEELHOUSE_PLACEMENT_BUTTON 14u
 #define WHEELHOUSE_PLACEMENT_ROOT SIZE_MAX
 #define WHEELHOUSE_PLACEMENT_VISIBLE 1u
 #define WHEELHOUSE_PLACEMENT_ACTIVE 2u
@@ -166,7 +167,7 @@ extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutom
 // view.key, and a row's node key in row, beside their window's ID in
 // view.id; a card's or a tool strip entry's key, or an overlay's name, in view.key beside its window's
 // ID in view.id; a tile's window in view.id and its workspace in other; a
-// tab's View as a View's.
+// tab's View as a View's; a button's View as a View's, and its key in row.
 typedef struct {
   WheelhouseIngressView view;
   uint64_t number;

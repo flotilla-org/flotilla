@@ -25,6 +25,7 @@
 //! [`restore_set`] rebuilds the files a thread's resume needs, and [`newest_memory`] reads the
 //! newest version of each memory file.
 
+mod ahead;
 mod chunk;
 mod follow;
 mod memory;
@@ -41,7 +42,7 @@ pub use follow::{transcripts, Followed, Listed, ListedKind, VesselFiles, VesselT
 pub use memory::{newest_memory, Memory, MemoryFile};
 pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};
-pub use rebuild::{restore_set, Restored};
+pub use rebuild::{restore_set, NotRestored, Restored};
 pub use shipped::Shipped;
 pub use shipper::{spawn, Failure, Progress, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};

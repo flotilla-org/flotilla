@@ -10,8 +10,8 @@ use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
 use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, TOOL_STRIP, WORKSPACES};
 use crate::records::{
-    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, STRIP_ENTRY, TAB,
-    TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
+    node_id, Fnv, Parts, Props, Record, ACTIVE, BUTTON, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, STRIP_ENTRY,
+    TAB, TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
 };
 
 /// The palette's list of items, and an item in it: nodes the walk has no
@@ -180,6 +180,10 @@ pub enum Route<'a> {
     ChooseStripEntry {
         entry: Parts<'a>,
     },
+    /// The View's button, by its key, as a click on it.
+    PressButton {
+        button: Parts<'a>,
+    },
     /// The tile's workspace, shown in its window.
     OpenWorkspace {
         tile: Parts<'a>,
@@ -296,6 +300,7 @@ impl Model {
             ITEM if click => Route::RunItem { overlay: parts(frame.ancestor(index, OVERLAY)?), item: frame.str(e.item) },
             MARK if click => Route::ActivateMark { mark: parts(index) },
             STRIP_ENTRY if click => Route::ChooseStripEntry { entry: parts(index) },
+            BUTTON if click => Route::PressButton { button: parts(index) },
             TILE if click => Route::OpenWorkspace { tile: parts(index) },
             _ => return None,
         })
@@ -600,8 +605,8 @@ fn relate(frame: &mut Frame) {
 }
 
 /// Keyboard focus as the Placement Tree has it: the palette's highlighted
-/// item while it is open, else the palette; the tool strip's entry with the
-/// keyboard; the keyboard tile before the current workspace
+/// item while it is open, else the palette; the tool strip's entry or the
+/// View's button with the keyboard; the keyboard tile before the current workspace
 /// while the overview is open; the focused View, else the active panel;
 /// else the window. The highlight and the current tile are focus, not
 /// `selected`: UI Automation neither invokes a selected node nor selects
@@ -612,7 +617,7 @@ fn focus(frame: &Frame) -> u64 {
         // An item's parent is its list, the list's its overlay.
         ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 6,
         OVERLAY if e.state & FOCUSED != 0 => 5,
-        MARK | TILE | STRIP_ENTRY if e.state & FOCUSED != 0 => 4,
+        MARK | TILE | STRIP_ENTRY | BUTTON if e.state & FOCUSED != 0 => 4,
         TILE if e.state & SELECTED != 0 => 3,
         VIEW if e.state & FOCUSED != 0 => 2,
         PANEL if e.state & ACTIVE != 0 => 1,
@@ -681,6 +686,7 @@ fn role(kind: u32) -> Role {
         LIST => Role::ListBox,
         ITEM => Role::ListBoxOption,
         MARK | TILE | STRIP_ENTRY => Role::ListBoxOption,
+        BUTTON => Role::Button,
         _ => Role::GenericContainer,
     }
 }
@@ -732,7 +738,7 @@ fn node(frame: &Frame, i: usize) -> Node {
             }
             node.add_action(Action::Click);
         }
-        ITEM | MARK | TILE | STRIP_ENTRY => node.add_action(Action::Click),
+        ITEM | MARK | TILE | STRIP_ENTRY | BUTTON => node.add_action(Action::Click),
         _ => {}
     }
     node

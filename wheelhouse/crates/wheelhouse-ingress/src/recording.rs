@@ -298,6 +298,15 @@ fn received_time() -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waits for the worker to end, as it does once it can't record.
+    fn stopped(recorder: &mut Arc<Recorder>) {
+        let worker = Arc::get_mut(recorder).unwrap().worker.take().unwrap();
+        let (ended, end) = mpsc::channel();
+        thread::spawn(move || ended.send(worker.join().is_ok()));
+        assert_eq!(end.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "the worker goes on");
+    }
+
     use uuid::Uuid;
     /// Named at random, not by the clock: on Windows two calls in a row can
     /// read the same time, and the second fails with `AlreadyExists`.
@@ -391,14 +400,9 @@ mod tests {
     fn writer_failure_disables_once_without_affecting_caller() {
         // Issue #223: an unavailable filesystem disables best-effort recording.
         let dir = directory();
-        let recorder = Recorder::start(dir.clone(), 100, 2); // opening a directory fails
-        for _ in 0..100 {
-            recorder.record(Record::Value(serde_json::json!({"status": 204})));
-            if recorder.disabled.load(Ordering::Relaxed) {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(1));
-        }
+        let mut recorder = Recorder::start(dir.clone(), 100, 2); // opening a directory fails
+        recorder.record(Record::Value(serde_json::json!({"status": 204})));
+        stopped(&mut recorder);
         assert!(recorder.disabled.load(Ordering::Relaxed));
         recorder.record(Record::Value(serde_json::json!({"status": 422})));
         drop(recorder);
@@ -410,14 +414,9 @@ mod tests {
         // exceed retention, and an oversized entry ends this listener's capture.
         let dir = directory();
         let path = dir.join("ingress.jsonl");
-        let recorder = Recorder::start(path.clone(), 16, 2);
+        let mut recorder = Recorder::start(path.clone(), 16, 2);
         recorder.record(Record::Value(serde_json::json!({"large": "x".repeat(64)})));
-        for _ in 0..100 {
-            if recorder.disabled.load(Ordering::Relaxed) {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(1));
-        }
+        stopped(&mut recorder);
         assert!(recorder.disabled.load(Ordering::Relaxed));
         recorder.record(Record::Value(serde_json::json!({"ok": 1})));
         drop(recorder);
@@ -431,19 +430,11 @@ mod tests {
         // even when the configured output is an existing endpoint directory.
         use std::os::unix::fs::PermissionsExt;
         let dir = directory();
-        // The endpoint sits in this test's own directory. Startup scans the
-        // output's parent for earlier captures, and the shared temporary
-        // directory can hold enough entries to outlast the wait below.
         let endpoint = dir.join("endpoint");
         fs::create_dir(&endpoint).unwrap();
         let original = fs::metadata(&endpoint).unwrap().permissions().mode();
-        let recorder = Recorder::start(endpoint.clone(), 4 * 1024 * 1024, 4);
-        for _ in 0..100 {
-            if recorder.disabled.load(Ordering::Relaxed) {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(1));
-        }
+        let mut recorder = Recorder::start(endpoint.clone(), 4 * 1024 * 1024, 4);
+        stopped(&mut recorder);
         assert!(recorder.disabled.load(Ordering::Relaxed));
         assert_eq!(fs::metadata(&endpoint).unwrap().permissions().mode(), original);
         drop(recorder);

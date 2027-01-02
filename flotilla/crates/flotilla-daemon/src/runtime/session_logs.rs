@@ -1013,7 +1013,8 @@ impl Shippers {
         let stream = (name.clone(), by.clone());
         self.unread.remove(&stream);
         // A launch that stopped has its log closed: how that went is its end's to say.
-        let failure = failure.filter(|_| self.shipments.ends().running.contains(&name));
+        let running = self.shipments.ends().running.contains(&name);
+        let failure = failure.filter(|_| running);
         match failure {
             Some(Failure { at: FailedAt::Store, said }) => {
                 self.shipments.unsaved.not_saved(&name, crew, by, Cause::store(&store, said));
@@ -1024,7 +1025,13 @@ impl Shippers {
                 self.unread.insert(stream, Unread { launch, crew });
                 self.look_again(Some(&environment));
             }
-            None => self.shipments.unsaved.saved(&name, &by),
+            None => {
+                self.shipments.unsaved.saved(&name, &by);
+                // One that stopped only fails no longer: that says nothing of the store.
+                if running {
+                    self.state.store_waits.store_answers();
+                }
+            }
         }
         self.tell().await;
     }
@@ -1150,6 +1157,7 @@ impl Shippers {
                     self.table.shipping(&crew, &store, shipping.progress());
                     info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
                     self.shipments.unsaved.saved(&launch.name, &by(&store, &crew));
+                    self.state.store_waits.store_answers();
                     self.watch_flushes(&launch, &crew, &store, shipping.progress());
                     opened.insert(store, shipping);
                 }

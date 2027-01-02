@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     lifecycle::Life,
     managed::{DesiredContent, ManagedContent, SlotSource},
+    picker::{Choices, ConvoyStart},
     records,
     records::SubjectRecord,
     slots::{
@@ -65,6 +66,24 @@ pub struct WorkspaceRecord {
     pub life: Versioned<Life>,
     #[serde(default)]
     pub finished: Versioned<FinishedCrew>,
+    /// What was started here, until an agent is up.
+    #[serde(default, skip_serializing_if = "nothing_started")]
+    pub started: Versioned<Option<Started>>,
+}
+
+fn nothing_started(started: &Versioned<Option<Started>>) -> bool {
+    started.get().is_none()
+}
+
+/// What a person asked to be started, kept only so that a start that failed
+/// can be made again or changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub start: ConvoyStart,
+    /// The harnesses the start went with, which a [`ConvoyStart`] leaves out
+    /// of a record.
+    #[serde(default)]
+    pub harnesses: Choices,
 }
 
 /// What a workspace keeps of its crew having finished.
@@ -84,7 +103,8 @@ impl WorkspaceRecord {
     /// The record's generation: it changes whenever any part does, and is
     /// never reused.
     pub fn generation(&self) -> u64 {
-        self.subject.generation().max(self.content_generation()).max(self.life.generation()).max(self.finished.generation())
+        let parts = [self.content_generation(), self.life.generation(), self.finished.generation(), self.started.generation()];
+        parts.into_iter().fold(self.subject.generation(), u64::max)
     }
 
     /// The generation of what a host reads as workspace content: slots,
@@ -131,6 +151,7 @@ impl WorkspaceRecord {
         workspace.slots.restamp(clock);
         workspace.life.restamp(clock);
         workspace.finished.restamp(clock);
+        workspace.started.restamp(clock);
         let stamp = clock.next();
         if !workspace.resolutions.follow(clock, |r| r.restamp(stamp)) {
             workspace.resolutions.restamp(clock);
@@ -151,6 +172,16 @@ impl WorkspaceRecord {
             || !layouts.stashed.is_empty()
             || self.arrangement.get().as_ref().is_some_and(|arrangement| arrangement.owned || !arrangement.soft.is_empty());
         !self.finished.get().had_views && !added && !arranged && self.resolutions.get().by_slot.is_empty()
+    }
+
+    /// An agent is up in what was started here: nothing of what was asked for
+    /// is kept, and the picker's place goes to what it became.
+    pub fn forget_start(&mut self, clock: &mut Clock) {
+        self.started.follow(clock, |started| *started = None);
+        self.slots.follow(clock, |slots| slots.user.retain(|slot| slot.spec.presentation.as_deref() != Some("picker")));
+        if self.slots.get().user.is_empty() {
+            self.arrangement.follow(clock, |arrangement| *arrangement = None);
+        }
     }
 
     pub fn add_variable(&mut self, clock: &mut Clock, name: &str, variable: Variable) {

@@ -16,6 +16,8 @@ const SESSION_ENDED: [&str; 2] = ["session dead: ", "Session ended: "];
 
 /// What evidence ends with once no supervisor took the stall: why it came to a person.
 const NO_SUPERVISOR: (&str, &str) = ("; no live ", " for project ");
+/// As [`NO_SUPERVISOR`], of one whose address does not read.
+const UNREADABLE_SUPERVISOR: &str = "; supervisor not reached (";
 const UNDELIVERED: &str = "; supervisor delivery failed: ";
 const REFUSES_TURNS: &str = "refuses its turns: ";
 
@@ -109,13 +111,22 @@ pub fn session_ended(evidence: &str) -> Option<&str> {
     SESSION_ENDED.iter().find_map(|said| evidence.strip_prefix(said))
 }
 
+/// What evidence adds for a supervisor whose address does not read, by the reader's `error`.
+pub fn unreadable_supervisor(error: &str) -> String {
+    format!("{UNREADABLE_SUPERVISOR}{error})")
+}
+
 /// `evidence` without why it came to a person.
 pub fn unrouted(mut evidence: &str) -> &str {
     if let Some(at) = evidence.find(UNDELIVERED) {
         evidence = &evidence[..at];
     }
     let (absent, project) = NO_SUPERVISOR;
-    while let Some(at) = evidence.rfind(absent).filter(|at| evidence.ends_with(')') && evidence[*at..].contains(project)) {
+    let last = |evidence: &str| {
+        let absent = evidence.rfind(absent).filter(|at| evidence[*at..].contains(project));
+        absent.max(evidence.rfind(UNREADABLE_SUPERVISOR)).filter(|_| evidence.ends_with(')'))
+    };
+    while let Some(at) = last(evidence) {
         evidence = &evidence[..at];
     }
     evidence.trim_end()
@@ -183,7 +194,11 @@ mod tests {
     // whose question begins with another's is another.
     #[test]
     fn a_prompt_is_known_by_what_it_asks() {
+        let unreadable = unreadable_supervisor("`fleet` is not a role address");
         let routing = "; no live governor for project flotilla (no matching convoy in replica view)";
+        for routing in [unreadable.clone(), format!("{unreadable}{routing}"), format!("{routing}{unreadable}")] {
+            assert_eq!(unrouted(&format!("which way?{routing}")), "which way?");
+        }
         let prompts = ["NeedsInput", "NeedsInput: Bash: ls", "NeedsInput: Bash: ls; pwd", "NeedsInput: Bash: ls -l"];
         for one in prompts {
             for other in prompts {

@@ -17,8 +17,8 @@ use binnacle_format::Value;
 use rigging_verbs::Fields;
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
-    KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
-    KEY_SUBJECT_REPOSITORY,
+    KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS,
+    KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY, KEY_SUBJECT_WEB_URL,
 };
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
@@ -45,6 +45,9 @@ const ENDED_STATES: [&str; 2] = ["Ended", "Retired"];
 const CHANGE_REQUEST_KIND: &str = "cr";
 /// The kind of an issue's address (`…/issue:7`).
 const ISSUE_KIND: &str = "issue";
+/// The table of the Forges flotilla declares, by the names that subjects'
+/// addresses begin with (`forge:github/…`).
+const FORGES: &str = "forge";
 const KEY_KIND: &str = "entity.kind";
 const KEY_ID: &str = "entity.id";
 const KEY_LABEL: &str = "display.label";
@@ -53,11 +56,13 @@ const KEY_LABEL: &str = "display.label";
 const CONVOY_KIND: &str = "convoy";
 const PROJECT_KIND: &str = "project";
 const SESSION_KIND: &str = "session";
-const CONVOY_FIELDS: [(&str, &str); 4] = [
+const CONVOY_FIELDS: [(&str, &str); 6] = [
     ("resource.home", KEY_CONVOY_HOME),
     ("metadata.name", KEY_CONVOY_NAME),
     ("spec.project_ref", KEY_CONVOY_PROJECT_REF),
     ("status.message", KEY_CONVOY_MESSAGE),
+    ("readiness", KEY_CONVOY_READINESS),
+    ("host", KEY_CONVOY_HOST),
 ];
 
 pub(crate) type Facts = BTreeMap<String, MetadataValue>;
@@ -148,7 +153,7 @@ pub struct Subjects {
 
 impl Subjects {
     /// A source for each subject and facet table `listing` marks, in its
-    /// order.
+    /// order, and one for the Forges.
     pub fn new(listing: &Listing) -> Subjects {
         let mut subjects = Subjects {
             tables: Vec::new(),
@@ -180,7 +185,8 @@ impl Subjects {
     /// tables gone.
     pub fn relist(&mut self, listing: &Listing) -> Vec<TableId> {
         let mut names: Vec<&str> = Vec::new();
-        for name in listing.subject_tables().chain(listing.facet_tables()) {
+        let forges = listing.kinds.iter().flat_map(|kind| &kind.tables).map(String::as_str).find(|name| *name == FORGES);
+        for name in listing.subject_tables().chain(listing.facet_tables()).chain(forges) {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -196,6 +202,9 @@ impl Subjects {
                         if let Some(referring) = self.referred.get(&(table.name.clone(), read.identity.clone())) {
                             self.changed.extend(referring.iter().copied());
                         }
+                    }
+                    if table.name == FORGES {
+                        self.touch_paged();
                     }
                     gone.push(table.id);
                 }
@@ -337,6 +346,10 @@ impl Subjects {
     pub fn changes(&mut self) -> Vec<MetadataPatch> {
         let mut rows: Vec<RowId> = std::mem::take(&mut self.changed).into_iter().collect();
         self.revision += !rows.is_empty() as u64;
+        let forges = self.tables.iter().find(|table| table.name == FORGES).map(|table| table.id);
+        if rows.iter().any(|(id, _)| Some(*id) == forges) {
+            self.touch_paged();
+        }
         while let Some(row) = rows.pop() {
             if let Some(referring) = self.read_again(row) {
                 rows.extend(referring);
@@ -536,6 +549,9 @@ impl Subjects {
         if let Some(inbox) = rows.iter().find_map(|r| r.inbox.as_deref()) {
             facts.insert(KEY_INBOX.into(), text(inbox));
         }
+        if let Some(url) = self.page(subject) {
+            facts.insert(KEY_SUBJECT_WEB_URL.into(), text(&url));
+        }
         for (fact, value) in rows.iter().flat_map(|r| &r.convoy) {
             facts.entry((*fact).into()).or_insert_with(|| text(value));
         }
@@ -573,6 +589,30 @@ impl Subjects {
         }
         publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &self.daemon, &mut facts);
         Some(facts)
+    }
+
+    /// Every change request and issue is to be given again, as a page of
+    /// theirs may have changed with its Forge.
+    fn touch_paged(&mut self) {
+        self.touched.extend(self.rows_of.keys().filter(|subject| number(subject).is_some()).cloned());
+    }
+
+    /// A change request's or issue's page: under the address of the Forge its
+    /// own address names, where that kind of forge keeps such pages. None for
+    /// a Forge flotilla doesn't declare, or of another kind.
+    fn page(&self, subject: &Subject) -> Option<String> {
+        let (number, repository) = (number(subject)?, repository(&subject.address)?);
+        let forge = subject.address.strip_prefix("forge:")?.split('/').next().and_then(decoded)?;
+        let source = self.source(FORGES)?;
+        let field = |row: Key, name: &str| compared(source.cell(row, source.column_key(name)?)?);
+        let row = source.row_keys().iter().copied().find(|&row| field(row, "resource.name").as_deref() == Some(&forge))?;
+        let pages = match (field(row, "forge_kind")?.as_str(), subject.kind.as_str()) {
+            ("Github" | "Forgejo", ISSUE_KIND) => "issues",
+            ("Github", CHANGE_REQUEST_KIND) => "pull",
+            ("Forgejo", CHANGE_REQUEST_KIND) => "pulls",
+            _ => return None,
+        };
+        Some(format!("{}/{repository}/{pages}/{number}", field(row, "https_url")?.trim_end_matches('/')))
     }
 
     /// The agents among `subject`'s children that open something, in their
@@ -633,6 +673,44 @@ impl Subjects {
         let children = self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row)?.subject.as_ref());
         let requests = children.filter(|child| child.kind == CHANGE_REQUEST_KIND);
         distinct(requests.filter_map(|request| Some(format!("#{}", number(request)?))))
+    }
+
+    /// The rows that name `subject`, in the tables' order.
+    pub(crate) fn rows(&self, subject: &Subject) -> Vec<(&str, &DescribedSource, Key)> {
+        let rows = self.rows_of.get(subject);
+        let of = |table: &'_ Table| (rows.into_iter().flatten().filter(|(id, _)| *id == table.id)).map(|(_, key)| *key).collect::<Vec<_>>();
+        self.tables.iter().flat_map(|table| of(table).into_iter().map(|key| (table.name.as_str(), &table.source, key))).collect()
+    }
+
+    /// The rows of other things that open `subject`.
+    pub(crate) fn openings(&self, subject: &Subject) -> Vec<(&DescribedSource, Key)> {
+        let rows = self.opens_of.get(subject).into_iter().flatten();
+        let others = rows.filter(|row| self.read_of(**row).is_some_and(|read| read.subject.as_ref() != Some(subject)));
+        others.filter_map(|(id, key)| Some((&self.tables.iter().find(|table| table.id == *id)?.source, *key))).collect()
+    }
+
+    pub(crate) fn parents(&self, subject: &Subject) -> Vec<Subject> {
+        let rows = self.rows_of.get(subject).into_iter().flatten();
+        distinct(rows.filter_map(|row| self.read_of(*row)?.parent.clone()))
+    }
+
+    /// Its agents, one for each seat in the seats' order, then its other
+    /// children by their labels.
+    pub(crate) fn children(&self, subject: &Subject) -> Vec<Subject> {
+        let agents = self.seats(subject, |_| true).into_values().filter_map(|(_, read)| read.subject.clone());
+        let rows = self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
+        let mut others: Vec<(&Option<String>, &Subject)> = rows.filter_map(|read| Some((&read.label, read.subject.as_ref()?))).collect();
+        others.retain(|(_, child)| default_primary_role(&child.kind) != Some(AGENT_ROLE));
+        others.sort();
+        distinct(agents.chain(others.into_iter().map(|(_, child)| child.clone())))
+    }
+
+    pub(crate) fn readiness(&self, subject: &Subject) -> Option<&'static str> {
+        self.rows_of.get(subject)?.iter().find_map(|row| self.read_of(*row)?.readiness)
+    }
+
+    pub(crate) fn source(&self, table: &str) -> Option<&DescribedSource> {
+        self.tables.iter().find(|held| held.name == table).map(|held| &held.source)
     }
 
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {

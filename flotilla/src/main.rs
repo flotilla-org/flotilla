@@ -84,7 +84,9 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         }
         Some(SubCommand::Status) => run_status(&cli, format).await,
         Some(SubCommand::Watch) => run_watch(&cli, format).await,
-        Some(SubCommand::Wait(WaitArgs { leaves, namespace, fresher_than, timeout })) => {
+        Some(SubCommand::Wait(args)) if args.leaves.is_empty() => flotilla_cli::frontend::wait::run_wait(&cli, args, format).await,
+        Some(SubCommand::Wait(WaitArgs { leaves, namespace, fresher_than, timeout, .. })) => {
+            let namespace = namespace.unwrap_or_else(|| "flotilla".into());
             run_wait(&cli, leaves, namespace, fresher_than, timeout, format).await
         }
         Some(SubCommand::Logs(LogsArgs { host, since, level, target })) => run_logs(&cli, host.as_deref(), since, level, target).await,
@@ -94,10 +96,10 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check) }) => {
             let attention = fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))?;
             attention.lines().for_each(|line| eprintln!("{line}"));
-            if !attention.healthy() {
-                std::process::exit(fleet_health::NOT_THE_BUILD_EXIT);
+            match attention.exit_code() {
+                0 => Ok(()),
+                code => std::process::exit(code),
             }
-            Ok(())
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Spread) }) => {
             let result = query_installer_health(&cli).await;

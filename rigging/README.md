@@ -34,7 +34,8 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec, and one remote command as a byte stream on any platform; on Windows, exec and `ssh -W` streams without a master |
 | `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
 | `fleet-doors` | The fleets a machine can use, grouped from the front doors its Tender holds Bindings for; shared by flotilla's clients and Wheelhouse |
-| `tender-client` | A program's client of its account's Tender: list and watch publications, open connections to one with typed reasons and how each is protected, publish, and ask who is behind a connection. Its interface builds for browsers and phones |
+| `tender-client` | A program's client of its account's Tender, or of one machine's where it has none beside it (`Machine`): list and watch publications, open connections to one with typed reasons and how each is protected, publish, and ask who is behind a connection. Its interface builds for browsers and phones |
+| `tender-protocol` | What one Tender instance says to another, as data and state: both keys proven, requests, answers and refusals, and how they are framed. No sockets, files, clock or random source; builds for iOS and wasm32 |
 | `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
 | `purser` | The vessel egress proxy: `CONNECT` with per-client destination policy, TLS ended under minted leaves for named destinations, credentials injected from outside the harness; and its driver. Unix only |
 | `purser-types` | Purser's control API bodies and a client for its socket |

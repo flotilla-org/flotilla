@@ -1781,7 +1781,7 @@ impl Aggregator {
                 delivery_hold
                     .or_else(|| attention_demand.map(|open| open.reason.clone()))
                     .or(asks)
-                    .or_else(|| convoy.message().map(str::to_owned)),
+                    .or_else(|| convoy.message().map(|message| message.into_owned())),
             )
             .maybe_disposition(convoy.disposition().map(str::to_owned))
             .maybe_repo(self.convoy_repo_fact(convoy).map(flotilla_protocol::RepoKey))
@@ -3458,6 +3458,7 @@ mod tests {
             requested_at: flotilla_store_testkit::fixed_now(),
             since: flotilla_store_testkit::fixed_now(),
             reading: LifecycleReading::Ready { identity: name.into() },
+            waiting: None,
             facts: Some(TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "default".into())), agent: None, build_jobs: None }),
             agent_session: Some(test_launch(name)),
         };

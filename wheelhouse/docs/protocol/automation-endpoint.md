@@ -105,6 +105,7 @@ app runs.
 | A window's sidebar panel | `window/<uuid>/panel/<panel-id>` | yes |
 | Tab strip | `<panel>/tabs`, under its panel's ID | yes |
 | Tab | `<view>/tab`, under the ID of the View it stands for | as its View's |
+| Button | `<view>/button/<what-it-does>`, with `/<node-key>` after it for one beside an item of the View's content, under the ID of the View that draws it | no |
 | Sidebar region | `window/<uuid>/section/<region-key>`, under the window that draws it | yes |
 | Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
@@ -244,7 +245,7 @@ Empty fields are left out, and the Semantic Tree has no `bounds`.
 
 - **kind:** `workspace`, `panel` or `view`; in the Placement Tree also
   `window`, `tab_strip`, `tab`, `section`, `row`, `card`, `overlay`,
-  `strip_entry` and `tile`.
+  `strip_entry`, `button` and `tile`.
 - **state:** flags. `selected` is a window's shown workspace, or the View a
   panel shows. `collapsed` is a panel shown without space. `focused` is the
   View keys go to in its window: the Selected View of the focused panel of
@@ -291,7 +292,7 @@ its Slot is attached to its content, and if not, why. It is the Slot's, not
 the terminal's, so a Jackstay or web View has it too.
 
 ```json
-"wait": {"state": "unavailable", "title": "This terminal can't attach yet", "detail": "Its provider hasn't said how to attach yet. It connects on its own once it does."}
+"wait": {"state": "unavailable", "title": "This isn't ready yet", "detail": "It shows here on its own once it is."}
 ```
 
 | Field | |

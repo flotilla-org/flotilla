@@ -35,7 +35,9 @@ The name of a communication recipient or sender, independent of which
 **AgentSession** currently fills it. Until the #3108 cut-over (see the ADR 0064
 note below, which supersedes these forms), the role forms are `project/role` (a
 Project role, such as `andamento/governor`) and `project/convoy/vessel/role`
-(one crew role in one vessel). The other address forms are `person:<name>`,
+(one crew role in one vessel). Both are also written canonically, `project:<project>/role:<role>` and
+`project:<project>/convoy:<convoy>/role:<role>`, and `flotilla-address`'s
+`RoleAddress` is the one reader of either. The other address forms are `person:<name>`,
 `system:<subsystem>` and `topic:<project>/<name>` (ADR 0055). The fleet is an
 ordinary Project, so a fleet role is `<fleet project>/role`. A convoy-relative
 address is qualified when the Message is created; the AgentSession named by the
@@ -544,7 +546,8 @@ writes its part in a generation of its own, starting where the last one ended
 if the file still holds it; a replaced or rewritten transcript starts a
 generation at the file's start, and a launch that ends writes a close marker.
 A launch in a home that does not have the thread rebuilds its restore set from
-the stream, and starts a new thread where the stream is not whole (#4960).
+the stream. It waits while the store does not answer (#6196), and starts a new
+thread where the stream is missing or not whole (#4960).
 _Avoid_: Transcript (one file of it), rollout (Codex's name for its transcript),
 history.
 

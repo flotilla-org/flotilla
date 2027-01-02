@@ -42,6 +42,7 @@ use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{
     agent_choice::{launcher, FEARNOUGHT},
+    arg::shell_quote,
     EnvironmentId,
 };
 use flotilla_provider_runtime::execution_context::BoundLayer;
@@ -51,6 +52,7 @@ use flotilla_provisioning::engine::{
     terminal_actuator::{AfterFailure, LaunchFailure},
 };
 use flotilla_resources::{
+    crew_sessions,
     feeder_records::{launched, FeederRecord, FEEDER_EXITED, FEEDER_EXITED_UNUSED},
     terminal_records::AgentLaunch,
     vessel_reads,
@@ -83,7 +85,7 @@ use super::{
     last_output::last_output,
     launch_asks::{after_failure, connection, FeederAsk},
     primitives::Channel,
-    restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
+    restore::{log_fresh_thread, rebuild_home, tell_anew, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::{ControllerRuntimeState, OnHost},
     terminal::{declare_claude_shell, TerminalControllerRuntime, TerminalDeliveryOutcome},
@@ -304,28 +306,43 @@ case "$help" in *--control-socket*) ;; *) echo "$path" ;; esac"#;
         Ok(Some(path.trim().to_owned()).filter(|path| !path.is_empty()))
     }
 
-    /// Starts the server detached in its directory, recording its process id, and returns once it
-    /// listens on both its sockets, or fails if it exits first or does not within 10s. The wait runs
-    /// in the script, so the runtime waits on it as on any child. The script's shell is the server's
-    /// parent and collects it on each turn, so there `kill -0` alone tells that it has exited.
+    /// Starts the server detached in its directory, after the image's preludes as a terminal crew's
+    /// agent starts, and returns once it listens on both its sockets. It fails with the server's log,
+    /// where a prelude's own words are, if a prelude or the server exits first, if the preludes take
+    /// over [`PRELUDES_WAIT`] or the server over [`LISTEN_WAIT`] after them. The waits run in the
+    /// script, so the runtime waits on them as on any child. The script's shell is the parent of what
+    /// it started and collects it on each turn, so there `kill -0` alone tells that it has exited.
     ///
     /// The server carries its directory in its environment, as everything it starts inherits it,
     /// so a server that was lost is reaped whole before another starts: a harness left running
-    /// would hold the thread a relaunch resumes.
+    /// would hold the thread a relaunch resumes. What its preludes leave running carries
+    /// [`PRELUDES_MARK`] instead, and is left to the next server, whose preludes find it or start it
+    /// again: a terminal crew may be using it.
     async fn start(&self) -> Result<(), String> {
+        let server = shell_quote(&serve());
         let script = format!(
             r#"set -e
 {REAP}
-mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s" "$1/c"
-reap "$1"
-FLOTILLA_FEARNOUGHT_SERVER="$1" nohup "$2" serve --socket "$1/s" --control-socket "$1/c" </dev/null >"$1/log" 2>&1 &
-echo $! >"$1/pid"
-tries=200
-until [ -S "$1/s" ] && [ -S "$1/c" ]; do
-    if ! kill -0 "$(cat "$1/pid")" 2>/dev/null || [ "$tries" -eq 0 ]; then cat "$1/log" >&2; exit 1; fi
-    tries=$((tries - 1))
-    sleep 0.05
-done"#
+dir=$1
+# started SECONDS WHY TEST...: waits for TEST while what was started runs.
+started() {{
+    tries=$(($1 * 20)) why=$2
+    shift 2
+    until "$@"; do
+        if ! kill -0 "$server" 2>/dev/null; then cat "$dir/log" >&2; exit 1; fi
+        if [ "$tries" -eq 0 ]; then cat "$dir/log" >&2; echo "$why" >&2; exit 1; fi
+        tries=$((tries - 1))
+        sleep 0.05
+    done
+}}
+listening() {{ [ -S "$dir/s" ] && [ -S "$dir/c" ]; }}
+mkdir -p "$dir" && chmod 700 "$dir"
+reap {SERVER_MARK} "$dir"
+rm -f "$dir/s" "$dir/c" "$dir/pid"
+{SERVER_MARK}="$dir" nohup sh -c {server} fearnought "$dir" "$2" </dev/null >"$dir/log" 2>&1 &
+server=$!
+started {PRELUDES_WAIT} "the image's preludes did not finish within {PRELUDES_WAIT}s" [ -s "$dir/pid" ]
+started {LISTEN_WAIT} "the server did not listen within {LISTEN_WAIT}s" listening"#
         );
         self.sh(&script).await.map(drop)
     }
@@ -355,11 +372,49 @@ case "$state" in [ZX]*) echo gone ;; *) echo running ;; esac"#;
         }
     }
 
-    /// Ends the server, with whatever it started, and removes its directory. The recorded process
+    /// Ends the server, with whatever it started, and removes its directory. What its preludes left
+    /// running ends after it, once nothing is connected to it, unless it is `shared` with a crew that
+    /// goes on: then it ends with the vessel, or with the vessel's next server. The recorded process
     /// is also signalled, as before #4742, for a server started before servers carried their mark.
-    async fn stop(&self) -> Result<(), String> {
-        self.sh(&format!("{REAP}\nkill \"$(cat \"$1/pid\" 2>/dev/null)\" 2>/dev/null\nreap \"$1\"; rm -rf \"$1\"")).await.map(drop)
+    async fn stop(&self, shared: bool) -> Result<(), String> {
+        let preludes = if shared { String::new() } else { format!("reap {PRELUDES_MARK} \"$1\"\n") };
+        let script = format!(
+            r#"{REAP}
+kill "$(cat "$1/pid" 2>/dev/null)" 2>/dev/null
+reap {SERVER_MARK} "$1"
+{preludes}rm -rf "$1""#
+        );
+        self.sh(&script).await.map(drop)
     }
+}
+
+/// What a server, and all it starts, carries in its environment: its directory.
+const SERVER_MARK: &str = "FLOTILLA_FEARNOUGHT_SERVER";
+
+/// What the processes a server's preludes start carry in its place, such as the display and the
+/// database they leave running.
+const PRELUDES_MARK: &str = "FLOTILLA_FEARNOUGHT_PRELUDES";
+
+/// How long a start waits for the image's preludes, in seconds: the display's waits 10s, and
+/// Postgres's makes its database before the 30s it waits for the server.
+const PRELUDES_WAIT: u32 = 120;
+
+/// How long a start then waits for the server to listen, in seconds.
+const LISTEN_WAIT: u32 = 10;
+
+/// The script a server starts with, given its directory and program: the image's preludes, then the
+/// server with what they export, which records its process id as it begins.
+///
+/// The shell that runs the preludes was started with [`SERVER_MARK`], which stays in what `/proc`
+/// shows of it, so a start cut short is reaped and never serves late; what it starts inherits
+/// [`PRELUDES_MARK`] alone.
+fn serve() -> String {
+    let preludes = flotilla_agent::process::with_preludes(&format!(
+        r#"unset {PRELUDES_MARK}
+export {SERVER_MARK}="$1"
+exec sh -c 'echo $$ >"$1/pid" && exec "$2" serve --socket "$1/s" --control-socket "$1/c"' fearnought "$1" "$2""#
+    ));
+    format!("unset {SERVER_MARK}\nexport {PRELUDES_MARK}=\"$1\"\n{preludes}")
 }
 
 /// Why a server gave no answer on its control socket.
@@ -389,10 +444,10 @@ impl From<ControlError> for String {
     }
 }
 
-/// Shell defining `reap DIR`: ends every process that carries the server directory `DIR` in its
-/// environment (the server, its feeders and their harnesses), waiting up to 5s before killing
-/// what remains; a process gone before its signal is no failure, under the caller's `set -e`.
-/// It names processes by that mark, never by a recorded process id, which a process started
+/// Shell defining `reap MARK DIR`: ends every process that carries the server directory `DIR` as
+/// `MARK` in its environment (by [`SERVER_MARK`], the server, its feeders and their harnesses),
+/// waiting up to 5s before killing what remains; a process gone before its signal is no failure,
+/// under the caller's `set -e`. It names processes by that mark, never by a recorded process id, which a process started
 /// since may hold. Without `/proc` it ends nothing.
 const REAP: &str = r#"reap() {
     [ -d /proc/self ] || return 0
@@ -400,7 +455,7 @@ const REAP: &str = r#"reap() {
     while :; do
         left=
         for d in /proc/[0-9]*; do
-            if { tr '\0' '\n' <"$d/environ"; } 2>/dev/null | grep -qxF "FLOTILLA_FEARNOUGHT_SERVER=$1"; then
+            if { tr '\0' '\n' <"$d/environ"; } 2>/dev/null | grep -qxF "$1=$2"; then
                 left="$left ${d#/proc/}"
             fi
         done
@@ -782,6 +837,7 @@ impl FearnoughtServers {
             return Err(error);
         }
         self.state.feeder_asks.forget(&record.name);
+        tell_anew(&self.state, &record.name, ask.anew).await;
         Ok(FeederLaunched { feeder: started.id.to_string(), agent: ask.agent })
     }
 
@@ -842,7 +898,7 @@ impl FearnoughtServers {
                 brief: &assigned,
                 notice: restart_notice(&brief.path, added(&assigned, &brief.content)),
             };
-            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await);
+            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await?);
         }
         let (resume, project) = rebuilt
             .as_ref()
@@ -892,7 +948,8 @@ impl FearnoughtServers {
             notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief, shape)));
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env });
         let after = place.feeders(record).await.map_err(String::from)?.iter().map(|entry| entry.id).max().unwrap_or(0);
-        let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent };
+        let anew = rebuilt.as_ref().and_then(|rebuilt| rebuilt.anew.clone());
+        let ask = FeederAsk { after, argv, thread: plan.thread, resumed, prompt, agent, anew };
         self.state.feeder_asks.note(&record.name, &record.environment, ask.clone());
         let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
         let started: FeederEntry = read_json("/feeders", &started)?;
@@ -1070,6 +1127,22 @@ impl FearnoughtServers {
         }
     }
 
+    /// Whether a crew that goes on in `record`'s environment may use what the preludes of its
+    /// vessel's server left running: a terminal crew, whose own preludes found it there, or on a host
+    /// another vessel's crew. One may where that cannot be read.
+    fn shared(&self, record: &FeederRecord) -> bool {
+        let others = crew_sessions::live_launches(self.state.daemon.lifecycle_reads().as_ref()).map(|launches| {
+            launches.iter().any(|crew| {
+                let of_server = crew.feeder().is_some_and(|feeder| feeder.vessel == record.vessel);
+                crew.is_agent() && crew.environment() == record.environment && !of_server
+            })
+        });
+        others.unwrap_or_else(|error| {
+            warn!(feeder = %record.name, %error, "what the server's preludes left running is kept: who else uses it could not be read");
+            true
+        })
+    }
+
     /// Stops the vessel's server once it runs no feeder.
     async fn stop_if_idle(&self, record: &FeederRecord) -> Result<(), String> {
         let lock = self.lock(&record.vessel).await;
@@ -1084,7 +1157,7 @@ impl FearnoughtServers {
         if let Err(error) = self.keep_log(record, &place).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server's log could not be kept");
         }
-        place.stop().await?;
+        place.stop(self.shared(record)).await?;
         info!(vessel = %record.vessel, "stopped the vessel's Fearnought server after its last feeder");
         Ok(())
     }

@@ -21,6 +21,7 @@ extern crate self as wheelhouse_core;
 pub mod arrange;
 pub mod arrangement;
 pub mod automation;
+pub mod card;
 pub mod detail;
 pub mod dock;
 mod facts;
@@ -40,6 +41,7 @@ pub mod picker;
 pub mod presentation;
 #[doc(hidden)]
 pub mod profile;
+pub mod profiles;
 pub mod records;
 pub mod replay;
 pub mod row_drop;

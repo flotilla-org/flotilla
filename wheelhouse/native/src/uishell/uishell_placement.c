@@ -232,6 +232,25 @@ uishell_placement_annotate_tab(UI_Box *box, RD_ViewAddress view, String8 label, 
   uishell_placement_annotate(box, node, selected ? UI_AnnotationFlag_Selected : 0);
 }
 
+// A button the View `view` draws among its content, by `key`: what it does,
+// and to what. `name` is its tooltip's text.
+internal void
+uishell_placement_annotate_button(UI_Box *box, RD_ViewAddress view, String8 key, String8 name, B32 keyed)
+{
+  if(!uishell_placement_annotating) { return; }
+  U32 owner = (view.owner == RD_ViewOwnerKind_Workspace ? WHEELHOUSE_AUTOMATION_OWNER_WORKSPACE :
+               view.owner == RD_ViewOwnerKind_Window ? WHEELHOUSE_AUTOMATION_OWNER_WINDOW : WHEELHOUSE_AUTOMATION_OWNER_NONE);
+  CFG_Node *cfg = rd_cfg_from_view(view);
+  if(owner == WHEELHOUSE_AUTOMATION_OWNER_NONE || cfg == &cfg_nil_node) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_BUTTON, owner, view.id);
+  node->id.view.key = uishell_placement_copy(rd_view_key_from_cfg(cfg, 0));
+  node->id.view.previous = (view.instance == RD_ViewInstance_Previous);
+  node->id.row = uishell_placement_copy(key);
+  node->name = uishell_placement_copy(name);
+  uishell_placement_props(node, 0);
+  uishell_placement_annotate(box, node, keyed ? UI_AnnotationFlag_Focused : 0);
+}
+
 // A Detached Card, by the key of the row it came from; its ID lasts while
 // it does, and across a relaunch when it is pinned.
 internal void

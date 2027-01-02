@@ -1,25 +1,53 @@
 //! The files a thread's resume needs, rebuilt from its stream: whole, or not at all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use flotilla_agent_connector::{HomeFiles, SessionLog, StreamKey, ThreadId};
 use object_store::ObjectStore;
 
-use crate::read::{read, Generation};
+use crate::read::{read, Generation, ReadError};
 
 /// A thread's restore set: each file's path under the harness home and its bytes.
 pub type Restored = BTreeMap<String, Vec<u8>>;
 
+/// Why a store gave no restore set of a thread.
+#[derive(Debug, PartialEq)]
+pub enum NotRestored {
+    /// The store did not answer: what it holds of the thread is not known, and may be read later.
+    Unanswered(String),
+    /// What the store holds is not the whole conversation.
+    Damaged(String),
+}
+
+impl fmt::Display for NotRestored {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Unanswered(reason) | Self::Damaged(reason)) = self;
+        f.write_str(reason)
+    }
+}
+
+impl From<ReadError> for NotRestored {
+    fn from(error: ReadError) -> Self {
+        match error.is_unanswered() {
+            true => Self::Unanswered(error.to_string()),
+            false => Self::Damaged(error.to_string()),
+        }
+    }
+}
+
 /// The restore set of `harness`'s `thread` as `store` holds it, read whole and checked against
 /// each generation's hash chain, with the logs of any other thread its history is in. None where
-/// the store holds nothing of the thread; an error says why what it holds is not the whole
-/// conversation.
+/// the store holds nothing of the thread; an error says why there is no whole conversation, and
+/// whether that is the store's answer.
 pub async fn restore_set(
     store: &dyn ObjectStore,
     harness: &str,
     thread: &ThreadId,
     log: &dyn SessionLog,
-) -> Result<Option<Restored>, String> {
+) -> Result<Option<Restored>, NotRestored> {
     let mut home = Rebuilt::default();
     if !home.add(store, harness, thread).await? {
         return Ok(None);
@@ -37,13 +65,13 @@ pub async fn restore_set(
                 _ => false,
             };
             if !held {
-                return Err(format!("its history is in {harness}:{id}, whose shipped log does not hold it whole"));
+                return Err(NotRestored::Damaged(format!("its history is in {harness}:{id}, whose shipped log does not hold it whole")));
             }
         }
     }
     let wanted = log.restore_set(thread, &home);
     if wanted.is_empty() {
-        return Err("its shipped log holds no transcript its harness resumes from".to_owned());
+        return Err(NotRestored::Damaged("its shipped log holds no transcript its harness resumes from".to_owned()));
     }
     Ok(Some(home.0.into_iter().filter(|(path, _)| wanted.contains(path)).collect()))
 }
@@ -54,10 +82,11 @@ struct Rebuilt(Restored);
 
 impl Rebuilt {
     /// Adds the files of `thread`'s stream; false where the store holds nothing of it.
-    async fn add(&mut self, store: &dyn ObjectStore, harness: &str, thread: &ThreadId) -> Result<bool, String> {
-        let generations = read(store, &StreamKey::new(harness, thread.clone())?).await.map_err(|error| error.to_string())?;
+    async fn add(&mut self, store: &dyn ObjectStore, harness: &str, thread: &ThreadId) -> Result<bool, NotRestored> {
+        let key = StreamKey::new(harness, thread.clone()).map_err(NotRestored::Damaged)?;
+        let generations = read(store, &key).await?;
         let held = !generations.is_empty();
-        self.0.extend(files(generations)?);
+        self.0.extend(files(generations).map_err(NotRestored::Damaged)?);
         Ok(held)
     }
 }

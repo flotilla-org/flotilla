@@ -222,7 +222,7 @@ async fn subscription_supervision_follows_live_parent_chain() {
         let sender = if local { holders.standing("child", "guide").await } else { "task#1".to_owned() };
         let sender = crew_role_address("child", &sender, "work", "guide");
         if local {
-            let launch = flotilla_resources::convoy_of_segment(sender.split('/').nth(1).expect("a convoy segment"));
+            let launch = sender.parse::<flotilla_address::RoleAddress>().expect("a crew's address").convoy.expect("a convoy");
             holders.session(&launch, "work", "guide");
         }
         let view = Holders::view(projects());

@@ -50,7 +50,9 @@ PLATFORMS = {
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "rigging-process",
             "xtask",
         ],
-        "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
+        "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios",
+                  # Tender's client, and the protocol it and the daemon speak.
+                  "//rigging:tender-client", "//rigging:tender-protocol"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -123,6 +125,8 @@ PLATFORMS = {
         "build": [
             # The binaries Windows users run.
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
+            # Tender's client, and the protocol it and the daemon speak.
+            "//rigging:tender-client", "//rigging:tender-protocol",
         ],
         "test": [
             "cleat", "cleat-client", "cleat-protocol",

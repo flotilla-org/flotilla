@@ -1659,7 +1659,7 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
     // The failure ends the convoy, and with it the coder: nobody has to abandon it.
     daemon
         .wait_convoy_named(&fed.convoy, "the convoy failed, saying why", |found| {
-            found.finished_at().is_some() && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
+            found.finished_at().is_some() && names_the_older_build(&found.message().unwrap_or_default(), &fed, "reviewer")
         })
         .await;
     daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;

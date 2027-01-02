@@ -46,7 +46,7 @@ pub fn description(table: &str) -> Json {
         "convoys" => json!({
             "fields": [field("resource.home", &[]), field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.title", &["caption"]), field("spec.role", &["caption"]),
                 field("status.phase", &["state"]),
-                field("status.message", &["badge"]), field("address", &[])],
+                field("status.message", &["badge"]), field("readiness", &[]), field("host", &[]), field("address", &[])],
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "convoy", "field": "address"},
             "foreignKeys": [{"fields": ["spec.project_ref"], "reference": {"resource": "projects", "fields": ["metadata.name"]}, "relation": "parent"}],
@@ -73,6 +73,10 @@ pub fn description(table: &str) -> Json {
             "primaryKey": ["resource.home", "convoy", "position"],
             "subject": {"field": "subject"},
             "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],
+        }),
+        "forge" => json!({
+            "fields": [field("resource.name", &["key"]), field("forge_kind", &[]), field("https_url", &[])],
+            "primaryKey": ["resource.name"],
         }),
         // Named by its address, which the store declares its subject; its
         // observations are null until the forge reports them.

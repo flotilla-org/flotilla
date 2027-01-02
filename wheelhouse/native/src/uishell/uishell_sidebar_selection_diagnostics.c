@@ -23,14 +23,19 @@ uishell_sidebar_coverage_diagnostics(UIShell_SidebarState *state, UIShell_Contro
 internal void
 uishell_sidebar_selection_boxes(UI_Box *box, U64 *selected, U64 *outlined)
 {
-  Vec4F32 fill = uishell_sidebar_selection_fill(0), chip = uishell_sidebar_selection_fill(1);
+  // A row is on the sidebar, or in its project on the project's card; a chip's
+  // fill is the sidebar's.
+  UIShell_SidebarNode project = {.entity = {.kind = {(U8 *)"project", 7}, .id = {(U8 *)"selection-project", 17}}};
+  Vec4F32 none = {0}, plain = ui_color_from_name(str8_lit("background"));
+  Vec4F32 card = uishell_sidebar_card_fill(project), accent = uishell_sidebar_card_accent(project);
+  Vec4F32 fills[] = {uishell_selected_fill(plain, none, 0), uishell_selected_fill(plain, none, 1), uishell_selected_fill(card, accent, 0)};
+  Vec4F32 outlines[] = {uishell_selected_fill(plain, none, 1), uishell_selected_fill(card, accent, 1)};
   for(UI_Box *b = box; !ui_box_is_nil(b); b = b->next)
   {
-    if((b->flags & UI_BoxFlag_DrawBackground) &&
-       (MemoryMatch(&b->background_color, &chip, sizeof(fill)) ||
-        MemoryMatch(&b->background_color, &fill, sizeof(fill)))) { *selected += 1; }
-    if((b->flags & UI_BoxFlag_DrawBorder) &&
-       MemoryMatch(&b->border_color, &chip, sizeof(chip))) { *outlined += 1; }
+    for EachElement(i, fills)
+    { if((b->flags & UI_BoxFlag_DrawBackground) && MemoryMatch(&b->background_color, &fills[i], sizeof(fills[i]))) { *selected += 1; break; } }
+    for EachElement(i, outlines)
+    { if((b->flags & UI_BoxFlag_DrawBorder) && MemoryMatch(&b->border_color, &outlines[i], sizeof(outlines[i]))) { *outlined += 1; break; } }
     uishell_sidebar_selection_boxes(b->first, selected, outlined);
   }
 }

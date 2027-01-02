@@ -483,8 +483,40 @@ fn a_command_the_harness_runs_itself_does_not_come_back() {
     let mut viewer = Viewer::open(&served, 60, 24);
     viewer.shows("idle");
     viewer.sends("/compact");
-    viewer.until("it settled", |shown| shown.contains("compact") && !shown.contains("sending") && shown.contains("idle"));
+    viewer.until("it settled", |shown| shown.contains("▸ /compact") && !shown.contains("sending") && shown.contains("idle"));
     assert_eq!(viewer.composer(), ">");
+}
+
+// As when the thread's idle from before the prompt is read after it: the
+// prompt looks dropped until the command shows.
+#[test]
+fn a_command_given_back_before_the_harness_runs_it_goes_once_it_has() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("/compact later");
+    viewer.shows("back in the com");
+    assert_eq!(viewer.composer(), "> /compact later");
+    // Another client's, of other arguments, isn't it.
+    let other = json!({"messages": [{"id": "other", "role": "user", "content": "/compact docs"}]});
+    assert_eq!(served.post("/threads/t1/run", other).0, 202);
+    viewer.shows("▸ /compact");
+    assert_eq!(viewer.composer(), "> /compact later");
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.until("the second command", |shown| shown.matches("▸ /compact").count() == 2);
+    assert_eq!(viewer.composer(), ">");
+}
+
+#[test]
+fn a_command_shown_and_then_refused_comes_back_and_says_why() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("/compact refused");
+    viewer.shows("▸ /compact");
+    assert_eq!(served.post("/threads/t1/tasks/k1/stop", json!({})).0, 200);
+    viewer.shows("too late");
+    assert_eq!(viewer.composer(), "> /compact refused");
 }
 
 #[test]

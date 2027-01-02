@@ -452,6 +452,7 @@ mod tests {
             requested_at: at(10),
             since: at(30),
             reading,
+            waiting: None,
             facts: None,
             agent_session: None,
         }
@@ -514,6 +515,7 @@ mod tests {
             shape: "feeder".into(),
             brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
             reading,
+            waiting: None,
         }
     }
 

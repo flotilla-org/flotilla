@@ -11699,7 +11699,10 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":cfg-if-1"],
+    deps = [
+        ":cfg-if-1",
+        ":libc-0.2",
+    ],
 )
 
 alias(
@@ -37683,17 +37686,16 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "80",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["std"],
+    features = [
+        "default",
+        "std",
+    ],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
-        "wasi": dict(
-            features = ["default"],
-        ),
-        "wasm32": dict(
-            features = ["default"],
-        ),
+        "wasi": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],

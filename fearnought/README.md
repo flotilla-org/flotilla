@@ -36,7 +36,7 @@ The other commands work on a conversation from a terminal, for a person or for a
 | `wait TARGET` | nothing until it is idle, needs input or has failed; `--for MOMENT` picks |
 | `send TARGET MESSAGE` | a message (`-` reads it from stdin), `--queue` or `--steer`; `--wait` then waits for what comes of it |
 | `stop TARGET` | stops the turn |
-| `answer TARGET ANSWER...` | answers the approval or question it waits on, or `--dismiss`es it |
+| `answer TARGET ANSWER...` | answers the required fields of the approval or question it waits on, in order, and any optional ones after them; `--dismiss`es it |
 
 A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew), its convoy as `flotilla convoy` takes it (`NAME@PROJECT`, or `NAME` where that is one crew's), or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
 
@@ -74,6 +74,8 @@ A prompt sent while a question is open waits behind it, and typing never answers
 ### Waiting and answering
 
 When a conversation needs input, `wait`, `follow` and `send --wait` print what it asks, in full, and an `answer:` line that names the request by its id. Read what is asked before answering, and answer with that `--id`: it is refused once someone else has answered, where an `answer` without it goes to whatever is open by then.
+
+`answer` takes one argument for each thing asked, in the order shown. Only required fields must be answered: fields marked `(optional)` may be left out, and a field left out is left out of what is sent, not sent empty. If nothing in the question is required, give at least one answer; more answers than there are fields is refused.
 
 `wait` answers for where the conversation stands now. Run just after a separate `send`, it can still find the turn before: Codex, for one, takes a message before it starts the turn, and until then the conversation reads as idle. Use `send --wait`, which waits for the message itself.
 
