@@ -34,6 +34,11 @@ const REFUSAL_DISPLAY_CHARS: usize = 200;
 /// proxy relays TCP reads, far smaller than this; the bound keeps a peer
 /// from making the reader buffer tungstenite's default 64 MiB.
 const MAX_INCOMING: usize = 4 << 20;
+/// What a socket reads at once, gathers of small writes before it sends them,
+/// and carries of a tunnel in one frame. tungstenite's buffers never shrink: a
+/// tunnel, open as long as its sandbox, keeps a few of these at most, whatever
+/// it has carried.
+const BUFFER: usize = 16 << 10;
 
 /// Why a dial failed.
 #[derive(Debug)]
@@ -94,7 +99,11 @@ fn request(url: &str, headers: HeaderMap) -> Result<tungstenite::handshake::clie
     Ok(request)
 }
 async fn handshake(url: &str, headers: HeaderMap, stream: ByteStream) -> Result<WebSocket, DialError> {
-    let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(MAX_INCOMING)).max_frame_size(Some(MAX_INCOMING));
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .read_buffer_size(BUFFER)
+        .write_buffer_size(BUFFER)
+        .max_message_size(Some(MAX_INCOMING))
+        .max_frame_size(Some(MAX_INCOMING));
     Ok(tokio_tungstenite::client_async_with_config(request(url, headers)?, stream, Some(config)).await?.0)
 }
 /// `url` without its query, which may carry a credential, for error text.
@@ -220,7 +229,7 @@ impl StreamDialer for MemoryDialer {
 
 /// The byte stream `socket` carries in its binary messages, as a provider's
 /// TCP tunnel relays them. Each write sends one binary message of at most
-/// `max_frame` bytes. The stream ends at a normal close (1000, a going-away
+/// `max_frame` bytes, and of at most 16 KiB. The stream ends at a normal close (1000, a going-away
 /// 1001 as a shutting-down sandbox may send, or a close without a code) and at a connection dropped without one (1006): a
 /// tunnel's proxy need not complete the close handshake. Any other close
 /// code, or a text message, is an error. Shutting the stream down sends a
@@ -230,7 +239,7 @@ impl StreamDialer for MemoryDialer {
 /// A write may only queue its frame: flush before awaiting an answer to it.
 pub fn stream(socket: WebSocket, max_frame: usize) -> ByteStream {
     assert!(max_frame > 0, "a tunnel frame carries at least one byte");
-    Box::new(Tunnel { socket, max_frame, pending: bytes::Bytes::new(), ended: false })
+    Box::new(Tunnel { socket, max_frame: max_frame.min(BUFFER), pending: bytes::Bytes::new(), ended: false })
 }
 
 struct Tunnel {

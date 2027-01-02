@@ -21,6 +21,7 @@ mod resource_api;
 mod root;
 mod session_api;
 mod surface;
+mod surface_socket;
 #[cfg(test)]
 mod surface_tests;
 mod table_api;
