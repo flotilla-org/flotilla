@@ -24,7 +24,8 @@ impl Key {
     }
 
     /// Signs `message` as it is. The handshake signs messages that start with
-    /// `tender-ssh-v1` or `caller`, so nothing else may sign one that does.
+    /// `tender-ssh-v1` or `caller`, and TLS 1.3 ones that start with 64 spaces,
+    /// so nothing else may sign one that does.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.0.sign(message).to_bytes()
     }

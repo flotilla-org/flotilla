@@ -1,0 +1,2 @@
+# For iOS, as in getrandom's.
+extra_deps = [":libc-0.2"]

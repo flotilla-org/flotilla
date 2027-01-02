@@ -30,11 +30,12 @@ use rigging_ssh::{OpenSsh, RemoteCommand, SshSession, Target, validate_host_key}
 use rigging_stream::local::{self, LocalListener};
 use serde::{Serialize, de::DeserializeOwned};
 use tender_protocol::{Challenge, Frames, Greeting, Key, MAX_RELAY_HOPS, NotProven, OPEN_TIMEOUT, Request, Response, decode, encode};
+use tender_tunnel::Host;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
     task::JoinHandle,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 #[cfg(unix)]
@@ -48,10 +49,13 @@ use crate::{
     memory::MemoryTender,
     protection::{Carried, HostKey},
     runtime::{Clock, FileStore},
-    until,
+    tunnel, until,
 };
 
 const MAX_CHANNELS: usize = 256;
+/// What a key that the authority does not know may open on one encrypted
+/// connection, which ends after [`OPEN_TIMEOUT`]: enough to be told so.
+const STREAMS_OF_A_STRANGER: usize = 16;
 /// How the far side's shell runs Tender when a route does not say. A command
 /// over SSH does not get a login shell's PATH, so this adds where
 /// `fleet-install` puts `tender`.
@@ -124,6 +128,10 @@ impl Identity {
 
     pub fn key_bytes(&self) -> [u8; 32] {
         self.0.public_bytes()
+    }
+
+    pub(crate) fn key(&self) -> &Key {
+        &self.0
     }
 
     /// Signs what [`Unsigned::of_device`] read. A DSSE message starts with `DSSEv1`, which none of
@@ -200,6 +208,7 @@ pub struct Server {
     router: Relays,
     links: Links,
     incoming: mpsc::UnboundedSender<Arrival>,
+    tunnels: mpsc::UnboundedSender<(ByteStream, Carried)>,
     /// Closes once nothing holds the authority's store any more; none when
     /// the authority was supplied.
     store: Option<watch::Receiver<()>>,
@@ -218,7 +227,7 @@ struct InProcess(mpsc::UnboundedSender<Arrival>);
 impl Dial for InProcess {
     async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
         let (near, far) = tokio::io::duplex(IN_PROCESS_BUFFER);
-        self.0.send((Box::new(far), None)).map_err(|_| io::Error::from(io::ErrorKind::ConnectionRefused))?;
+        self.0.send(Arrival::new(Box::new(far), None)).map_err(|_| io::Error::from(io::ErrorKind::ConnectionRefused))?;
         Ok(Box::new(near))
     }
 }
@@ -298,6 +307,8 @@ impl Server {
         let (incoming, mut streams) = mpsc::unbounded_channel::<Arrival>();
         let links = Links::new(identity.clone(), incoming.clone());
         let held = links.clone();
+        let (tunnels, mut tunnelled) = mpsc::unbounded_channel();
+        let arrivals = incoming.clone();
         let task = tokio::spawn(async move {
             // A local, so that it goes before the authority: who may open the
             // store may bind the listener.
@@ -310,16 +321,28 @@ impl Server {
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 let expiry = authority.until_expiry(None);
-                let (stream, carried): Arrival = tokio::select! {
+                let arrival = tokio::select! {
                     accepted = accept(listener.as_mut()) => {
                         let Ok(stream) = accepted else { break };
-                        (stream, None)
+                        Arrival::new(stream, None)
                     }
                     // In-process streams, and those this instance opened back
                     // over a link for the end that accepted it.
                     stream = streams.recv() => {
                         let Some(stream) = stream else { break };
                         stream
+                    }
+                    tunnel = tunnelled.recv() => {
+                        let Some((stream, carried)) = tunnel else { break };
+                        let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
+                        let (identity, policy, arrivals) = (identity.clone(), authority.clone(), arrivals.clone());
+                        connections.spawn(async move {
+                            let _permit = permit;
+                            if let Err(error) = serve_tunnel(stream, carried, &identity, &policy, arrivals).await {
+                                tracing::debug!(%error, "encrypted connection ended");
+                            }
+                        });
+                        continue
                     }
                     _ = connections.join_next(), if !connections.is_empty() => continue,
                     _ = lease_changes.changed() => {
@@ -342,7 +365,7 @@ impl Server {
                 let router = relays.lock().expect("router lock").clone();
                 connections.spawn(async move {
                     let _permit = permit;
-                    let _ = serve(stream, carried, identity, policy, registrations, router, links).await;
+                    let _ = serve(arrival, identity, policy, registrations, router, links).await;
                 });
             }
         });
@@ -357,6 +380,7 @@ impl Server {
             router,
             links,
             incoming,
+            tunnels,
             store: None,
         }
     }
@@ -375,6 +399,15 @@ impl Server {
     /// instance is named, as its listener would accept them.
     pub fn dialer(&self) -> Arc<dyn Dial> {
         Arc::new(InProcess(self.incoming.clone()))
+    }
+
+    /// Serves the instance at the other end of `stream`, which a hub or another
+    /// carrier that must not read it joined to this one. Only what a [`crate::Tunnel`]
+    /// sends is taken: anything unencrypted closes it. `carried` is how the
+    /// carrier protects it itself.
+    pub fn serve_tunnel(&self, stream: ByteStream, carried: Carried) {
+        // It fails only once the server has stopped.
+        let _ = self.tunnels.send((stream, Carried { end_to_end: true, ..carried }));
     }
 
     /// This instance's links and the routes learned over them. Relays follow
@@ -430,9 +463,45 @@ impl Drop for Server {
     }
 }
 
+/// Each stream of an encrypted connection arrives as a listener's do, and the
+/// authority answers it. A key it does not know, or no longer does, is held to
+/// little and not for long.
+async fn serve_tunnel(
+    stream: ByteStream,
+    carried: Carried,
+    identity: &Identity,
+    policy: &MemoryTender,
+    arrivals: mpsc::UnboundedSender<Arrival>,
+) -> io::Result<()> {
+    let mut host = timeout(OPEN_TIMEOUT, Host::accept(identity.key(), stream, tunnel::clock())).await.map_err(io::Error::other)??;
+    let caller = host.caller().clone();
+    let mut changes = policy.changes();
+    let mut stranger: Option<(Instant, usize)> = None;
+    loop {
+        changes.borrow_and_update();
+        if policy.knows(&caller) {
+            stranger = None;
+            host.trust();
+        } else if stranger.is_none() {
+            stranger = Some((Instant::now() + OPEN_TIMEOUT, STREAMS_OF_A_STRANGER));
+        }
+        let stream = tokio::select! {
+            stream = host.next() => stream?,
+            _ = changes.changed() => continue,
+            () = until(stranger.map(|(end, _)| end)) => return Err(io::Error::other("its key is not trusted")),
+        };
+        let Some(stream) = stream else { return Ok(()) };
+        if let Some((_, left)) = &mut stranger {
+            let Some(fewer) = left.checked_sub(1) else { continue };
+            *left = fewer;
+        }
+        let arrival = Arrival { encrypted_with: Some(caller.clone()), ..Arrival::new(stream, Some(carried.clone())) };
+        arrivals.send(arrival).map_err(|_| io::Error::from(io::ErrorKind::ConnectionAborted))?;
+    }
+}
+
 async fn serve(
-    mut stream: ByteStream,
-    carried: Option<Carried>,
+    Arrival { mut stream, carried, encrypted_with }: Arrival,
     identity: Identity,
     policy: MemoryTender,
     registrations: Registrations,
@@ -441,6 +510,11 @@ async fn serve(
 ) -> io::Result<()> {
     let (session, request) = timeout(OPEN_TIMEOUT, async {
         let session = server_handshake(&mut stream, &identity).await?;
+        // Another caller's stream, passed on by the key that encrypts it, is
+        // not encrypted from end to end: a relay asks as itself.
+        if encrypted_with.is_some_and(|key| key != session.caller) {
+            return Err(io::Error::other("the caller is not the key that encrypts its connection"));
+        }
         let request = read_control(&mut stream).await?;
         Ok::<_, io::Error>((session, request))
     })
@@ -591,12 +665,12 @@ async fn serve(
         Request::Link => match policy.check_forward(&session) {
             Ok(()) => {
                 write_control(&mut stream, &Response::Open).await?;
-                links.accept(session.caller, stream);
+                links.accept(session.caller, stream, carried);
                 return Ok(());
             }
             Err(error) => Response::Error(error),
         },
-        Request::Adopt(token) => match links.adopt(&session.caller, token) {
+        Request::Adopt(token) => match links.adopt(&session.caller, token, carried.as_ref()) {
             Some(waiting) => {
                 write_control(&mut stream, &Response::Open).await?;
                 let _ = waiting.send(stream);
@@ -1399,7 +1473,8 @@ mod tests {
         let authority = policy.clone();
         let server_identity = host.clone();
         let links = Links::new(server_identity.clone(), mpsc::unbounded_channel().0);
-        let pending = spawn(async move { serve(Box::new(server), None, server_identity, authority, registrations, None, links).await });
+        let pending =
+            spawn(async move { serve(Arrival::new(Box::new(server), None), server_identity, authority, registrations, None, links).await });
         client_handshake(&mut client, &publisher, &host.fingerprint()).await.expect("authenticate publisher");
         write_control(&mut client, &Request::Accept(lease)).await.expect("duplicate accept request");
         drop(client);
@@ -1424,8 +1499,14 @@ mod tests {
         for (relay, admitted) in [(trusted, true), (Identity::generate(), false)] {
             let (mut client, server) = duplex(64 * 1024);
             let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
-            let pending =
-                spawn(serve(Box::new(server), None, host.clone(), policy.clone(), Arc::new(Mutex::new(BTreeMap::new())), None, links));
+            let pending = spawn(serve(
+                Arrival::new(Box::new(server), None),
+                host.clone(),
+                policy.clone(),
+                Arc::new(Mutex::new(BTreeMap::new())),
+                None,
+                links,
+            ));
             client_handshake(&mut client, &relay, &host.fingerprint()).await.expect("authenticate relay");
             write_control(&mut client, &Request::Relay { host: host.fingerprint(), hops: 1 }).await.expect("relay request");
             match read_control(&mut client).await.expect("admission") {
@@ -1458,7 +1539,8 @@ mod tests {
             }
             let (mut client, server) = duplex(64 * 1024);
             let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
-            let serving = spawn(serve(Box::new(server), None, host.clone(), policy.clone(), Registrations::default(), None, links));
+            let serving =
+                spawn(serve(Arrival::new(Box::new(server), None), host.clone(), policy.clone(), Registrations::default(), None, links));
             client_handshake(&mut client, &caller, &host.fingerprint()).await.expect("authenticate");
             write_control(&mut client, &Request::Watch).await.expect("watch");
             let Response::Publications(first) = read_control(&mut client).await.expect("the list") else { panic!("no list") };

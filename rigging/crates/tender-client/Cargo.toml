@@ -39,6 +39,10 @@ tender-types = {workspace = true}
 tokio = {workspace = true, features = ["io-util"]}
 tracing = {workspace = true, optional = true}
 
+# `ring` has C code, which nothing here compiles for a browser yet.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tender-tunnel = {workspace = true}
+
 [dev-dependencies]
 js-sys = {workspace = true}
 serde_json = {workspace = true}

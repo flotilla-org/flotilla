@@ -102,6 +102,8 @@ PLATFORMS = {
             "rigging-service",
             # What becomes of an ending thread's counters.
             "rigging-alloc",
+            # Two Tenders' own encryption: its cryptography is built for each system.
+            "tender-tunnel",
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),
@@ -158,6 +160,8 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Two Tenders' own encryption: its cryptography is built for each system.
+            "tender-tunnel", ("//rigging:tender-test-tunnel", []),
             # Tender names no callers there, so refuses a service that needs them.
             ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",

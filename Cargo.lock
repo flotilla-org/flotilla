@@ -11492,6 +11492,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "flotilla-cbor",
+ "futures-executor",
  "futures-util",
  "hegeltest 0.49.2",
  "http",
@@ -11516,6 +11517,7 @@ dependencies = [
  "tempfile",
  "tender-client",
  "tender-protocol",
+ "tender-tunnel",
  "tender-types",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -11538,6 +11540,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tender-protocol",
+ "tender-tunnel",
  "tender-types",
  "tokio",
  "tracing",
@@ -11556,6 +11559,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "tender-types",
+]
+
+[[package]]
+name = "tender-tunnel"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "rigging-stream",
+ "rustls",
+ "tender-protocol",
+ "tender-types",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

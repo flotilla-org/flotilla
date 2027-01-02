@@ -49,12 +49,14 @@ path = "lib.rs"
 "fontique" = {version = "=0.12.0", features = ["fontconfig-dlopen"]}
 "futures" = {version = "=0.3.34"}
 "futures-core" = {version = "=0.3.34"}
+"futures-executor" = {version = "=0.3.34"}
 "futures-util" = {version = "=0.3.34", features = ["channel", "io", "sink", "std"]}
 "gethostname" = {version = "=1.1.0"}
 "getrandom" = {version = "=0.4.4", features = ["std", "sys_rng"]}
 "getrandom-0_3" = {version = "=0.3.4", package = "getrandom", features = ["std"]}
 "getrandom-0_2" = {version = "=0.2.17", package = "getrandom", default-features = false, features = ["std"]}
 "glam" = {version = "=0.33.12", features = ["bytemuck"]}
+"h2" = {version = "=0.4.21"}
 "hashbrown" = {version = "=0.17.2", features = ["default", "raw-entry"]}
 "hashbrown-0_16" = {version = "=0.16.1", package = "hashbrown", features = ["default", "raw-entry"]}
 "headers" = {version = "=0.4.2"}
@@ -196,7 +198,6 @@ path = "lib.rs"
 "ed25519" = {version = "=2.2.3", default-features = false, features = ["alloc", "pkcs8", "std"]}
 "form_urlencoded" = {version = "=1.2.3"}
 "futures-channel" = {version = "=0.3.34", features = ["sink"]}
-"futures-executor" = {version = "=0.3.34"}
 "futures-io" = {version = "=0.3.34"}
 "futures-sink" = {version = "=0.3.34"}
 "futures-task" = {version = "=0.3.34", default-features = false, features = ["std"]}

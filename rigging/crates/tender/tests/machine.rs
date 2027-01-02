@@ -60,12 +60,12 @@ fn machine(secret: [u8; 32], machine: Fingerprint, dialer: impl Dialer + 'static
 struct ToServer(Arc<dyn Dial>);
 
 fn carried() -> Carried {
-    Carried { carrier: Carrier::Other("test".into()), protection: LinkProtection { encrypted: true, host_key: None } }
+    Carried { carrier: Carrier::Other("test".into()), protection: LinkProtection { encrypted: true, host_key: None }, end_to_end: false }
 }
 
 #[async_trait]
 impl Dialer for ToServer {
-    async fn dial(&self) -> Result<Dialed, NoStream> {
+    async fn dial(&self) -> Result<Dialed, Unanswered> {
         let stream = self.0.dial(&fingerprint(HOST)).await.map_err(|error| NoStream::Unreachable { detail: error.to_string() })?;
         Ok(Dialed { carried: Some(carried()), end_to_end: Some(false), ..Dialed::new(stream) })
     }
@@ -227,10 +227,10 @@ impl Scripted {
 
 #[async_trait]
 impl Dialer for Scripted {
-    async fn dial(&self) -> Result<Dialed, NoStream> {
+    async fn dial(&self) -> Result<Dialed, Unanswered> {
         self.dials.fetch_add(1, SeqCst);
         let next = self.gives.lock().expect("lock").pop().expect("asked no more often");
-        next.map(|stream| Dialed::new(Box::new(stream)))
+        Ok(Dialed::new(Box::new(next?)))
     }
 }
 

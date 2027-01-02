@@ -33,6 +33,8 @@ pub mod links;
 pub mod memory;
 pub mod runtime;
 pub mod ssh;
+mod tunnel;
+pub use tunnel::Tunnel;
 
 /// Sleeps until `deadline`, or forever without one: the one timer a loop
 /// that wakes on events also waits on.

@@ -89,7 +89,7 @@ struct Page {
 
 #[async_trait]
 impl Dialer for Page {
-    async fn dial(&self) -> Result<Dialed, NoStream> {
+    async fn dial(&self) -> Result<Dialed, Unanswered> {
         let channel = MessageChannel::new();
         let (here, there) = (over(channel.port1()), over(channel.port2()));
         if self.silent {

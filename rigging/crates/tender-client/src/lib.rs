@@ -17,6 +17,8 @@
 
 #[cfg(all(test, target_arch = "wasm32"))]
 mod browser_test;
+#[cfg(not(target_arch = "wasm32"))]
+mod encrypted;
 mod machine;
 mod publications;
 pub use machine::{Dialed, Dialer, Machine, Platform};

@@ -1,0 +1,27 @@
+[package]
+name = "tender-tunnel"
+version = "0.1.0"
+publish = false
+
+# One connection between two Tender instances that they encrypt themselves, for a way whose
+# carrier, such as a hub, must not read it. It needs no runtime, so a device's client takes it too.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+bytes = {workspace = true}
+h2 = {workspace = true}
+http = {workspace = true}
+rigging-stream = {workspace = true}
+rustls = {workspace = true, features = ["ring", "std"]}
+tender-protocol = {workspace = true}
+tender-types = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "sync"]}
+tokio-rustls = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -71,6 +71,12 @@ impl Display for Unanswered {
 
 impl Error for Unanswered {}
 
+impl From<NoStream> for Unanswered {
+    fn from(cause: NoStream) -> Self {
+        Self::NoStream(cause)
+    }
+}
+
 impl From<Unanswered> for Reason {
     fn from(unanswered: Unanswered) -> Self {
         match unanswered {
