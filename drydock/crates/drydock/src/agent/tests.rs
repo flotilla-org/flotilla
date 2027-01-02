@@ -510,7 +510,7 @@ async fn retries_startup_until_current_hello() {
             }
         },
         &Platform::current(),
-        BUILD,
+        BUILD.into(),
         Duration::from_secs(5),
         str::to_owned,
     )
@@ -534,7 +534,7 @@ async fn platform_mismatch_is_refused_without_waiting() {
             served("older".into())
         },
         &prepared,
-        b"prepared platform build",
+        Executable::Bytes(b"prepared platform build"),
         Duration::from_secs(30),
         str::to_owned,
     )
@@ -555,7 +555,7 @@ async fn connection_without_hello_is_not_ready() {
     let result = wait_for_agent(
         || std::future::ready(host.take().ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused))),
         &Platform::current(),
-        b"current",
+        Executable::Bytes(b"current"),
         Duration::from_millis(25),
         str::to_owned,
     )
@@ -572,7 +572,7 @@ async fn timeout_reports_the_last_masked_error() {
     let result = wait_for_agent(
         || std::future::ready(Err(io::Error::other("SSH forwarding rejected: remote port forwarding failed for minted-gateway-token"))),
         &Platform::current(),
-        b"current",
+        Executable::Bytes(b"current"),
         Duration::from_millis(100),
         |text| masker.text(text),
     )
