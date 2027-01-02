@@ -4670,13 +4670,13 @@ entry_point(CmdLine *cmdline)
     state_flotillad_stop(daemon);
   }
 
-  //- The connecting screen and Settings each open in a workspace of their own,
-  // and the one open is the one shown.
+  //- Settings and Fleets open in the Settings workspace, each in front when it
+  // is asked for, and the one open is the one shown.
   {
     window = cfg_node_from_id(ws->cfg_id);
     CFG_ID before = ws->root_controlled_split_selected_workspace_id;
     char *pages[] = {"connect", "user_settings"};
-    CFG_ID workspaces[2] = {0};
+    CFG_ID opened = 0;
     for EachElement(i, pages)
     {
       for(U64 time = 0; time < 2; time += 1)
@@ -4686,8 +4686,8 @@ entry_point(CmdLine *cmdline)
         else       { uishell_cmd("user_settings", .window = window->id); }
         for(U64 f = 0; f < 3; f += 1) { state_window_frame(ws); }
         CFG_Node *workspace = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
-        StateCheck(workspace->id != before && (!workspaces[i] || workspace->id == workspaces[i]));
-        workspaces[i] = workspace->id;
+        StateCheck(workspace->id != before && (!opened || workspace->id == opened));
+        opened = workspace->id;
         RD_PanelTree tree = state_panels(scratch.arena, workspace);
         U64 open = 0;
         for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
@@ -4705,7 +4705,7 @@ entry_point(CmdLine *cmdline)
 
     // The Settings workspace's strip lists its pages: the View has no list of
     // its own, and goes to the one chosen there.
-    CFG_Node *settings = cfg_node_from_id(workspaces[1]);
+    CFG_Node *settings = cfg_node_from_id(opened);
     RD_ViewAddress view = uishell_store_placed_view(settings, str8_lit("t:settings"));
     StateCheck(!rd_view_address_is_nil(view));
     for(U64 i = 0; i < 3; i += 1) { state_window_frame(ws); }
@@ -4715,6 +4715,11 @@ entry_point(CmdLine *cmdline)
     uishell_tool_strip_request(ws, str8_lit("place/t:settings/keys"));
     for(U64 i = 0; i < 3; i += 1) { state_window_frame(ws); }
     StateCheck(str8_match(state_place_showing(vs), str8_lit("keys"), 0));
+
+    // Fleets is listed after them, by its slot.
+    RD_ViewAddress fleets = uishell_store_placed_view(settings, str8_lit("t:fleets"));
+    StateCheck(!rd_view_address_is_nil(fleets) && str8_match(rd_cfg_from_view(fleets)->string, str8_lit("connect"), 0));
+    StateCheck(str8_find_needle(state_strip_entries(scratch.arena, settings), 0, str8_lit("t:fleets"), 0) < state_strip_entries(scratch.arena, settings).size);
 
     // Beside something else it has its own picker, and clicking between the
     // two leaves the strip as it was.
@@ -4750,12 +4755,9 @@ entry_point(CmdLine *cmdline)
     uishell_cmd("close_tab", .window = window->id, .panel = panel, .tab = beside, .view = beside);
     state_pump();
 
-    for EachElement(i, workspaces)
-    {
-      uishell_cmd("close_workspace", .window = window->id, .cfg = workspaces[i]);
-      state_pump();
-      state_frame(ws);
-    }
+    uishell_cmd("close_workspace", .window = window->id, .cfg = opened);
+    state_pump();
+    state_frame(ws);
     state_show_workspace(ws, before);
   }
 

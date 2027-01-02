@@ -28,7 +28,7 @@ view "picker" title="Start" icon="add" slot=true
 
 view "user_settings" title="Settings" icon="gear" slot=true
 
-view "connect" title="Connect" icon="terminal" slot=true
+view "connect" title="Fleets" icon="agent" slot=true
 
 // The cell pressed.
 view "scroll_region_fixture" slot=true {

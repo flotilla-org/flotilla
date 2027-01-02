@@ -426,17 +426,20 @@ fn a_view_without_places_is_listed_itself_and_the_list_may_change() {
     assert_eq!(after.iter().filter(|entry| entry.focused).map(|entry| &entry.key).collect::<Vec<_>>(), ["place/t:map/150"]);
 }
 
-// Behaviour: Settings and Connect are workspaces of the bundled templates'.
+// Behaviour: the bundled Settings workspace lists Settings' places, then the
+// Views that are no part of Settings, under their own heading.
 #[test]
-fn the_bundled_settings_and_connect_workspaces_open() {
-    for (template, slot, named) in [("settings", "t:settings", Some(vec!["t:settings"])), ("connect", "t:connect", None)] {
-        let mut sidebar = Sidebar::new(DAILY).unwrap();
-        sidebar.dispatch(Action::OpenTemplate { workspace: worker(), template: template.into(), id: None, name: None }).unwrap();
-        observe(&mut sidebar);
-        let strip = sidebar.strip(worker(), &[view(slot, true, true)]);
-        assert_eq!(strip.place_slots, named.clone().unwrap_or_default());
-        assert_eq!(strip.shown, named.is_some(), "{template}");
-    }
+fn the_bundled_settings_workspace_lists_fleets_beside_settings() {
+    let mut sidebar = Sidebar::new(DAILY).unwrap();
+    sidebar.dispatch(Action::OpenTemplate { workspace: worker(), template: "settings".into(), id: None, name: None }).unwrap();
+    observe(&mut sidebar);
+    let mut settings = view("t:settings", true, true);
+    settings.places = vec![place("theme", "Theme", "You", true), place("project", "Project", "Project", false)];
+    let strip = sidebar.strip(worker(), &[settings, view("t:fleets", false, false)]);
+    assert!(strip.shown);
+    assert_eq!(strip.place_slots, ["t:settings"]);
+    let listed: Vec<_> = strip.sections.iter().map(|section| (section.title.as_str(), section.entries.len())).collect();
+    assert_eq!(listed, [("You", 1), ("Project", 1), ("Connected to", 1)]);
 }
 
 /// A sidebar placing convoys, their vessels and their change requests, each
