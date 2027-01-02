@@ -229,6 +229,7 @@ fn lease(launch_of: &str, host: &str) -> flotilla_state_machines::machines::vess
         priority: Priority(0),
         host: Host::new(host),
         realisation: None,
+        hibernated: false,
     }
 }
 

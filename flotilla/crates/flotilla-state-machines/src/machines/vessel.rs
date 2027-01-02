@@ -50,6 +50,9 @@ impl LifecycleKind for VesselKind {
         Described::Role { column: "host", role: "badge" },
         Described::Role { column: "class", role: "badge" },
     ];
+    // Shim `vessel-hibernated-stored-default`: a vessel stored before `hibernated` reads as not
+    // hibernated. Retires when every stored vessel holds the column.
+    const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[("", "hibernated", 0)];
     fn launch(request: &VesselSpec) -> Option<(&str, u64)> {
         Some((&request.launch_of, request.launch))
     }
@@ -116,6 +119,11 @@ pub struct VesselSpec {
     /// it. Shim `vessel-unstored-realisation`: None only on a lease placed before the realisation
     /// was stored. Retires when no live lease lacks one.
     pub realisation: Option<Realisation>,
+    /// Its home let it go on purpose while its work still needs a crew: the work has no next launch
+    /// until a wake clears this. Set before the vessel is released, so a restart finishes the
+    /// release, and it hibernates from when that ends. An earlier build ignores it, and replaces
+    /// the released launch.
+    pub hibernated: bool,
 }
 
 /// How a lease's vessel is realised on its host.
@@ -162,7 +170,17 @@ impl VesselSpec {
     /// The spec of a launch of `launch_of` granted `lease`, numbered when its create is logged.
     pub fn of(launch_of: impl Into<Text>, lease: Lease) -> VesselSpec {
         let Lease { request: Request { convoy, class, shape, priority }, host } = lease;
-        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, units: shape, priority, host, realisation: None }
+        VesselSpec {
+            launch_of: launch_of.into(),
+            launch: 0,
+            convoy,
+            class,
+            units: shape,
+            priority,
+            host,
+            realisation: None,
+            hibernated: false,
+        }
     }
 }
 

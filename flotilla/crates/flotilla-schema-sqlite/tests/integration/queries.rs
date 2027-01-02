@@ -504,6 +504,7 @@ fn text_orders_by_its_bytes_and_eq_matches_whole_values() {
                     priority: Priority(0),
                     host: Host::new("h"),
                     realisation: None,
+                    hibernated: false,
                 };
                 let vessel = engine::resource(spec, State::new(LifecycleState::requested(), Timestamp(0)));
                 let id = write.insert::<Resource<Vessel>>(&format!("v{n}"), &vessel, &origin()).expect("insert").id;

@@ -1,6 +1,6 @@
 //! A kind-table store the previous generation wrote, before a lease stored its realisation and a convoy its
-//! held branches: its `vessel` table lacks `realisation` and keeps the retired `live_by_host`
-//! index, and it holds no `convoy_branches` table.
+//! held branches: its `vessel` table lacks `realisation` and `hibernated` and keeps the
+//! retired `live_by_host` index, and it holds no `convoy_branches` table.
 
 use flotilla_schema::{Kind, Records};
 use flotilla_schema_sqlite::{moving::copy, Store};
@@ -20,6 +20,7 @@ fn predate(conn: &Connection) {
         "DROP VIEW vessel_view;
          DROP INDEX vessel_live_by_host_realisation;
          ALTER TABLE vessel DROP COLUMN realisation;
+         ALTER TABLE vessel DROP COLUMN hibernated;
          DELETE FROM codes WHERE kind = 've' AND field = 'realisation';
          CREATE INDEX \"vessel_live_by_host\" ON \"vessel\" (\"host\") WHERE \"state\" IN ('rq', 'rl', 'rg');
          DROP VIEW vessel_units_view; DROP TABLE vessel_units;
@@ -31,8 +32,8 @@ fn predate(conn: &Connection) {
 }
 
 // Behaviour (ADR 0047 N→N+1): a convoy and a lease the previous generation wrote move to the log
-// under this build, which knows the column and the table that store lacks: the lease reads no
-// realisation, the convoy holds no branches, both read back as written, and the old store is left
+// under this build, which knows the columns and the table that store lacks: the lease reads no
+// realisation and not hibernated, the convoy holds no branches, both read back as written, and the old store is left
 // as it was.
 #[hegel::test]
 fn a_store_the_previous_generation_wrote_moves_and_decodes(tc: hegel::TestCase) {
@@ -43,6 +44,7 @@ fn a_store_the_previous_generation_wrote_moves_and_decodes(tc: hegel::TestCase) 
     let vessel = fixtures::vessel::generate(&tc, Pick::Draw);
     let vessel = vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec {
         realisation: None,
+        hibernated: false,
         units: Default::default(),
         ..vessel.spec().clone()
     });
@@ -72,4 +74,5 @@ fn a_store_the_previous_generation_wrote_moves_and_decodes(tc: hegel::TestCase) 
     assert_eq!(loaded_vessel.spec(), vessel.stamped(None, vessel_stamp.version).spec());
     assert!(loaded_convoy.spec().branches.is_empty());
     assert_eq!(loaded_vessel.spec().realisation, None);
+    assert!(!loaded_vessel.spec().hibernated);
 }
