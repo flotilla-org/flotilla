@@ -29,6 +29,7 @@ use crate::{
     checks::check_rows,
     effects,
     engine_state::{Flat, Found, MemoryReading, MemoryState, Placed},
+    entry_log::Lent,
     error::{Malformed, StoreError},
     line::{Base, Core, LogCheck, Permit, Replayed, Temporary, Told},
     query::{page_limit, Cursor, Page},
@@ -166,6 +167,12 @@ impl Store {
     ) -> Result<TableRead, StoreError> {
         let state = self.core.published();
         table_read::read_log(&View::of(&self.core, &state), &self.core.kinds, name, order, from, filter, limit)
+    }
+
+    /// The last position of every home's log: where a [`log_read`](Self::log_read) begun now reads to.
+    pub fn log_positions(&self) -> Positions {
+        let state = self.core.published();
+        table_read::positions(&View::of(&self.core, &state))
     }
 
     /// What was written to the log projection `name` after the positions `at`, a page at a time.
@@ -464,17 +471,23 @@ impl<'a> View<'a> {
     }
 
     fn change_seqs(&self, home: &str, after: u64, before: u64) -> Result<Vec<u64>, StoreError> {
-        let mut cursor = after;
-        let mut seqs = Vec::new();
-        while cursor.saturating_add(1) < before {
-            let limit = u32::try_from(before - cursor - 1).unwrap_or(u32::MAX).min(crate::MAX_PAGE);
-            let entries = self.entries_after(home, cursor, limit)?;
-            let Some(last) = entries.last().map(Logged::position) else { break };
-            cursor = last;
-            seqs.extend(
-                entries.iter().filter(|logged| logged.entry.what() == What::Change).map(Logged::position).filter(|at| *at < before),
-            );
+        let through = self.last_sequence(home).min(before.saturating_sub(1));
+        let (mut cursor, mut seqs) = (after, Vec::new());
+        while cursor < through {
+            let entries = u32::try_from(before - cursor - 1).unwrap_or(u32::MAX).min(crate::MAX_PAGE);
+            let (page, from) = (PageLimit { entries, bytes: self.core.options.change_page_bytes }, cursor + 1);
+            let read = self.log()?.lend_page(home, from, page, |lent| {
+                cursor = lent.position();
+                if lent.what() == What::Change && cursor <= through {
+                    seqs.push(cursor);
+                }
+            })?;
+            if read == 0 {
+                break;
+            }
         }
+        let drafted = self.drafted().filter(|entry| entry.log() == home && entry.what() == What::Change);
+        seqs.extend(drafted.map(Entry::position).filter(|at| (cursor + 1..=through).contains(at)));
         Ok(seqs)
     }
 
@@ -505,8 +518,8 @@ impl<'a> View<'a> {
         // A name can be used again once its record is expunged; the earlier record's entries are
         // not this one's. One before the page changes nothing in it, and is not looked for.
         let next = after.saturating_add(1);
-        let expunged = log.history(History { limit: 1, ..named }.only(What::Expunge).newest_first().down_to(next))?;
-        let from = after.max(expunged.first().map_or(0, Logged::position)).saturating_add(1);
+        let expunged = log.first_of(named.only(What::Expunge).newest_first().down_to(next))?;
+        let from = after.max(expunged.map_or(0, |(position, _)| position)).saturating_add(1);
         let page = History { only, ..named.from(from) };
         let mut entries = log.history(page)?;
         entries.retain(|logged| logged.position() <= through);
@@ -628,7 +641,7 @@ impl<'a> View<'a> {
         }
         let mut page = History::of(&identity.home, named.0, named.1, 1).newest_first();
         page.from = self.last_sequence(&identity.home);
-        Ok(self.log()?.history(page)?.first().is_some_and(|logged| logged.entry.what() == What::Expunge))
+        Ok(self.log()?.first_of(page)?.is_some_and(|(_, what)| what == What::Expunge))
     }
 
     /// The position of the change that last wrote the record at `placed`: a record read from a
@@ -639,10 +652,11 @@ impl<'a> View<'a> {
             return Ok(*seq);
         }
         let position = placed.position;
-        let seq = match self.log()?.entry(identity.home, position)?.map(|logged| logged.entry) {
-            Some(Entry::Event(event)) if event.name == identity.name && event.kind == identity.kind => event.change,
-            _ => position,
-        };
+        let mut seq = position;
+        self.log()?.lend_entry(identity.home, position, |lent| match lent {
+            Lent::Event(event) if event.name == identity.name && event.kind == identity.kind => seq = event.change,
+            _ => {}
+        })?;
         Ok(*placed.change.get_or_init(|| seq))
     }
 

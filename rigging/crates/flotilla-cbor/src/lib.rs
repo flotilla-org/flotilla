@@ -227,8 +227,9 @@ pub fn item_len(bytes: &[u8], limits: &Limits) -> Result<Option<usize>, Error> {
     }
 }
 
-/// Check, then deserialize, any value. Use [`decode_message`] for messages.
-pub fn from_slice<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<T, Error> {
+/// Check, then deserialize, any value, which may borrow its text and byte strings from `bytes`. Use
+/// [`decode_message`] for messages.
+pub fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8], limits: &Limits) -> Result<T, Error> {
     check(bytes, limits)?;
     deserialize(bytes, limits)
 }

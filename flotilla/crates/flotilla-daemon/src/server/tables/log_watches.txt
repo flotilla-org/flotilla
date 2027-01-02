@@ -1,0 +1,210 @@
+# [("watch", "true"), ("limit", "4")]
+{"incarnation":"durable~d6c0e83096d75cfb","schema":{"description":"Every change made to logged run, in order.","fields":[{"constraints":{"required":true},"name":"home","roles":["key"],"sortable":true,"title":"Home","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":true},"name":"sequence","roles":["key","sequence"],"sortable":true,"title":"Sequence","type":"integer","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":false},"name":"name","sortable":true,"title":"Name","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"enum":["Create","Edit","Edge","Delete","Expunge"],"required":true},"name":"cause","sortable":true,"title":"Cause","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Start","Stop"],"required":false},"name":"edge","sortable":true,"title":"Edge","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Running","Waiting"],"required":false},"name":"from","roles":["transition-from"],"sortable":true,"title":"From","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Running","Waiting"],"required":false},"name":"to","roles":["transition-to"],"sortable":true,"title":"To","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"required":true},"name":"at","roles":["time"],"sortable":true,"title":"At","type":"datetime","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":false},"name":"by","sortable":true,"title":"By","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]}],"foreignKeys":[{"fields":["home","name"],"reference":{"fields":["resource.home","resource.name"],"resource":"logged_run"}}],"primaryKey":["home","sequence"],"title":"Logged run: log"},"sequence":83,"table":"logged_run.log","type":"table"}
+{"cursor":"p2Rzb3J0g4JiYXT1gmRob21l9IJoc2VxdWVuY2X0ZXRhYmxlbmxvZ2dlZF9ydW4ubG9nZmZpbHRlcvZmdmFsdWVzgGd2ZXJzaW9uAmluYW1lc3BhY2X2aXBvc2l0aW9uc6JkaGVyZRhFZXRoZXJlCQ","partial":true,"rows":[{"at":"1970-01-01T00:00:41.000041+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"there","name":"far","sequence":12,"to":"Running"},{"at":"1970-01-01T00:00:40.000040+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"far4","sequence":10,"to":null},{"at":"1970-01-01T00:00:29.000029+00:00","by":"person:bulk","cause":"Edit","edge":null,"from":null,"home":"here","name":"earlier","sequence":71,"to":null},{"at":"1970-01-01T00:00:29.000029+00:00","by":"person:bulk","cause":"Create","edge":null,"from":null,"home":"here","name":"b2","sequence":70,"to":null}],"sequence":83,"type":"rows"}
+{"position":"eyJsIjp7ImgiOnsiaGVyZSI6NzEsInRoZXJlIjoxMn19LCJyIjoiZGU4NTIxNzgxNzAwNzBlYiJ9","sequence":83,"type":"synced"}
+{"key":["here",73],"row":{"at":"1970-01-01T00:00:50.000050+00:00","by":"person:ada","cause":"Create","edge":null,"from":null,"home":"here","name":"added","sequence":73,"to":null},"sequence":85,"type":"upsert"}
+{"key":["here",75],"row":{"at":"1970-01-01T00:00:51.000051+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"here","name":"added","sequence":75,"to":"Running"},"sequence":87,"type":"upsert"}
+{"key":["here",77],"row":{"at":"1970-01-01T00:00:52.000052+00:00","by":"not known","cause":"Delete","edge":null,"from":null,"home":"here","name":"plain","sequence":77,"to":null},"sequence":89,"type":"upsert"}
+{"key":["here",77],"sequence":91,"type":"delete"}
+{"key":["here",28],"sequence":91,"type":"delete"}
+{"key":["here",26],"sequence":91,"type":"delete"}
+{"key":["here",24],"sequence":91,"type":"delete"}
+{"key":["here",22],"sequence":91,"type":"delete"}
+{"key":["here",20],"sequence":91,"type":"delete"}
+{"key":["here",18],"sequence":91,"type":"delete"}
+{"key":["here",16],"sequence":91,"type":"delete"}
+{"key":["here",14],"sequence":91,"type":"delete"}
+{"key":["here",12],"sequence":91,"type":"delete"}
+{"key":["here",2],"sequence":91,"type":"delete"}
+{"key":["there",14],"row":{"at":"1970-01-01T00:00:54.000054+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"further","sequence":14,"to":null},"sequence":93,"type":"upsert"}
+# back
+{"key":["here",73],"row":{"at":"1970-01-01T00:00:50.000050+00:00","by":"person:ada","cause":"Create","edge":null,"from":null,"home":"here","name":"added","sequence":73,"to":null},"sequence":93,"type":"upsert"}
+{"key":["here",75],"row":{"at":"1970-01-01T00:00:51.000051+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"here","name":"added","sequence":75,"to":"Running"},"sequence":93,"type":"upsert"}
+{"key":["there",14],"row":{"at":"1970-01-01T00:00:54.000054+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"further","sequence":14,"to":null},"sequence":93,"type":"upsert"}
+{"key":["here",77],"sequence":93,"type":"delete"}
+{"key":["here",28],"sequence":93,"type":"delete"}
+{"key":["here",26],"sequence":93,"type":"delete"}
+{"key":["here",24],"sequence":93,"type":"delete"}
+{"key":["here",22],"sequence":93,"type":"delete"}
+{"key":["here",20],"sequence":93,"type":"delete"}
+{"key":["here",18],"sequence":93,"type":"delete"}
+{"key":["here",16],"sequence":93,"type":"delete"}
+{"key":["here",14],"sequence":93,"type":"delete"}
+{"key":["here",12],"sequence":93,"type":"delete"}
+{"key":["here",2],"sequence":93,"type":"delete"}
+{"position":"eyJsIjp7ImgiOnsiaGVyZSI6NzksInRoZXJlIjoxNH19LCJyIjoiZGU4NTIxNzgxNzAwNzBlYiJ9","sequence":93,"type":"synced"}
+# [("watch", "true"), ("limit", "4")]
+Json 1930 1913fe4866c9f9fac2ee32b14df20795
+Json 844 0005a0b6d5bcea8c4bb42e57aa8c6b5d
+Json 133 2822a0044edd6de7020d8378b6afe237
+Json 221 595b67ba093136a87dbc118b5982c68f
+Json 224 852944f7c6bd59bf70284f27a1f98c74
+Json 220 cade3236fff7c46cd8b4062e237c8085
+Json 61 e0ef9fdc471cb8e3bd328fcdcb38515a
+Json 61 5987efae4f36e090c078ca7a41aa0267
+Json 61 9482c4ef94a6f98f19adc04f5e282bda
+Json 61 8fc31d4c1ce2cce4629a4fc0b2311f2a
+Json 61 b1fb9990ee2728470c969a73c48b8bb5
+Json 61 f55ed1d39fe8944ca53dd9ad81c5c240
+Json 61 d4be22c28effdc010cbe9c8746a91fbf
+Json 61 8a0a580f07314b80629284ffe9a89936
+Json 61 ff517d0c0524c79b0731c25ddf90ef89
+Json 61 57de6483bf3fd2f9e614f1535b8ec242
+Json 60 1cd091ed865f436e09e18b10c8729cd4
+Json 225 24e69810cf46da53a3edfaaeecc0ff26
+# back
+Json 221 80edca5d7d60729a2590c9f2cb531dbb
+Json 224 a52958e9ef4d127ce5abbdb2cd24e690
+Json 225 24e69810cf46da53a3edfaaeecc0ff26
+Json 61 459d80c735834c1e982f58b119ea721e
+Json 61 9422fd85d1aa88cb5067b56c3475f701
+Json 61 68fe50bf56d421b718e140c05c291aaf
+Json 61 f71cd2d236d0b31baec5ecc0e48cf99d
+Json 61 68bde425621fc4b7565405e095a7649f
+Json 61 2f85a029bc2044bc0f88b0d51c34f35a
+Json 61 d7a847ecbcb2c6fc1413be1afed65092
+Json 61 264ce4e7d937d583a77c662dfb5b4976
+Json 61 6cdd8cd79b1d2d9a4b36103492792317
+Json 61 23dd88895826f16dc148e496ae2f5e64
+Json 60 df660feca8f120f61c73a7041d0699a1
+Json 133 799a556feeb036fc6018490dffe0f78f
+# [("watch", "true"), ("limit", "4")]
+Cbor 1402 1f4e4ad89ae79698be22fecc67f43583
+Cbor 651 0db78b2bd5da76c8a91ba2d68f660c45
+Cbor 111 5eb3f8818920b1aa701eb7ecd5ec676c
+Cbor 153 2510f766a64c5b4f64952b2f067927e0
+Cbor 160 1b9c2f6a83fe852ac339415d421af2fb
+Cbor 152 168d4a4131062cb37e4d199bfccfa1f0
+Cbor 36 bb01ba28ce2be5b5e129270043992356
+Cbor 36 2b54b7a2e57bd60b9bd55dbb5fff8eb2
+Cbor 36 51cd82310fd7ec6c53444289547dc1b8
+Cbor 36 6327b741165d1e009f084d5ca225270f
+Cbor 35 c0e3bcb37247cc980065cfcdfd9fbb34
+Cbor 35 b914e305bb9520e6e0d72c6d42608ccc
+Cbor 35 5d4d76c2db2b20ac1839f9c0da194032
+Cbor 35 9659e1af1966b0e8f44d72aa9346388d
+Cbor 35 6b1d8878963302b2446fda9ab6d1a4fc
+Cbor 35 0ca738304c2e8b021653ee3cbeec020a
+Cbor 35 e4e2d48c3983bd15cbffc01da240a51e
+Cbor 155 d832e9b86edafa7087e733254512d879
+# back
+Cbor 153 26e8265501a88880bbebb6348ad17189
+Cbor 160 7ea09d62523c764fb50edfcf20912d50
+Cbor 155 d832e9b86edafa7087e733254512d879
+Cbor 36 2e5264ca8fc12b50b94ad550a00fea30
+Cbor 36 3f5d874407f326576cdfebdb2a2dcb48
+Cbor 36 0aea420b84416f45072bd734518a6d83
+Cbor 36 ab0b647544c4cf14585030725ac40118
+Cbor 35 76f15eaa276e3425d83c5851f3f110c1
+Cbor 35 09a9b51974af5b22efa180fe55c43e4f
+Cbor 35 e527a1d26872cc666ad500c48870bb2c
+Cbor 35 36d4f468c0d259f7134be3adfedef39e
+Cbor 35 cd3d563abfed173262e343f7f967b721
+Cbor 35 63d467db906055459c9cddfd3892170f
+Cbor 35 9ab292821095f0400d1fa7247f8c5d99
+Cbor 111 27d7e218a8465cd2444242b33bceaf35
+# [("watch", "true"), ("limit", "4"), ("where", "name != \"b1\"")]
+{"incarnation":"durable~77977e230978a0de","schema":{"description":"Every change made to logged run, in order.","fields":[{"constraints":{"required":true},"name":"home","roles":["key"],"sortable":true,"title":"Home","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":true},"name":"sequence","roles":["key","sequence"],"sortable":true,"title":"Sequence","type":"integer","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":false},"name":"name","sortable":true,"title":"Name","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"enum":["Create","Edit","Edge","Delete","Expunge"],"required":true},"name":"cause","sortable":true,"title":"Cause","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Start","Stop"],"required":false},"name":"edge","sortable":true,"title":"Edge","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Running","Waiting"],"required":false},"name":"from","roles":["transition-from"],"sortable":true,"title":"From","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"enum":["Running","Waiting"],"required":false},"name":"to","roles":["transition-to"],"sortable":true,"title":"To","type":"string","whereOperators":["==","!=","in","has"]},{"constraints":{"required":true},"name":"at","roles":["time"],"sortable":true,"title":"At","type":"datetime","whereOperators":["==","!=","<","<=",">",">=","in","has"]},{"constraints":{"required":false},"name":"by","sortable":true,"title":"By","type":"string","whereOperators":["==","!=","<","<=",">",">=","in","has"]}],"foreignKeys":[{"fields":["home","name"],"reference":{"fields":["resource.home","resource.name"],"resource":"logged_run"}}],"primaryKey":["home","sequence"],"title":"Logged run: log"},"sequence":83,"table":"logged_run.log","type":"table"}
+{"cursor":"p2Rzb3J0g4JiYXT1gmRob21l9IJoc2VxdWVuY2X0ZXRhYmxlbmxvZ2dlZF9ydW4ubG9nZmZpbHRlcmxuYW1lICE9ICJiMSJmdmFsdWVzgGd2ZXJzaW9uAmluYW1lc3BhY2X2aXBvc2l0aW9uc6JkaGVyZRhEZXRoZXJlCQ","partial":true,"rows":[{"at":"1970-01-01T00:00:41.000041+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"there","name":"far","sequence":12,"to":"Running"},{"at":"1970-01-01T00:00:40.000040+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"far4","sequence":10,"to":null},{"at":"1970-01-01T00:00:29.000029+00:00","by":"person:bulk","cause":"Edit","edge":null,"from":null,"home":"here","name":"earlier","sequence":71,"to":null},{"at":"1970-01-01T00:00:29.000029+00:00","by":"person:bulk","cause":"Create","edge":null,"from":null,"home":"here","name":"b2","sequence":70,"to":null}],"sequence":83,"type":"rows"}
+{"position":"eyJsIjp7ImgiOnsiaGVyZSI6NzEsInRoZXJlIjoxMn19LCJyIjoiZGU4NTIxNzgxNzAwNzBlYiJ9","sequence":83,"type":"synced"}
+{"key":["here",73],"row":{"at":"1970-01-01T00:00:50.000050+00:00","by":"person:ada","cause":"Create","edge":null,"from":null,"home":"here","name":"added","sequence":73,"to":null},"sequence":85,"type":"upsert"}
+{"key":["here",75],"row":{"at":"1970-01-01T00:00:51.000051+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"here","name":"added","sequence":75,"to":"Running"},"sequence":87,"type":"upsert"}
+{"key":["here",77],"row":{"at":"1970-01-01T00:00:52.000052+00:00","by":"not known","cause":"Delete","edge":null,"from":null,"home":"here","name":"plain","sequence":77,"to":null},"sequence":89,"type":"upsert"}
+{"key":["here",77],"sequence":91,"type":"delete"}
+{"key":["here",28],"sequence":91,"type":"delete"}
+{"key":["here",26],"sequence":91,"type":"delete"}
+{"key":["here",24],"sequence":91,"type":"delete"}
+{"key":["here",22],"sequence":91,"type":"delete"}
+{"key":["here",20],"sequence":91,"type":"delete"}
+{"key":["here",18],"sequence":91,"type":"delete"}
+{"key":["here",16],"sequence":91,"type":"delete"}
+{"key":["here",14],"sequence":91,"type":"delete"}
+{"key":["here",12],"sequence":91,"type":"delete"}
+{"key":["here",2],"sequence":91,"type":"delete"}
+{"key":["there",14],"row":{"at":"1970-01-01T00:00:54.000054+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"further","sequence":14,"to":null},"sequence":93,"type":"upsert"}
+# back
+{"key":["here",73],"row":{"at":"1970-01-01T00:00:50.000050+00:00","by":"person:ada","cause":"Create","edge":null,"from":null,"home":"here","name":"added","sequence":73,"to":null},"sequence":93,"type":"upsert"}
+{"key":["here",75],"row":{"at":"1970-01-01T00:00:51.000051+00:00","by":null,"cause":"Edge","edge":"Start","from":"Waiting","home":"here","name":"added","sequence":75,"to":"Running"},"sequence":93,"type":"upsert"}
+{"key":["there",14],"row":{"at":"1970-01-01T00:00:54.000054+00:00","by":"person:eve","cause":"Create","edge":null,"from":null,"home":"there","name":"further","sequence":14,"to":null},"sequence":93,"type":"upsert"}
+{"key":["here",77],"sequence":93,"type":"delete"}
+{"key":["here",28],"sequence":93,"type":"delete"}
+{"key":["here",26],"sequence":93,"type":"delete"}
+{"key":["here",24],"sequence":93,"type":"delete"}
+{"key":["here",22],"sequence":93,"type":"delete"}
+{"key":["here",20],"sequence":93,"type":"delete"}
+{"key":["here",18],"sequence":93,"type":"delete"}
+{"key":["here",16],"sequence":93,"type":"delete"}
+{"key":["here",14],"sequence":93,"type":"delete"}
+{"key":["here",12],"sequence":93,"type":"delete"}
+{"key":["here",2],"sequence":93,"type":"delete"}
+{"position":"eyJsIjp7ImgiOnsiaGVyZSI6NzksInRoZXJlIjoxNH19LCJyIjoiZGU4NTIxNzgxNzAwNzBlYiJ9","sequence":93,"type":"synced"}
+# [("watch", "true"), ("limit", "4"), ("where", "name != \"b1\"")]
+Json 1930 6a881a960654caf68a0d930b4166548b
+Json 860 ab3ae54b9a7b55277f225cddf98c3d21
+Json 133 2822a0044edd6de7020d8378b6afe237
+Json 221 595b67ba093136a87dbc118b5982c68f
+Json 224 852944f7c6bd59bf70284f27a1f98c74
+Json 220 cade3236fff7c46cd8b4062e237c8085
+Json 61 e0ef9fdc471cb8e3bd328fcdcb38515a
+Json 61 5987efae4f36e090c078ca7a41aa0267
+Json 61 9482c4ef94a6f98f19adc04f5e282bda
+Json 61 8fc31d4c1ce2cce4629a4fc0b2311f2a
+Json 61 b1fb9990ee2728470c969a73c48b8bb5
+Json 61 f55ed1d39fe8944ca53dd9ad81c5c240
+Json 61 d4be22c28effdc010cbe9c8746a91fbf
+Json 61 8a0a580f07314b80629284ffe9a89936
+Json 61 ff517d0c0524c79b0731c25ddf90ef89
+Json 61 57de6483bf3fd2f9e614f1535b8ec242
+Json 60 1cd091ed865f436e09e18b10c8729cd4
+Json 225 24e69810cf46da53a3edfaaeecc0ff26
+# back
+Json 221 80edca5d7d60729a2590c9f2cb531dbb
+Json 224 a52958e9ef4d127ce5abbdb2cd24e690
+Json 225 24e69810cf46da53a3edfaaeecc0ff26
+Json 61 459d80c735834c1e982f58b119ea721e
+Json 61 9422fd85d1aa88cb5067b56c3475f701
+Json 61 68fe50bf56d421b718e140c05c291aaf
+Json 61 f71cd2d236d0b31baec5ecc0e48cf99d
+Json 61 68bde425621fc4b7565405e095a7649f
+Json 61 2f85a029bc2044bc0f88b0d51c34f35a
+Json 61 d7a847ecbcb2c6fc1413be1afed65092
+Json 61 264ce4e7d937d583a77c662dfb5b4976
+Json 61 6cdd8cd79b1d2d9a4b36103492792317
+Json 61 23dd88895826f16dc148e496ae2f5e64
+Json 60 df660feca8f120f61c73a7041d0699a1
+Json 133 799a556feeb036fc6018490dffe0f78f
+# [("watch", "true"), ("limit", "4"), ("where", "name != \"b1\"")]
+Cbor 1402 a1e41a2ec0958d042d32301639460175
+Cbor 667 2eb363def8582a39746c27bbb1c61e1c
+Cbor 111 5eb3f8818920b1aa701eb7ecd5ec676c
+Cbor 153 2510f766a64c5b4f64952b2f067927e0
+Cbor 160 1b9c2f6a83fe852ac339415d421af2fb
+Cbor 152 168d4a4131062cb37e4d199bfccfa1f0
+Cbor 36 bb01ba28ce2be5b5e129270043992356
+Cbor 36 2b54b7a2e57bd60b9bd55dbb5fff8eb2
+Cbor 36 51cd82310fd7ec6c53444289547dc1b8
+Cbor 36 6327b741165d1e009f084d5ca225270f
+Cbor 35 c0e3bcb37247cc980065cfcdfd9fbb34
+Cbor 35 b914e305bb9520e6e0d72c6d42608ccc
+Cbor 35 5d4d76c2db2b20ac1839f9c0da194032
+Cbor 35 9659e1af1966b0e8f44d72aa9346388d
+Cbor 35 6b1d8878963302b2446fda9ab6d1a4fc
+Cbor 35 0ca738304c2e8b021653ee3cbeec020a
+Cbor 35 e4e2d48c3983bd15cbffc01da240a51e
+Cbor 155 d832e9b86edafa7087e733254512d879
+# back
+Cbor 153 26e8265501a88880bbebb6348ad17189
+Cbor 160 7ea09d62523c764fb50edfcf20912d50
+Cbor 155 d832e9b86edafa7087e733254512d879
+Cbor 36 2e5264ca8fc12b50b94ad550a00fea30
+Cbor 36 3f5d874407f326576cdfebdb2a2dcb48
+Cbor 36 0aea420b84416f45072bd734518a6d83
+Cbor 36 ab0b647544c4cf14585030725ac40118
+Cbor 35 76f15eaa276e3425d83c5851f3f110c1
+Cbor 35 09a9b51974af5b22efa180fe55c43e4f
+Cbor 35 e527a1d26872cc666ad500c48870bb2c
+Cbor 35 36d4f468c0d259f7134be3adfedef39e
+Cbor 35 cd3d563abfed173262e343f7f967b721
+Cbor 35 63d467db906055459c9cddfd3892170f
+Cbor 35 9ab292821095f0400d1fa7247f8c5d99
+Cbor 111 27d7e218a8465cd2444242b33bceaf35
