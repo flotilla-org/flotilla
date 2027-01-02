@@ -95,7 +95,8 @@ impl LogRead {
             let read = Self::joined(service, asked, now);
             read.read.get_or_init(|| {
                 let Asked { table, order, from, limit, .. } = &read.asked;
-                let rows = store.log_read(table, *order, from.as_ref(), query.filter.as_ref(), *limit).map_err(|error| error.to_string())?;
+                let rows =
+                    store.log_read(table, *order, from.as_ref(), query.filter.as_ref(), *limit).map_err(|error| error.to_string())?;
                 let claim = table_bytes(rows.rows.heap_bytes());
                 Ok((rows, claim))
             });
@@ -131,7 +132,8 @@ impl LogRead {
 
     /// A subscriber to its messages as `carrier` and `query` have them, from the first.
     pub(super) fn subscriber(self: &Arc<Self>, query: &Query, carrier: &Carrier) -> Subscriber {
-        let form = Form { encoding: carrier.encoding, lines: carrier.lines, columns: query.columns.clone(), continued: query.cursor.is_some() };
+        let form =
+            Form { encoding: carrier.encoding, lines: carrier.lines, columns: query.columns.clone(), continued: query.cursor.is_some() };
         let mut written = held(&self.written);
         let messages = match written.iter().find(|(held, _)| *held == form) {
             Some((_, messages)) => Arc::clone(messages),

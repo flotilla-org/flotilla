@@ -42,10 +42,10 @@ use rigging_condition::{Checked, Condition};
 use rigging_old_names::{Kind as OldKind, OldName};
 pub(crate) use row::Shape;
 use row::{Called, Cells, SortValue};
-use shared_log::LogRead;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use shared_log::LogRead;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},

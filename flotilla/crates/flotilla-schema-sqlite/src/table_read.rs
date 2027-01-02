@@ -206,9 +206,7 @@ impl<'v> Archived<'v> {
         let Some(id) = id else { return Ok(None) };
         let met = match records.entry(id.0) {
             Slot::Occupied(met) => met.into_mut(),
-            Slot::Vacant(slot) => {
-                slot.insert(Met { expunged: last_expunged(view, set.code.as_str(), home, name)?, name: Word::default() })
-            }
+            Slot::Vacant(slot) => slot.insert(Met { expunged: last_expunged(view, set.code.as_str(), home, name)?, name: Word::default() }),
         };
         Ok((brief.position >= met.expunged).then_some(met))
     }
@@ -342,10 +340,8 @@ impl<'v> Back<'v> {
     /// The events at or before position `from`.
     fn of(view: &'v View<'v>, set: &'v TableSet, home: &'v str, from: u64) -> Self {
         let records = view.state.last_entries(home, set.code);
-        let thread =
-            |name, last| Thread { name, word: Word::default(), page: 0, left: 0..0, whole: false, later: last > from };
-        let (next, threads) =
-            records.enumerate().map(|(at, (name, last))| ((last.min(from), at), thread(name, last))).unzip();
+        let thread = |name, last| Thread { name, word: Word::default(), page: 0, left: 0..0, whole: false, later: last > from };
+        let (next, threads) = records.enumerate().map(|(at, (name, last))| ((last.min(from), at), thread(name, last))).unzip();
         Self { view, kind: set.code.as_str(), home, changes: Changes::of(view, home), next, threads, pages: Pages::default() }
     }
 

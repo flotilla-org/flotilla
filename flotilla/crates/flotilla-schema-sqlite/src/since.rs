@@ -201,9 +201,7 @@ impl Read<'_> {
     pub fn rebuilt(&self, record: RecordName<'_>, position: u64) -> Result<Option<Rebuilt>, StoreError> {
         let log = self.view().entries();
         let named = History::of(record.home, record.kind.as_str(), record.name, 1);
-        let newest = |history: History<'_>| -> Result<Option<(u64, What)>, StoreError> {
-            Ok(log.first_of(history)?)
-        };
+        let newest = |history: History<'_>| -> Result<Option<(u64, What)>, StoreError> { Ok(log.first_of(history)?) };
         let up_to = |what| newest(History { from: position, ..named.newest_first().only(what) });
         let rebuilt = |placed: Option<Placed>| {
             let (kind, name, home) = (record.kind, record.name.to_owned(), record.home.to_owned());

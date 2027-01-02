@@ -419,7 +419,8 @@ async fn subscribers_that_ask_the_same_share_one_read() {
         assert_eq!(shared_log::reads_of(&logs.here), 1);
         let mut kept = Vec::new();
         for expected in &alone {
-            let (one, other) = (first.next().await.expect("sent").expect("a message"), second.next().await.expect("sent").expect("a message"));
+            let (one, other) =
+                (first.next().await.expect("sent").expect("a message"), second.next().await.expect("sent").expect("a message"));
             assert_eq!(&one.bytes(), expected);
             assert_eq!(one.rest.as_ptr(), other.rest.as_ptr(), "one writing");
             assert_eq!(one.rest.len(), other.rest.len());

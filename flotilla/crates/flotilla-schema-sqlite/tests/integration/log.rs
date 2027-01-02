@@ -1,6 +1,6 @@
 //! The per-home log (#3392 G8): every write's event, and `apply` of another home's events.
 
-use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named, Value};
+use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named};
 use flotilla_schema_sqlite::{Applied, LogCell, LogOrder, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 

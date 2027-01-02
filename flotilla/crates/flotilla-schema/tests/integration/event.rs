@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use flotilla_cbor::ErrorKind;
 use flotilla_schema::{
-    By, Cause, Change, ChangeHeader, ChangeItem, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, LentChange, LentEvent, Named, Step,
-    Timestamp, Value, LOG_LIMITS, STARTED_BY_SESSION,
+    By, Cause, Change, ChangeHeader, ChangeItem, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, LentChange, LentEvent, Named,
+    Step, Timestamp, Value, LOG_LIMITS, STARTED_BY_SESSION,
 };
 use hegel::{generators as gs, TestCase};
 
@@ -151,7 +151,8 @@ fn an_entry_read_in_place_says_what_the_decoded_one_does(tc: TestCase) {
             let Event { kind, name, home, home_seq, cause, change, .. } = &event;
             assert_eq!((lent.kind, lent.name, lent.home), (*kind, &**name, &**home));
             assert_eq!((lent.home_seq, lent.cause, lent.change), (*home_seq, *cause, *change));
-            let unsaid = ChangeHeader { home: home.clone(), seq: 1, writer: "w".into(), at: Timestamp(1), items: Vec::new(), by: By::Nobody };
+            let unsaid =
+                ChangeHeader { home: home.clone(), seq: 1, writer: "w".into(), at: Timestamp(1), items: Vec::new(), by: By::Nobody };
             assert_eq!(lent.started_by, event.made_by(&unsaid).shown());
         }
         (Err(lent), Err(whole)) => assert_eq!(lent.to_string(), whole.to_string()),
