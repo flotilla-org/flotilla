@@ -210,7 +210,7 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
         .configure(
             "p",
             &ProviderConfiguration { module: "fake".into(), settings: Default::default(), credential: None, ..Default::default() },
-            Arc::new(rigging_http_client::ReqwestHttpClient::restricted(None, None).unwrap()),
+            Arc::new(drydock_network::HostNetwork::new().unwrap()),
         )
         .await
         .unwrap();

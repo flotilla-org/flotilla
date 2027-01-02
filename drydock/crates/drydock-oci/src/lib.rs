@@ -7,17 +7,18 @@
 use base64::Engine;
 use bytes::Bytes;
 use drydock_protocol::*;
-use reqwest::{
-    Method, Url,
+use drydock_provider::{Network, Request};
+use http::{
+    Method,
     header::{self, HeaderName, HeaderValue},
 };
-use rigging_http_client::HttpClient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use url::Url;
 
 pub const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
 pub const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
@@ -218,7 +219,7 @@ pub fn compose(base: &Manifest, base_config: &[u8], tools: &Manifest, tools_conf
 /// One registry, with pull or push access. Authentication follows the
 /// registry's own challenge: Basic, or a bearer token from its realm.
 pub struct Registry {
-    http: Arc<dyn HttpClient>,
+    network: Arc<dyn Network>,
     host: String,
     origin: Url,
     credential: Option<RegistryCredential>,
@@ -230,7 +231,7 @@ pub struct Registry {
 }
 impl Registry {
     pub fn new(
-        http: Arc<dyn HttpClient>,
+        network: Arc<dyn Network>,
         registry: &str,
         credential: Option<RegistryCredential>,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -240,7 +241,7 @@ impl Registry {
         if origin.host_str().is_none() || origin.path() != "/" {
             return Err(refused("invalid registry host"));
         }
-        Ok(Self { http, host: registry.to_owned(), origin, credential, expires_at, staging: None, authorizations: Mutex::default() })
+        Ok(Self { network, host: registry.to_owned(), origin, credential, expires_at, staging: None, authorizations: Mutex::default() })
     }
     /// A staging registry declared under `name`. Its errors name it, and a
     /// refusal (an auth failure, a quota, any other 4xx) is the typed staging
@@ -305,8 +306,10 @@ impl Registry {
         self.same_origin(realm)
             || (self.host == "docker.io" && realm.origin() == Url::parse("https://auth.docker.io/").expect("static URL").origin())
     }
-    async fn execute(&self, request: reqwest::Request, what: &str) -> Result<http::Response<Bytes>> {
-        rigging_http_client::http_execute!(self.http, request)
+    async fn execute(&self, request: Request, what: &str) -> Result<http::Response<Bytes>> {
+        self.network
+            .fetch(request)
+            .await
             .map_err(|_| ProtocolError::unavailable(format!("{} {what} transport failed", self.described()), None))
     }
     /// Sends with this registry's authorization for `scope`, authenticating
@@ -325,13 +328,13 @@ impl Registry {
             if self.expired() {
                 return Err(self.expired_error());
             }
-            let mut request = reqwest::Request::new(method.clone(), url.clone());
+            let mut request = Request::new(method.clone(), url.clone());
             for (name, value) in headers {
                 request.headers_mut().insert(name, HeaderValue::from_str(value).map_err(|_| refused("invalid registry header"))?);
             }
             if let Some(body) = &body {
                 request.headers_mut().insert(header::CONTENT_LENGTH, body.len().into());
-                *request.body_mut() = Some(body.clone().into());
+                *request.body_mut() = Some(body.clone());
             }
             let same_origin = self.same_origin(&url);
             if same_origin && let Some(authorization) = self.authorizations.lock().unwrap().get(scope) {
@@ -386,7 +389,7 @@ impl Registry {
             realm.query_pairs_mut().append_pair("service", service);
         }
         realm.query_pairs_mut().append_pair("scope", scope);
-        let mut request = reqwest::Request::new(Method::GET, realm.clone());
+        let mut request = Request::new(Method::GET, realm.clone());
         // A realm elsewhere gets an anonymous token request, never our credential.
         if self.realm_trusted(&realm)
             && let Some(basic) = self.basic()
@@ -411,7 +414,7 @@ impl Registry {
             let response = if self.same_origin(&url) {
                 self.send(scope, Method::GET, url.clone(), headers, None, what).await?
             } else {
-                let mut request = reqwest::Request::new(Method::GET, url.clone());
+                let mut request = Request::new(Method::GET, url.clone());
                 for (name, value) in headers {
                     request.headers_mut().insert(name, HeaderValue::from_str(value).map_err(|_| refused("invalid registry header"))?);
                 }
@@ -837,9 +840,9 @@ mod tests {
     // to the token service Docker Hub delegates to, and never to anyone else.
     #[test]
     fn realms_receiving_credentials() {
-        let http: Arc<dyn HttpClient> = Arc::new(rigging_http_client::ReqwestHttpClient::new());
+        let network: Arc<dyn Network> = Arc::new(Canned(500, None, Default::default()));
         let trusted = |registry: &str, realm: &str| {
-            Registry::new(http.clone(), registry, None, None).unwrap().realm_trusted(&Url::parse(realm).unwrap())
+            Registry::new(network.clone(), registry, None, None).unwrap().realm_trusted(&Url::parse(realm).unwrap())
         };
         assert!(trusted("ghcr.io", "https://ghcr.io/token"));
         assert!(trusted("docker.io", "https://auth.docker.io/token"));
@@ -852,12 +855,8 @@ mod tests {
     /// recording the methods it saw.
     struct Canned(u16, Option<&'static str>, std::sync::Mutex<Vec<String>>);
     #[async_trait::async_trait]
-    impl HttpClient for Canned {
-        async fn execute(
-            &self,
-            request: reqwest::Request,
-            _: &rigging_http_client::ChannelLabel,
-        ) -> std::result::Result<http::Response<Bytes>, String> {
+    impl Network for Canned {
+        async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
             self.2.lock().unwrap().push(format!("{} {}", request.method(), request.url().path()));
             let mut response = http::Response::builder().status(self.0);
             if let Some(location) = self.1 {

@@ -221,7 +221,12 @@ impl Module for TensorlakeModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(DISK_MB.start() * MIB) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(
+        &self,
+        name: &str,
+        config: &ProviderConfiguration,
+        http: Arc<dyn crate::module::Network>,
+    ) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(serde_json::json!(config.settings)).map_err(|e| refused(format!("invalid Tensorlake settings: {e}")))?;
         let api = Api::new(TENSORLAKE, &settings.api_url, Auth::Bearer, http)?.classify(classify);
@@ -238,7 +243,7 @@ impl Module for TensorlakeModule {
                  max_cpus, max_memory, poll_interval_ms, build_poll_seconds, build_polls and upload_seconds",
             ));
         }
-        let image_users = ImageUsers::new(api.http().clone());
+        let image_users = ImageUsers::new(api.network().clone());
         Ok(Arc::new(Tensorlake { name: name.to_owned(), settings, api, image_users, dialer: self.dialer.clone() }))
     }
 }
@@ -947,7 +952,6 @@ impl GuestFiles for Tensorlake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigging_http_client::ChannelLabel;
     use std::sync::Mutex;
 
     /// Answers each request with the next scripted (status, body), keeping
@@ -958,8 +962,8 @@ mod tests {
         asked: Mutex<Vec<(String, String)>>,
     }
     #[async_trait]
-    impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+    impl crate::module::Network for Script {
+        async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
             self.asked.lock().unwrap().push((request.method().to_string(), request.url().path().to_owned()));
             let (status, body) = {
                 let mut answers = self.answers.lock().unwrap();

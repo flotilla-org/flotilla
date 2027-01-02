@@ -1,0 +1,17 @@
+[package]
+name = "drydock-network"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-provider = {workspace = true}
+drydock-transport = {workspace = true, features = ["websocket"]}
+rigging-http-client.workspace = true
+rigging-http-client.default-features = true
+async-trait = {workspace = true}
+bytes = {workspace = true}
+futures = {workspace = true}
+http.workspace = true
+reqwest = {workspace = true}
+url = {workspace = true}

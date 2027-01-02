@@ -222,7 +222,7 @@ impl Module for SailModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: MEMORY_GIB.0 * GIB, disk_bytes: Some(DISK_GIB.0 * GIB) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Sail settings: {e}")))?;
         if [settings.poll_seconds, settings.create_seconds, settings.exec_seconds, settings.upload_seconds, settings.build_seconds]
@@ -247,7 +247,7 @@ impl Module for SailModule {
             .timeout(Duration::from_secs(30))
             .connect_lazy();
         Ok(Arc::new(Sail {
-            image_users: ImageUsers::new(api.http().clone()),
+            image_users: ImageUsers::new(api.network().clone()),
             name: name.to_owned(),
             ownership: config.ownership,
             app,

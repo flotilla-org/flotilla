@@ -1,0 +1,63 @@
+package drydock:provider;
+
+interface types {
+    /// A record of drydock-protocol, or of drydock-part's records.rs, as JSON.
+    type json = string;
+    /// Bytes, and then how they ended. A stream both ways is one of these each way.
+    type body = tuple<stream<u8>, future<result<_, string>>>;
+    /// A header's bytes need not be text.
+    type headers = list<tuple<string, list<u8>>>;
+}
+
+/// What drydock-host offers a provider. WASI has the clocks, and standard error is the log.
+interface program {
+    use types.{body, headers};
+    /// An HTTP request and its whole answer: the status, headers and content.
+    fetch: async func(method: string, url: string, headers: headers, content: option<list<u8>>, timeout-ms: option<u64>)
+        -> result<tuple<u16, headers, list<u8>>, string>;
+    /// The same, answered at the head.
+    open: async func(method: string, url: string, headers: headers, content: option<list<u8>>, timeout-ms: option<u64>)
+        -> result<tuple<u16, headers, body>, string>;
+    /// A WebSocket's messages each way, framed as in drydock-part's frames.rs. A refusal has the
+    /// HTTP status and the start of the answer; any other failure has no status.
+    websocket: async func(url: string, headers: headers, outgoing: body) -> result<body, tuple<option<u16>, string>>;
+}
+
+/// One configured provider: drydock-provider's traits. `call` numbers the call, for `cancel`. A
+/// credential comes with each call, and nothing keeps it.
+interface part {
+    use types.{json, body};
+    /// Before any other call. Takes a `Start` and answers with a `Started`.
+    start: async func(call: u64, start: json) -> result<json, json>;
+    /// Refreshes readiness, and answers with the `Facts` for this credential.
+    facts: async func(call: u64, credential: option<string>) -> result<json, json>;
+    /// `Provider::handover`, for a copy started for one relay or feed.
+    handover: async func(call: u64) -> result<json, json>;
+    prepare: async func(call: u64, request: json, credential: option<string>) -> result<json, json>;
+    /// Answers with a `Provided`; its failure is a `ProvisionFailure`.
+    provision: async func(call: u64, request: json, credential: option<string>) -> result<json, json>;
+    %list: async func(call: u64, credential: option<string>) -> result<json, json>;
+    inspect: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
+    destroy: async func(call: u64, id: string, credential: option<string>) -> result<_, json>;
+    reach: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
+    relay: async func(call: u64, id: string, input: body, credential: option<string>) -> result<body, json>;
+    exec: async func(call: u64, id: string, request: json, input: body, credential: option<string>) -> result<body, json>;
+    put: async func(call: u64, id: string, file: json, content: list<u8>, credential: option<string>) -> result<_, json>;
+    suspend: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
+    resume: async func(call: u64, id: string, token: json, credential: option<string>) -> result<_, json>;
+    pause: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
+    export-image: async func(call: u64, id: string, credential: option<string>) -> result<json, json>;
+    usage: async func(call: u64, period: json, credential: option<string>) -> result<json, json>;
+    quota: async func(call: u64, credential: option<string>) -> result<json, json>;
+    event: async func(call: u64, delivery: json) -> result<json, json>;
+    feed: async func(call: u64, credential: option<string>) -> result<body, json>;
+    attach: async func(call: u64, id: string, mount: json, credential: option<string>) -> result<bool, json>;
+    detach: async func(call: u64, id: string, target: string, credential: option<string>) -> result<_, json>;
+    carry: async func(call: u64, endpoint: json, input: body, credential: option<string>) -> result<body, json>;
+    cancel: async func(call: u64);
+}
+
+world provider {
+    import program;
+    export part;
+}

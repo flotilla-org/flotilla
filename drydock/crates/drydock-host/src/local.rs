@@ -62,7 +62,7 @@ impl Module for LocalModule {
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, _http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, _http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map"))
             .map_err(|e| refused(format!("invalid local settings (optional `root`, `agent` and `reserved_root` paths): {e}")))?;
         let root = match settings.root {
@@ -92,7 +92,7 @@ fn agent_build(configured: Option<&Path>) -> std::result::Result<PathBuf, String
     match configured {
         Some(path) if path.is_file() => Ok(path.to_path_buf()),
         Some(path) => Err(format!("agent build {} is not a file", path.display())),
-        None => drydock_provider::agent_build::agent_build(&Platform::current()).map_err(|e| format!("{e}, or the `agent` setting")),
+        None => drydock_client::agent_build::agent_build(&Platform::current()).map_err(|e| format!("{e}, or the `agent` setting")),
     }
 }
 

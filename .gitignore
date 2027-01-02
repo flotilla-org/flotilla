@@ -3,6 +3,8 @@
 /target/
 # Per-crew build directories (target-coder/, ...), wherever a crew makes one.
 target-*/
+# A crate named so, not a build directory.
+!/third-party/fixups/target-*/
 /buck-out/
 /.tools/
 /rust-project.json

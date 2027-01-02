@@ -1,0 +1,23 @@
+#!/bin/sh
+# The linker toolchains/BUCK names for wasm32-wasip3: rustc's own
+# wasm-component-ld, which rustc puts on the linker's PATH and which runs its
+# rust-lld. The prelude adds a C driver's flags, which it does not know
+# (toolchains/wasm32/wasm-ld says which). On a Mac it adds that linker's too:
+# `-install_name @rpath/<name>`, whose second half would be read as a file of
+# arguments, and in the file it does pass, `-Wl,-oso_prefix,.`.
+copies=
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    -fuse-ld=*|-Wl,-soname,*|-install_name|@rpath/*) continue ;;
+    @*)
+      if grep -q '^-Wl,-oso_prefix,' "${arg#@}"; then
+        [ -n "$copies" ] || { copies=$(mktemp -d) && trap 'rm -rf "$copies"' EXIT; } || exit
+        copy=$(mktemp "$copies/XXXXXX") || exit
+        grep -v '^-Wl,-oso_prefix,' "${arg#@}" > "$copy"
+        arg=@$copy
+      fi ;;
+  esac
+  set -- "$@" "$arg"
+done
+wasm-component-ld "$@"

@@ -3,9 +3,9 @@
 //! that makes, and a user's exec and the agent's TCP token on top. A module
 //! supplies only [`Guest::run`].
 use super::{Vendor, shell_command};
-use crate::module::{ByteStream, Credentials, Result, refused};
 use async_trait::async_trait;
 use drydock_protocol::*;
+use drydock_provider::{ByteStream, Credentials, Result, refused};
 use std::collections::BTreeMap;
 
 const AGENT: &str = "/opt/drydock/drydock-agent";

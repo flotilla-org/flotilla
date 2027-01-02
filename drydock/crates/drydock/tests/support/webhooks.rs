@@ -10,7 +10,7 @@ use drydock::{
     daemon::{Daemon, HostOption, ProviderApi, Seams},
 };
 use drydock_host::module::{
-    ByteStream, Credentials, HttpClient, Module, Operations, Provider, ProvisionResult, Provisioned, Result as ModuleResult,
+    ByteStream, Credentials, Module, Network, Operations, Provider, ProvisionResult, Provisioned, Result as ModuleResult,
 };
 use drydock_protocol::*;
 use futures::StreamExt;
@@ -50,7 +50,7 @@ impl<V: Vendor> Module for Recorded<V> {
     fn version(&self) -> &str {
         "test"
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> ModuleResult<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> ModuleResult<Arc<dyn Provider>> {
         let own = ProviderConfiguration {
             module: self.module_name.into(),
             settings: serde_json::from_value(self.settings.clone()).unwrap(),

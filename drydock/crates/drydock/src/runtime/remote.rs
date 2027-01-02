@@ -54,7 +54,7 @@ impl Module for RemoteModule {
     fn recipe(&self) -> Option<Recipe> {
         self.module.recipe.clone()
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, _http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, _http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let config = config.for_host();
         let patch = serde_json::json!({ "providers": { name: config } });
         self.client.configure(crate::api::ConfigUpdate::MergePatch(patch)).await.map_err(error)?;

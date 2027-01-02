@@ -7,10 +7,17 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 drydock-provider = {workspace = true}
 drydock-oci = {workspace = true}
+drydock-kit = {workspace = true}
+drydock-network = {workspace = true}
+drydock-part = {workspace = true}
+drydock-reference = {workspace = true}
+drydock-sprites = {workspace = true}
 drydock-transport = {workspace = true, features = ["websocket"]}
 reqwest = {workspace = true, features = ["json", "query"]}
 sha2.workspace = true
 libc = {workspace = true}
+rigging-part = {workspace = true}
+rigging-part-wasm = {workspace = true}
 rigging-paths.workspace = true
 rigging-process.workspace = true
 drydock-protocol = {workspace = true}
@@ -57,6 +64,9 @@ tempfile = {workspace = true}
 # The Hyper-V module's compute system ids and the tar disk's VHD footer.
 uuid = {workspace = true, features = ["v4"]}
 
+# Provider files that are WebAssembly (src/parts).
+wasmtime = {workspace = true, features = ["component-model-async", "runtime"]}
+
 # The Hyper-V module: HCS, virtdisk, Hyper-V sockets and the account's SID.
 [target.'cfg(windows)'.dependencies]
 windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Vhd", "Win32_System_HostComputeSystem", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_LibraryLoader"]}
@@ -68,6 +78,7 @@ zbus = {version = "6", default-features = false, features = ["tokio", "proxy"]}
 [dev-dependencies]
 base64 = {workspace = true}
 drydock = {workspace = true}
+drydock-kit = {workspace = true, features = ["testing"]}
 tokio = {workspace = true, features = ["process", "test-util"]}
 rigging-tls.workspace = true
 rigging-replay-testkit.workspace = true

@@ -1,0 +1,2 @@
+# It turns on what the compiler always has.
+buildscript.run = true

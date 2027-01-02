@@ -1,0 +1,37 @@
+[package]
+name = "drydock-part"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-protocol = {workspace = true}
+drydock-provider = {workspace = true}
+async-trait = {workspace = true}
+bytes = {workspace = true}
+futures = {workspace = true}
+http = {workspace = true}
+rigging-part = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "macros", "sync"]}
+tokio-util = {workspace = true, features = ["codec"]}
+tracing-subscriber = {workspace = true, features = ["fmt", "registry"]}
+url = {workspace = true}
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+postcard = {workspace = true, features = ["use-std"]}
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+rigging-part-wasm = {workspace = true}
+wit-bindgen = {workspace = true}
+
+[build-dependencies]
+proc-macro2 = {workspace = true}
+sha2 = {workspace = true}
+wit-parser = {workspace = true}
+
+[dev-dependencies]
+proc-macro2 = {workspace = true}
+sha2 = {workspace = true}
+tokio = {workspace = true, features = ["macros", "rt"]}

@@ -1,0 +1,35 @@
+[package]
+name = "rigging-part-echo"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+description = "A part of a program, and the tests of rigging-part and rigging-part-wasm that load it"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The same part, of another version.
+second = []
+
+[dependencies]
+rigging-part = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "rt"]}
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+rigging-part-wasm = {workspace = true}
+wit-bindgen = {workspace = true}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["macros", "time"]}
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+futures-util = {workspace = true, features = ["std"]}
+rigging-part-wasm = {workspace = true}
+wasmtime = {workspace = true, features = ["component-model-async"]}
+
+[lints.clippy]
+absolute_paths = "warn"

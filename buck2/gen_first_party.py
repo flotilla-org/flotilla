@@ -117,6 +117,11 @@ VARIANTS = {
     "cleat-view": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images"}, "tests": []}},
     "cleat-view-wasm": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images", "cleat-view": "no-local-images"}, "tests": []}},
     "cleat-view-wasm-host": {"no-local-images": {"deps": {"cleat-view-wasm": "no-local-images"}, "tests": []}},
+    # The second version of the part its tests load.
+    # And of drydock's reference provider as a file.
+    "drydock-reference": {"second": {"add": ["second"], "tests": []}},
+    "drydock-part-reference": {"second": {"add": ["second"], "deps": {"drydock-reference": "second"}, "tests": []}},
+    "rigging-part-echo": {"second": {"add": ["second"], "tests": []}},
     # Exercise Core alone without wgpu. World and its clients share the resident target.
     "prism-core": {"cpu": {"remove": ["resident"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
@@ -191,6 +196,7 @@ RELEASE_LTO = {("drydock-agent", "drydock-agent")}
 # declared input of that script's run, so editing it reruns the script.
 BUILDSCRIPT_INPUTS = {
     "cleat": ["cleat/tools/conpty.toml", "cleat/tools/conpty-LICENSE.txt"],
+    "drydock-part": ["drydock/crates/drydock-protocol/src/**"],  # hashed into the interface's name
     "flotilla-resources": ["Cargo.lock", "flotilla/stdlib/image-layers/**"],
     "wheelhouse-arrangement-oracle": ["wheelhouse/native/src/**", "wheelhouse/crates/wheelhouse-ffi/include/**"],
     "wheelhouse-glyph-cache": ["wheelhouse/native/src/**"],
@@ -227,11 +233,15 @@ PACKED_AGENT = {"DRYDOCK_TEST_PACKED_AGENT_BIN": "$(location //drydock:drydock-a
 DRYDOCK_AGENT = {"DRYDOCK_TEST_AGENT_BIN": "$(location //drydock:drydock-agent-bin-drydock-agent)"}
 # Run-time variables left out on a platform whose build lacks the program
 # they name: drydock's agent is a Unix program, which Windows's drydock-host
-# tests never start.
-# A packed program is Linux's.
+# tests never start; a WebAssembly component's linker is a shell script
+# (toolchains/wasip3); and a packed program is Linux's.
 RUN_ENV_NOT_ON = {
     "DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"],
     "DRYDOCK_TEST_PACKED_AGENT_BIN": ["prelude//os:macos", "prelude//os:windows"],
+    "DRYDOCK_TEST_PART_WASM": ["prelude//os:windows"],
+    "DRYDOCK_TEST_PART_WASM_SECOND": ["prelude//os:windows"],
+    "RIGGING_PART_ECHO_WASM": ["prelude//os:windows"],
+    "RIGGING_PART_ECHO_WASM_SECOND": ["prelude//os:windows"],
     "RIGGING_TEST_UNPACKER": ["prelude//os:macos", "prelude//os:windows"],
 }
 TEST_RUN_ENV = {
@@ -245,7 +255,18 @@ TEST_RUN_ENV = {
     "cleat--no-vt": {},
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
     "drydock-agent": PACKED_AGENT,
-    "drydock-host": DRYDOCK_AGENT,
+    "drydock-host": DRYDOCK_AGENT | {
+        "DRYDOCK_TEST_PART": "$(location :drydock-part-reference[cdylib])",
+        "DRYDOCK_TEST_PART_SECOND": "$(location :drydock-part-reference--second[cdylib])",
+        "DRYDOCK_TEST_PART_WASM": "$(location :drydock-part-reference-wasm)",
+        "DRYDOCK_TEST_PART_WASM_SECOND": "$(location :drydock-part-reference-second-wasm)",
+    },
+    "rigging-part-echo": {
+        "RIGGING_PART_ECHO": "$(location :rigging-part-echo[cdylib])",
+        "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo--second[cdylib])",
+        "RIGGING_PART_ECHO_WASM": "$(location :rigging-part-echo-wasm)",
+        "RIGGING_PART_ECHO_WASM_SECOND": "$(location :rigging-part-echo-second-wasm)",
+    },
     "flotilla": WORKSPACE_GRAPH,
     "flotilla-connector-claude-code": {
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -411,12 +432,14 @@ PLATFORMS = {
 }
 # The members built for wasm32 whose dependencies there are not Linux's.
 WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
-WASM32_PLATFORM = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none")}
+# And for wasm32-wasip3, as drydock's provider files are.
+WASIP3 = {"drydock-part", "drydock-provider", "rigging-part", "rigging-part-echo", "rigging-part-wasm"}
+WASM_PLATFORMS = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none"), "wasip3": ("wasm32-wasip3", "prelude//os:wasi")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 
 # --- cfg evaluation for each platform --------------------------------------------
 CFG = {}
-for _plat, (_triple, _) in (PLATFORMS | WASM32_PLATFORM).items():
+for _plat, (_triple, _) in (PLATFORMS | WASM_PLATFORMS).items():
     CFG[_plat] = {line.replace('"', "") for line in subprocess.run(
         ["rustc", "--print", "cfg", "--target", _triple], capture_output=True, text=True, check=True).stdout.splitlines()}
 
@@ -456,7 +479,7 @@ def cfg_true(expr, plat="linux"):
     if expr is None:
         return True
     if not expr.startswith("cfg("):
-        return expr == (PLATFORMS | WASM32_PLATFORM)[plat][0]
+        return expr == (PLATFORMS | WASM_PLATFORMS)[plat][0]
     cfg = CFG[plat]
     toks = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]', expr[4:-1])
     pos = 0
@@ -604,7 +627,7 @@ def fmt_dict(d, indent="    ", raw=False):
 
 
 def _select(by_plat, fmt):
-    branches = {(PLATFORMS | WASM32_PLATFORM)[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
+    branches = {(PLATFORMS | WASM_PLATFORMS)[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
     branches["DEFAULT"] = fmt(by_plat["linux"], "        ")
     return "select({\n" + "".join(f"        {q(k)}: {v},\n" for k, v in branches.items()) + "    })"
 
@@ -694,8 +717,9 @@ for pid, variant in jobs:
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
     features_by_plat = platform_features(p)
-    if pkg in WASM32:
-        features_by_plat["wasm32"] = features_by_plat["linux"]
+    for plat, members in (("wasm32", WASM32), ("wasip3", WASIP3)):
+        if pkg in members:
+            features_by_plat[plat] = features_by_plat["linux"]
     if variant:
         features_by_plat = {plat: variant_features(p, fs, spec) for plat, fs in features_by_plat.items()}
     features = fmt_sel_list(features_by_plat)
