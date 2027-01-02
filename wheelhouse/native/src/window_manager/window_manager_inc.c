@@ -23,10 +23,20 @@ WM_HookDecls
 # include "linux/window_manager/linux_wm_shared.c"
 # include "linux/window_manager/linux_wm_test.c"
 #elif OS_MAC
+# include "mac/window_manager/mac_wm_shared.c"
+# undef WM_HOOK_NAME
+# define WM_HOOK_NAME(name) wm_cocoa_##name
+WM_HookDecls
 # include "mac/window_manager/mac_window_manager.c"
 # include "mac/window_manager/mac_touch.c"
-# include "mac/window_manager/mac_wm_test.c"
 # include "mac/window_manager/mac_text_input.c"
+# undef WM_HOOK_NAME
+# define WM_HOOK_NAME(name) wm_rigging_##name
+WM_HookDecls
+# include "mac/window_manager/rigging_window_manager.c"
+# undef WM_HOOK_NAME
+# define WM_HOOK_NAME(name) wm_##name
+# include "mac/window_manager/mac_wm_test.c"
 #else
 # error Window manager layer not implemented for this operating system.
 #endif
@@ -39,8 +49,13 @@ WM_HookDecls
 // after the one it would replace until it has proven itself (ADR 0015).
 global WM_Backend wm_backends[] =
 {
+#if OS_MAC
+  {str8_lit_comp("cocoa"), str8_lit_comp("Cocoa"), wm_cocoa_init, WM_HookTableInit(cocoa)},
+  {str8_lit_comp("rigging"), str8_lit_comp("Rigging"), wm_rigging_init, WM_HookTableInit(rigging)},
+#else
   {str8_lit_comp("x11"), str8_lit_comp("X11"), wm_x11_init, WM_HookTableInit(x11)},
   {str8_lit_comp("wayland"), str8_lit_comp("Wayland"), wm_wayland_init, WM_HookTableInit(wayland)},
+#endif
 };
 
 // --window_manager:<name> (or WHEELHOUSE_WINDOW_MANAGER) names the only one
@@ -48,6 +63,9 @@ global WM_Backend wm_backends[] =
 internal B32
 wm_init(CmdLine *cmdln)
 {
+#if OS_MAC
+  mac_wm_stay_in_background_if_asked();
+#endif
   String8 wanted = cmd_line_string(cmdln, str8_lit("window_manager"));
   char *wanted_env = getenv("WHEELHOUSE_WINDOW_MANAGER");
   if(wanted.size == 0 && wanted_env != 0) { wanted = str8_cstring(wanted_env); }
@@ -79,7 +97,5 @@ wm_backend_name(void)
   return str8_lit("none");
 #elif OS_WINDOWS
   return str8_lit("Win32");
-#elif OS_MAC
-  return str8_lit("Cocoa");
 #endif
 }

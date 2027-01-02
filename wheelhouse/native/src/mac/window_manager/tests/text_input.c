@@ -144,9 +144,8 @@ entry_point(CmdLine *cmdline)
   @autoreleasepool
   {
     WM_Window window = wm_window_open(r2f32p(0, 0, 320, 200), 0, str8_lit("Text input tests"));
-    MAC_WM_Window *mac = mac_wm_window_from_handle(window);
-    NSWindow *ns_window = mac->ns_window;
-    MAC_WM_ContentView *view = (MAC_WM_ContentView *)[ns_window contentView];
+    NSWindow *ns_window = mac_wm_test_ns_window(window);
+    NSView<NSTextInputClient> *view = (NSView<NSTextInputClient> *)wm_native_surface(window).cocoa.view;
     Input a = {0}, b = {0};
     WM_TextInput input = input_make(&a, 20);
     pump();
@@ -228,7 +227,7 @@ entry_point(CmdLine *cmdline)
     Check(a.finishes == 1 && ![view hasMarkedText], "an input method can end it");
     [view setMarkedText:@"y" selectedRange:NSMakeRange(1, 0) replacementRange:NONE];
     [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:ns_window];
-    Check(a.finishes == 2 && !mac->text_input_marked, "another window taking the keys ends it");
+    Check(a.finishes == 2 && ![view hasMarkedText], "another window taking the keys ends it");
     [view setMarkedText:@"z" selectedRange:NSMakeRange(1, 0) replacementRange:NONE];
     WM_TextInput other = input_make(&b, 20);
     wm_window_set_text_input(window, &other);
@@ -236,7 +235,7 @@ entry_point(CmdLine *cmdline)
     [view setMarkedText:@"z" selectedRange:NSMakeRange(1, 0) replacementRange:NONE];
     b.marked = NONE;
     wm_window_set_text_input(window, &other);
-    Check(!mac->text_input_marked && b.finishes == 0, "one the application ended itself is not ended again");
+    Check(b.finishes == 0, "one the application ended itself is not ended again");
 
     //- AppKit sees the modifiers, which start dictation.
     __block U32 flags_seen = 0;
@@ -252,15 +251,20 @@ entry_point(CmdLine *cmdline)
     WM_MenuItem items[] = {{WM_MenuItemKind_Command, str8_lit("Copy"), str8_lit("copy"), .disabled = 1}, {WM_MenuItemKind_Separator},
                            {WM_MenuItemKind_Command, str8_lit("Paste"), str8_lit("paste")}};
     WM_Menu menu = {.item_count = ArrayCount(items), .items = items};
+    __block NSMenu *open = 0;
+    id begins = [[NSNotificationCenter defaultCenter] addObserverForName:NSMenuDidBeginTrackingNotification object:0 queue:0
+      usingBlock:^(NSNotification *note) { open = [note object]; }];
+    id ends = [[NSNotificationCenter defaultCenter] addObserverForName:NSMenuDidEndTrackingNotification object:0 queue:0
+      usingBlock:^(NSNotification *note) { open = 0; }];
     wm_window_open_text_menu(window, &menu, v2f32(20, 30));
     __block B32 tracked = 0;
     [[NSRunLoop currentRunLoop] addTimer:[NSTimer timerWithTimeInterval:0 repeats:YES block:^(NSTimer *timer)
     {
-      if(!mac_wm_state->menu_tracking) { return; }
-      NSMenu *open = mac_wm_state->text_menu;
-      tracked = [open numberOfItems] == 3 && ![[open itemAtIndex:0] isEnabled] && [[open itemAtIndex:2] isEnabled];
-      [open performActionForItemAtIndex:2];
-      [open cancelTracking];
+      if(open == 0) { return; }
+      NSMenu *menu_open = open;
+      tracked = [menu_open numberOfItems] == 3 && ![[menu_open itemAtIndex:0] isEnabled] && [[menu_open itemAtIndex:2] isEnabled];
+      [menu_open performActionForItemAtIndex:2];
+      [menu_open cancelTracking];
       [timer invalidate];
     }] forMode:NSRunLoopCommonModes];
     {
@@ -271,7 +275,9 @@ entry_point(CmdLine *cmdline)
       {
         commands += e->kind == WM_EventKind_MenuCommand && str8_match(e->string, str8_lit("paste"), 0) && wm_window_match(e->window, window);
       }
-      Check(tracked && commands == 1 && !mac_wm_state->menu_tracking && mac_wm_state->text_menu == 0, "right-clicked text has the system's menu");
+      Check(tracked && commands == 1 && open == 0, "right-clicked text has the system's menu");
+      [[NSNotificationCenter defaultCenter] removeObserver:begins];
+      [[NSNotificationCenter defaultCenter] removeObserver:ends];
       scratch_end(scratch);
     }
 

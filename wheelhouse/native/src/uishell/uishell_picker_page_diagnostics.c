@@ -688,8 +688,8 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     // The same through the window itself, as the system's text input has it.
     uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
     uishell_picker_diag_type(d, str8_lit("Fix "));
-    NSWindow *window = mac_wm_window_from_handle(ws->os)->ns_window;
-    MAC_WM_ContentView *view = (MAC_WM_ContentView *)[window contentView];
+    NSWindow *window = mac_wm_test_ns_window(ws->os);
+    NSView<NSTextInputClient> *view = (NSView<NSTextInputClient> *)wm_native_surface(ws->os).cocoa.view;
     wm_window_set_text_input(ws->os, &ws->text_input);
     B32 has_keys = ws->text_input_claimed && ws->text_input.user == t && [window firstResponder] == view;
     [view setMarkedText:@"\u306b\u307b" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];

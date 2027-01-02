@@ -1,0 +1,15 @@
+[package]
+name = "wheelhouse-window"
+version = "0.1.0"
+description = "rigging-window for the native host's C: one step of its events at a time, and what the host asks of its windows (include/window.h)."
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "wheelhouse_window"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+raw-window-handle = "0.6.2"
+rigging-window.workspace = true

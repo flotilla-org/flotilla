@@ -348,8 +348,15 @@ for both GLX and EGL. Each check was repeated with llvmpipe
 
 - **#642:** the spike above.
 - **Window-manager dispatch** (section 1). Linux builds X11 and Wayland in
-  one binary; Windows, macOS and the stub stay single-backend, with direct
-  calls.
+  one binary; Windows and the stub stay single-backend, with direct calls.
+  macOS joined Linux with the next entry.
+- **The Mac over rigging-window** (`mac/window_manager/rigging_window_manager.c`
+  and `crates/wheelhouse-window`), chosen with `--window_manager:rigging` or
+  `WHEELHOUSE_WINDOW_MANAGER=rigging`. AppKit's windows, events, menus, popups
+  and clipboard are the crate's; the Metal surface, AccessKit, dialogs and
+  opening links stay in C and serve both. `cocoa` is the default until the new
+  one has been used for a while; then it and this choice go.
+  `tools/compare-mac-window-managers.py` runs the two side by side.
 - **A first Wayland window manager** (`linux/window_manager/wayland`),
   chosen with `--window_manager:wayland`. It loads libwayland-client and
   libxkbcommon with `dlopen`, so the binary still starts without them. Its

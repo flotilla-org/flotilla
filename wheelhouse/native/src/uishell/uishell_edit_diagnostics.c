@@ -671,7 +671,7 @@ uishell_edit_command_diagnostics(B32 native)
       EditCheck([copy isEnabled] && ![[edit_menu itemAtIndex:0] isEnabled]);
       // A disabled native item is ineffective even when its target is called directly.
       U64 writes = clip.writes;
-      [mac_wm_test_menu_target() menuItemSelected:[edit_menu itemAtIndex:0]];
+      mac_wm_test_choose([edit_menu itemAtIndex:0]);
       WM_EventList disabled_events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       for(WM_Event *e = disabled_events.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_MenuCommand); }
@@ -681,7 +681,7 @@ uishell_edit_command_diagnostics(B32 native)
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
-      [mac_wm_test_menu_target() menuWillOpen:edit_menu];
+      mac_wm_test_menu_will_open(edit_menu);
       // Tracking snapshots the invoking window, so another focused window cannot steal Copy.
       mac_wm_test_focus(windows[1].os);
       [NSApp postEvent:press atStart:NO];
@@ -735,17 +735,21 @@ uishell_edit_command_diagnostics(B32 native)
     // A missed tracking key-up cannot swallow a fresh press after focus loss.
     {
       NSWindow *target = mac_wm_test_ns_window(windows[0].os);
-      *mac_wm_test_menu_key_held(WM_Key_K) = 1;
-      [(MAC_WM_WindowDelegate *)target.delegate windowDidResignKey:0];
-      NSEvent *fresh = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
-        context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
-      [NSApp postEvent:fresh atStart:NO];
-      WM_EventList events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
-      U64 presses = 0;
-      for(WM_Event *event = events.first; event; event = event->next)
-      { if(event->kind == WM_EventKind_Press && event->key == WM_Key_K) { presses++; } }
-      EditCheck(presses == 1 && !*mac_wm_test_menu_key_held(WM_Key_K));
+      U64 presses[2] = {0};
+      for(U64 fresh = 0; fresh < 2; fresh++)
+      {
+        if(!fresh) { [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]]; }
+        [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+          timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
+          context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40] atStart:NO];
+        WM_EventList events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
+        for(WM_Event *event = events.first; event; event = event->next)
+        { presses[fresh] += event->kind == WM_EventKind_Press && event->key == WM_Key_K; }
+        if(fresh) { break; }
+        [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
+        [[target delegate] windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:target]];
+      }
+      EditCheck(presses[1] == 1);
     }
     // Real Cocoa clipboard bytes go through the structured paste consumer too.
     RD_WindowState *ws = &windows[0];

@@ -166,6 +166,7 @@ members = [
     "wheelhouse/crates/wheelhouse-testkit",
     "wheelhouse/crates/wheelhouse-tui",
     "wheelhouse/crates/wheelhouse-wasm",
+    "wheelhouse/crates/wheelhouse-window",
 ]
 exclude = [
     "flotilla/crates/flotilla-manifest/fixtures/generator",
@@ -507,6 +508,7 @@ rigging-verbs-codegen = {path = "rigging/crates/rigging-verbs-codegen"}
 rigging-verbs-derive = {path = "rigging/crates/rigging-verbs-derive"}
 rigging-verbs-serve = {path = "rigging/crates/rigging-verbs-serve"}
 rigging-watch = {path = "rigging/crates/rigging-watch"}
+rigging-window = {path = "rigging/crates/rigging-window"}
 ring = "0.17"
 rstest = "0.23"
 rusqlite = {version = "0.37", default-features = false}

@@ -144,12 +144,6 @@ struct MAC_WM_Finger
 - (void)menuItemSelected:(id)sender;
 - (void)finishMenuTracking;
 - (void)handleQuitEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply;
-- (void)screenDidLock:(NSNotification *)notification;
-- (void)screenDidUnlock:(NSNotification *)notification;
-- (void)screensDidSleep:(NSNotification *)notification;
-- (void)screensDidWake:(NSNotification *)notification;
-- (void)sessionDidResignActive:(NSNotification *)notification;
-- (void)sessionDidBecomeActive:(NSNotification *)notification;
 @end
 
 #define MAC_WM_TITLE_BAR_CLIENT_AREA_CAP 128
@@ -206,8 +200,6 @@ struct MAC_WM_State
   MAC_WM_ChromeMode chrome_mode;
   MAC_WM_MenuMode menu_mode;
   MAC_WM_MenuTarget *menu_target;
-  B32 power_watched;
-  B32 on_battery;
   B32 menu_opened;
   B32 menu_tracking;
   MAC_WM_Window *menu_invoking_window;
@@ -237,10 +229,6 @@ struct MAC_WM_State
   B32 suppress_reentrant_frame; // set during toggleFullScreen: - its synchronous notifications must not re-enter the frame hook
   NSAppleEventManagerSuspensionID quit_suspension; // the quit Apple Event, answered once teardown is done
   B32 popup_pointer_monitored;
-  // Each keeps every window from being seen.
-  B32 screen_locked;
-  B32 screens_asleep;
-  B32 session_inactive; // another user's is on the screen
 };
 
 global MAC_WM_State *mac_wm_state = 0;
@@ -282,7 +270,6 @@ internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *ev
 // coordinates); where it doesn't, it ignores mouse events.
 internal B32 mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point);
 internal void mac_wm_popup_follow_pointer(MAC_WM_Window *popup, NSPoint screen_point);
-internal NSString *mac_wm_ns_string_from_string8(Arena *arena, String8 string);
 internal WM_Modifiers mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags);
 internal WM_Key mac_wm_key_from_key_code(unsigned short key_code, B32 *right_sided_out);
 internal B32 mac_wm_event_type_should_send_to_nsapp_after_translation(NSEventType type);
