@@ -227,6 +227,9 @@ workspace kind="home" name="Home" {
 
 workspace kind="settings" name="Settings" {
   slot "settings" kind="user_settings" link=""
+  layout "page" {
+    tabs id="page" { slots key="t:settings"; slots rest=true; };
+  }
   strip {
     section "" { places key="t:settings"; };
     section "Views" { slots rest=true; };
@@ -234,4 +237,7 @@ workspace kind="settings" name="Settings" {
 }
 workspace kind="connect" name="Connect" {
   slot "connect" kind="connect" link=""
+  layout "page" {
+    tabs id="page" { slots key="t:connect"; slots rest=true; };
+  }
 }

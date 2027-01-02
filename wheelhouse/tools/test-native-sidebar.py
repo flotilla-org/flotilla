@@ -87,7 +87,7 @@ class Effect(C.Structure):
 
 class StripEntry(C.Structure):
     _fields_ = [(x, Text) for x in ['key', 'name', 'says', 'why', 'icon', 'status']] + [
-        ('flags', U32), ('count', U32), ('entity', Entity), ('opens', U32), ('slot', Text), ('document', Text)]
+        ('flags', U32), ('count', U32), ('entity', Entity), ('opens', U32), ('slot', Text), ('document', Text), ('place', Text)]
 
 
 class StripSection(C.Structure):
@@ -96,7 +96,8 @@ class StripSection(C.Structure):
 
 class Strip(C.Structure):
     _fields_ = [('sections', C.POINTER(StripSection)), ('section_count', Size), ('has_layout', U32),
-                ('layout_title', Text), ('layout_name', Text), ('layout_says', Text), ('shown', U32)]
+                ('layout_title', Text), ('layout_name', Text), ('layout_says', Text), ('shown', U32),
+                ('place_slots', C.POINTER(Text)), ('place_slot_count', Size)]
 
 
 class Workspace(C.Structure):
@@ -136,7 +137,7 @@ def load(path):
     for name, (result, args) in signatures.items():
         fn = getattr(lib, 'wheelhouse_' + name)
         fn.restype, fn.argtypes = result, args
-    assert lib.wheelhouse_abi_version() == 29
+    assert lib.wheelhouse_abi_version() == 30
     # The tests' own forms: patches from PROVIDER, workspaces by number.
     apply_patch_json, complete = lib.wheelhouse_apply_patch_json, lib.wheelhouse_complete
     lib.wheelhouse_apply_patch_json = lambda core, now, json, error: apply_patch_json(core, now, PROVIDER, json, error)

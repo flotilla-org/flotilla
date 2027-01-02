@@ -60,19 +60,7 @@ uishell_template_show(String8 kind, String8 slot)
   uishell_template_open(window, kind, str8_zero(), str8_zero(), str8_zero());
   RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
   if(ws == &rd_nil_window_state) { return rd_nil_view_address; }
-  CFG_Node *owner = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
-  RD_ViewAddress view = uishell_store_placed_view(owner, slot);
-  if(rd_view_address_is_nil(view))
-  {
-    uishell_store_show_slot(owner, 0, slot);
-    view = uishell_store_placed_view(owner, slot);
-  }
-  if(!rd_view_address_is_nil(view))
-  {
-    if(rd_panel_exists(rd_panel_from_view(view))) { rd_panel_focus_mark(rd_panel_from_view(view)); }
-    UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_panel_from_view(view), .view = view, .tab = view) { uishell_push_cmd_current(str8_lit("focus_tab")); }
-  }
-  return view;
+  return uishell_store_bring_slot(ws->cfg_id, cfg_node_from_id(ws->root_controlled_split_selected_workspace_id), slot);
 }
 
 // Opens the inbox of `entity`, labelled `label` in the sidebar.

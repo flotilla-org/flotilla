@@ -140,6 +140,7 @@ internal void uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8
 // The View of Slot `key` in a tab of `owner` or of one of its docks; nil
 // while it is in none.
 internal RD_ViewAddress uishell_store_placed_view(CFG_Node *owner, String8 key);
+internal RD_ViewAddress uishell_store_bring_slot(CFG_ID window, CFG_Node *owner, String8 slot);
 // What the tool strip of `owner` lists, as the core last built it: borrowed
 // until the next call. 0 for no workspace.
 internal const WheelhouseStrip *uishell_store_strip(CFG_Node *owner);

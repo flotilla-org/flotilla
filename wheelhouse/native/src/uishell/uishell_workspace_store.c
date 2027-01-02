@@ -2794,6 +2794,25 @@ uishell_store_placed_view(CFG_Node *owner, String8 key)
   return rd_cfg_from_view(view) != &cfg_nil_node && rd_panel_from_view(view).id != 0 ? view : rd_nil_view_address;
 }
 
+// Brings `slot`'s View to the front of `window`, showing the slot first if it
+// is in no panel, and returns it.
+internal RD_ViewAddress
+uishell_store_bring_slot(CFG_ID window, CFG_Node *owner, String8 slot)
+{
+  RD_ViewAddress view = uishell_store_placed_view(owner, slot);
+  if(rd_view_address_is_nil(view))
+  {
+    uishell_store_show_slot(owner, 0, slot);
+    view = uishell_store_placed_view(owner, slot);
+  }
+  if(!rd_view_address_is_nil(view))
+  {
+    if(rd_panel_exists(rd_panel_from_view(view))) { rd_panel_focus_mark(rd_panel_from_view(view)); }
+    UIShell_RegsScope(.window = window, .panel = rd_panel_from_view(view), .view = view, .tab = view) { uishell_cmd("focus_tab"); }
+  }
+  return view;
+}
+
 // The agent's thread `view` has read, whose documents the strip counts; 0 for
 // a View of no thread, or one that hasn't heard from it yet.
 internal WheelhouseRichText *
@@ -2933,18 +2952,19 @@ internal String8
 wh_view_place_asked(WH_ViewContext *ctx)
 {
   RD_ViewState *vs = rd_view_state_from_view(ctx->settings.view);
-  String8 asked = str8(vs->place_asked, vs->place_asked_size);
-  vs->place_asked_size = 0;
+  String8 asked = vs->place_asked;
+  MemoryZeroStruct(&vs->place_asked);
   return asked;
 }
 
 internal void
 uishell_view_place_go(RD_ViewAddress view, String8 key)
 {
-  if(rd_view_address_is_nil(view) || key.size > sizeof(((RD_ViewState *)0)->place_asked)) { return; }
+  if(rd_view_address_is_nil(view)) { return; }
   RD_ViewState *vs = rd_view_state_from_view(view);
-  MemoryCopy(vs->place_asked, key.str, key.size);
-  vs->place_asked_size = key.size;
+  if(!vs->place_asked_arena) { vs->place_asked_arena = arena_alloc(); }
+  arena_clear(vs->place_asked_arena);
+  vs->place_asked = push_str8_copy(vs->place_asked_arena, key);
   rd_request_frame();
 }
 

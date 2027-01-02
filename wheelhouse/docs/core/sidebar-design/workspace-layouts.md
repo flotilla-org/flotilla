@@ -154,8 +154,10 @@ template and whose ID is what it is opened on, `{id}` in the template, or else
 the template's own name. So it is a subject's workspace in every way: its slots
 are a baseline, edits are kept over it, there is one for each template and ID, and
 closing it keeps the edits for the next time. Its name is the `name` given when
-opened, else the template's. The [inbox](inbox.md) and [Home](../../design/home.md)
-are opened this way.
+opened, else the template's. The [inbox](inbox.md), [Home](../../design/home.md),
+[Settings](../../design/settings.md) and the connecting screen are opened this
+way. Give such a template a layout, even one panel: the native app opens a
+workspace with no tabs for one without.
 
 ## Panels and matchers
 

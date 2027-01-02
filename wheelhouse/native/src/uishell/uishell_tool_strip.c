@@ -435,12 +435,7 @@ uishell_tool_strip_open(RD_WindowState *ws, UIShell_SidebarState *state, CFG_Nod
   switch(entry->opens)
   {
     default:{}break;
-    case WHEELHOUSE_STRIP_OPENS_SLOT:
-    {
-      RD_ViewAddress view = uishell_store_placed_view(owner, slot);
-      if(rd_view_address_is_nil(view)) { uishell_store_show_slot(owner, 0, slot); break; }
-      UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_panel_from_view(view), .view = view, .tab = view) { uishell_cmd("focus_tab"); }
-    }break;
+    case WHEELHOUSE_STRIP_OPENS_SLOT: { uishell_store_bring_slot(ws->cfg_id, owner, slot); }break;
     case WHEELHOUSE_STRIP_OPENS_DOCUMENT:
     {
       RD_ViewAddress host = uishell_store_placed_view(owner, slot);
@@ -448,16 +443,7 @@ uishell_tool_strip_open(RD_WindowState *ws, UIShell_SidebarState *state, CFG_Nod
       { uishell_store_show_document((RD_PanelAddress){rd_dock_owner_from_view(host)}, uishell_sidebar_string(entry->document)); }
     }break;
     case WHEELHOUSE_STRIP_OPENS_PLACE:
-    {
-      RD_ViewAddress view = uishell_store_placed_view(owner, slot);
-      if(rd_view_address_is_nil(view))
-      {
-        uishell_store_show_slot(owner, 0, slot);
-        view = uishell_store_placed_view(owner, slot);
-      }
-      else { UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_panel_from_view(view), .view = view, .tab = view) { uishell_cmd("focus_tab"); } }
-      uishell_view_place_go(view, uishell_sidebar_string(entry->place));
-    }break;
+    { uishell_view_place_go(uishell_store_bring_slot(ws->cfg_id, owner, slot), uishell_sidebar_string(entry->place)); }break;
     // Its URL, or its workspace, opened or shown.
     case WHEELHOUSE_STRIP_OPENS_ENTITY: { if(node) { uishell_sidebar_card_queue_action(state, *node, 0); } }break;
   }

@@ -321,7 +321,11 @@ uishell_page_begin(UIShell_Look *l, Vec2F32 dim, String8 id)
   UI_BackgroundColor(l->background) UI_Focus(UI_FocusKind_On)
   {
     Temp scratch = scratch_begin(0, 0);
-    root = uishell_scroll_box(ui_top_parent(), r2f32p(0, 0, dim.x, dim.y),
+    // The scroll box is placed by rect; this takes its room in the parent's
+    // layout, which a menu sizes itself by.
+    UI_Box *room = &ui_nil_box;
+    UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) { room = ui_build_box_from_stringf(0, "###%S_room", id); }
+    root = uishell_scroll_box(room, r2f32p(0, 0, dim.x, dim.y),
                               UI_BoxFlag_DrawBackground|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
                               push_str8f(scratch.arena, "###%S_page", id));
     scratch_end(scratch);

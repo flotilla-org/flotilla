@@ -457,8 +457,8 @@ struct RD_ViewState
   Arena *places_arena;
   WH_ViewPlace *places;
   U64 place_count;
-  U8 place_asked[64];
-  U64 place_asked_size;
+  Arena *place_asked_arena;
+  String8 place_asked;
   B32 places_listed;
 
   // rjf: query state
