@@ -146,6 +146,7 @@ rust_library(
     deps = [
         "//third-party:cbor2",
         "//third-party:serde",
+        "//third-party:smallvec",
         "//third-party:thiserror",
     ],
     named_deps = {},
@@ -189,6 +190,7 @@ rust_test(
         "//third-party:memchr",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:smallvec",
         "//third-party:thiserror",
     ],
     named_deps = {},
@@ -239,6 +241,7 @@ rust_test(
         "//third-party:memchr",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:smallvec",
         "//third-party:thiserror",
         ":flotilla-cbor",
     ],

@@ -33,6 +33,9 @@ pub enum By {
     Known(Text),
 }
 
+/// What someone not known is shown as.
+pub(crate) const NOT_KNOWN: &str = "not known";
+
 thread_local! {
     static CURRENT: RefCell<By> = const { RefCell::new(By::Nobody) };
 }
@@ -77,7 +80,7 @@ impl By {
     pub fn who(&self) -> &str {
         match self {
             By::Known(address) => address,
-            By::NotKnown => "not known",
+            By::NotKnown => NOT_KNOWN,
             By::Nobody => "flotilla",
         }
     }

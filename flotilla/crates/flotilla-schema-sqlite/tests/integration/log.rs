@@ -1,7 +1,7 @@
 //! The per-home log (#3392 G8): every write's event, and `apply` of another home's events.
 
-use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named, Value};
-use flotilla_schema_sqlite::{Applied, LogOrder, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
+use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named};
+use flotilla_schema_sqlite::{Applied, LogCell, LogOrder, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 
 use flotilla_state_machines::machines::message::MessageSpec;
@@ -700,8 +700,8 @@ fn a_page_of_a_kinds_log_reads_no_more_than_its_entries() {
 
     let read = |table: &str, order, limit| store.log_read(table, order, None, None, limit);
     let page = read("message.log", LogOrder::Newest, 3).expect("the newest page");
-    let names: Vec<&Value> = page.rows.iter().map(|row| &row[2]).collect();
-    assert_eq!(names, ["m29", "m28", "m27"].map(|name| Value::Text(name.into())).iter().collect::<Vec<_>>());
+    let names: Vec<LogCell<'_>> = page.rows.iter().map(|row| row.cell(2)).collect();
+    assert_eq!(names, ["m29", "m28", "m27"].map(LogCell::Text));
     assert!(page.next.is_some(), "more follow");
     assert_eq!(read("agent_session.log", LogOrder::Newest, 100).expect("the session's log").rows.len(), 1);
     assert!(read("message.log", LogOrder::Newest, 100).is_err(), "the older entries do not read");

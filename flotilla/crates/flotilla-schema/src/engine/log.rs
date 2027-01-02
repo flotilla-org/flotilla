@@ -45,7 +45,7 @@ impl What {
         What::ALL.into_iter().find(|what| what.name() == text)
     }
 
-    fn of(cause: &Cause) -> What {
+    pub fn of(cause: &Cause) -> What {
         match cause {
             Cause::Create => What::Create,
             Cause::Edit => What::Edit,

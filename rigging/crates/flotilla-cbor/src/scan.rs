@@ -4,12 +4,14 @@
 //! The scan builds no values and never allocates from a declared length or
 //! count. Every declared size is compared with its limit and with the bytes
 //! left before it is used; it allocates only for the slices of the keys of the
-//! maps it is inside, which grow with the keys actually present. Headers are
+//! maps it is inside, once they are more than [`KEYS`], and they grow with the
+//! keys actually present. Headers are
 //! decoded with `cbor2::core`, so the scan and the deserializer agree on each
 //! head, and whatever the scan accepts `cbor2::validate_slice` does too.
 use std::collections::HashSet;
 
 use cbor2::core::{self as cbor_core, simple, Decoder, Header};
+use smallvec::SmallVec;
 
 use crate::{Error, ErrorKind, Limits};
 
@@ -17,6 +19,9 @@ use crate::{Error, ErrorKind, Limits};
 /// `cbor2::validate_slice`, which refuses anything deeper, and bounds the
 /// scan's recursion.
 const MAX_DEPTH: usize = 255;
+/// How many keys the scan keeps without allocating: more than those of most
+/// messages' maps, each with the maps it is inside.
+const KEYS: usize = 48;
 
 pub(crate) fn scan(bytes: &[u8], limits: &Limits) -> Result<(), Error> {
     let mut scanner = Scanner::new(bytes, limits);
@@ -59,12 +64,12 @@ struct Scanner<'a, 'l> {
     limits: &'l Limits,
     max_depth: usize,
     /// The keys read so far of each map the scan is inside, the innermost's last.
-    keys: Vec<&'a [u8]>,
+    keys: SmallVec<[&'a [u8]; KEYS]>,
 }
 
 impl<'a, 'l> Scanner<'a, 'l> {
     fn new(bytes: &'a [u8], limits: &'l Limits) -> Self {
-        Self { bytes, pos: 0, limits, max_depth: limits.max_depth.min(MAX_DEPTH), keys: Vec::new() }
+        Self { bytes, pos: 0, limits, max_depth: limits.max_depth.min(MAX_DEPTH), keys: SmallVec::new() }
     }
 
     fn head(&mut self) -> Result<Header, Error> {
