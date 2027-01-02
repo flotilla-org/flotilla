@@ -230,7 +230,8 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
   {
     parts = home_parts(ws);
     F32 began = parts.waiting->rect.y0, fitted = parts.running->rect.y0;
-    Vec2F32 at = v2f32(center_2f32(parts.waiting->rect).x, (parts.start->rect.y1 + began)*0.5f);
+    F32 gap = began - parts.start->rect.y1;
+    Vec2F32 at = v2f32(center_2f32(parts.waiting->rect).x, began - gap*0.5f);
     for(U64 step = 0; step < 6; step += 1)
     {
       wm_stub_mouse = v2f32(at.x, at.y - 30.f*Min(step, 4));
@@ -261,11 +262,12 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
     { uishell_store_reset_layout(owner); }
     else
     {
-      at.y = (parts.start->rect.y1 + parts.waiting->rect.y0)*0.5f;
+      // No time passes between the presses: the headless window's double click time is none.
+      at.y = parts.waiting->rect.y0 - gap*0.5f;
       wm_stub_mouse = at;
       for(U64 step = 0; step < 4; step += 1)
       {
-        ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step & 1 ? UI_EventKind_Release : UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 15000000 + step*20000});
+        ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step & 1 ? UI_EventKind_Release : UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 15000000});
         state_window_frame(ws);
         MemoryZeroStruct(&ws->ui_events);
       }
