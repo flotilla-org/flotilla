@@ -156,7 +156,9 @@ impl Person {
         let started = Instant::now();
         while !done(&self.joining) {
             // Tender's news of other things wakes it too.
-            self.woken.recv_timeout(WAIT.saturating_sub(started.elapsed())).unwrap_or_else(|_| panic!("waited too long for {what}: {:?}", self.joining.trouble()));
+            self.woken
+                .recv_timeout(WAIT.saturating_sub(started.elapsed()))
+                .unwrap_or_else(|_| panic!("waited too long for {what}: {:?}", self.joining.trouble()));
             self.joining.poll();
         }
     }

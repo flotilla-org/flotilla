@@ -2874,6 +2874,7 @@ rust_test(
         "//rigging:rigging-text-field",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:image",
         "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tempfile",
