@@ -544,7 +544,8 @@ writes its part in a generation of its own, starting where the last one ended
 if the file still holds it; a replaced or rewritten transcript starts a
 generation at the file's start, and a launch that ends writes a close marker.
 A launch in a home that does not have the thread rebuilds its restore set from
-the stream, and starts a new thread where the stream is not whole (#4960).
+the stream. It waits while the store does not answer (#6196), and starts a new
+thread where the stream is missing or not whole (#4960).
 _Avoid_: Transcript (one file of it), rollout (Codex's name for its transcript),
 history.
 

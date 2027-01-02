@@ -507,7 +507,7 @@ impl SshHostRuntime {
         let ensured = pool.ensured.lock().await;
         if let Err(error) = launched {
             assert_eq!(ensured.len(), before, "a refused launch started a session");
-            return Err(error);
+            return Err(error.message);
         }
         let Some(launch) = ensured.last() else { panic!("expected a launch") };
         assert!(launch.declared, "an SSH host crew runs with its declared environment and no login shell");

@@ -79,7 +79,8 @@ async fn newest_versions(store: &dyn ObjectStore, key: &MemoryKey) -> Result<BTr
 
 async fn fetch(store: &dyn ObjectStore, key: &MemoryKey, path: &str, version: u64) -> Result<MemoryFile, ReadError> {
     let location = key.version(path, version).map_err(|reason| malformed(path, reason))?;
-    let found = store.get(&store_path(&location).map_err(|error| malformed(&location, error.to_string()))?).await?;
+    let found = store.get(&store_path(&location).map_err(|error| malformed(&location, error.to_string()))?).await;
+    let found = found.map_err(|error| ReadError::of_listed(&location, error))?;
     let written = found.meta.last_modified;
     let object = found.bytes().await?;
     let newline = object.iter().position(|byte| *byte == b'\n').ok_or_else(|| malformed(&location, "no header line".into()))?;
