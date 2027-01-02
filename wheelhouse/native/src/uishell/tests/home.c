@@ -222,6 +222,61 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
   }
   wm_stub_size.x = 1500;
 
+  //- A boundary between parts drags with the pointer, and they keep the sizes
+  // they get, in that layout, until it is double clicked or the layout reset.
+  uishell_store_choose_layout(owner, str8_lit("reading"));
+  for(U64 i = 0; i < 4; i += 1) { state_window_frame(ws); }
+  for(U64 way = 0; way < 2; way += 1)
+  {
+    parts = home_parts(ws);
+    F32 began = parts.waiting->rect.y0, fitted = parts.running->rect.y0;
+    F32 gap = began - parts.start->rect.y1;
+    Vec2F32 at = v2f32(center_2f32(parts.waiting->rect).x, began - gap*0.5f);
+    for(U64 step = 0; step < 6; step += 1)
+    {
+      wm_stub_mouse = v2f32(at.x, at.y - 30.f*Min(step, 4));
+      if(step == 0 || step == 5)
+      { ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step ? UI_EventKind_Release : UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = wm_stub_mouse, .timestamp_us = 10000000*(way+1)}); }
+      state_window_frame(ws);
+      MemoryZeroStruct(&ws->ui_events);
+      parts = home_parts(ws);
+      StateCheck(step == 0 || step == 5 || abs_f32(parts.running->rect.y0 - fitted) <= 1);
+    }
+    for(U64 i = 0; i < 8; i += 1) { state_window_frame(ws); }
+    parts = home_parts(ws);
+    fprintf(stderr, "home boundary: %.0f to %.0f, below it %.0f to %.0f\n", began, parts.waiting->rect.y0, fitted, parts.running->rect.y0);
+    StateCheck(abs_f32(parts.waiting->rect.y0 - (began - 120)) <= 2 && abs_f32(parts.running->rect.y0 - fitted) <= 2);
+    // A message coming moves nothing now.
+    String8 title = push_str8f(arena, "Sized %llu?", (unsigned long long)way);
+    home_step(steps, push_str8f(arena, "{\"step\":\"upsert\",\"table\":\"inbox\",\"row\":{\"address\":\"message:sized%llu\",\"to\":\"person:me\",\"state\":\"waiting\",\"title\":\"%S\",\"kind\":\"question\",\"body\":\"\",\"at\":\"2026-07-29T10:00:00Z\"}}", (unsigned long long)way, title));
+    HomeWaitFor(home_says(parts.waiting, (char *)title.str));
+    StateCheck(abs_f32(parts.running->rect.y0 - fitted) <= 2);
+    // The other layout still fits its parts, and this one comes back sized.
+    uishell_store_choose_layout(owner, str8_lit("running"));
+    for(U64 i = 0; i < 8; i += 1) { state_window_frame(ws); }
+    uishell_store_choose_layout(owner, str8_lit("reading"));
+    for(U64 i = 0; i < 8; i += 1) { state_window_frame(ws); }
+    parts = home_parts(ws);
+    StateCheck(abs_f32(parts.waiting->rect.y0 - (began - 120)) <= 2);
+    if(way)
+    { uishell_store_reset_layout(owner); }
+    else
+    {
+      // No time passes between the presses: the headless window's double click time is none.
+      at.y = parts.waiting->rect.y0 - gap*0.5f;
+      wm_stub_mouse = at;
+      for(U64 step = 0; step < 4; step += 1)
+      {
+        ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step & 1 ? UI_EventKind_Release : UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 15000000});
+        state_window_frame(ws);
+        MemoryZeroStruct(&ws->ui_events);
+      }
+    }
+    for(U64 i = 0; i < 8; i += 1) { state_window_frame(ws); }
+    parts = home_parts(ws);
+    StateCheck(abs_f32(parts.waiting->rect.y0 - began) <= 2);
+  }
+
   //- Show all opens the table a part is of.
   workspaces = state_workspace_count(window);
   HomeWaitFor(home_says(parts.running, "Show all 2"));
