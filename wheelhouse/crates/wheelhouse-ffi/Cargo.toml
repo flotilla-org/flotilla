@@ -30,6 +30,7 @@ binnacle-core.workspace = true
 binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-ffi.workspace = true
+image = {workspace = true, features = ["jpeg", "png", "webp"]}
 png.workspace = true
 rigging-question.workspace = true
 rigging-text.workspace = true

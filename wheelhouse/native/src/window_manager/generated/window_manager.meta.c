@@ -62,6 +62,7 @@ internal B32 wm_quit_finished(void) { return wm_backend->quit_finished( ); }
 internal B32 wm_reduce_motion(void) { return wm_backend->reduce_motion( ); }
 internal B32 wm_reduce_transparency(void) { return wm_backend->reduce_transparency( ); }
 internal B32 wm_increase_contrast(void) { return wm_backend->increase_contrast( ); }
+internal B32 wm_on_battery(void) { return wm_backend->on_battery( ); }
 #endif
 C_LINKAGE_BEGIN
 String8 wm_key_display_name_table[143] =

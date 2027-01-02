@@ -168,6 +168,10 @@ README has the format). Three come with the app. Your own are the `.kdl` files
 in the `themes` folder of Wheelhouse's app data, read again when one is
 saved; a mistake in one is a notice that names its line.
 
+Background, Moving and See-through, under the themes, are the person's word over
+any theme's [background](theme-backgrounds.md). What was chosen in Welcome
+Background, which they replace, is carried over (`settings/you.rs`).
+
 On the Theme page, choosing a theme changes the app, which is the preview. A
 color changed there is kept as yours, `theme_color` in your file, over whichever
 theme you use; what a theme works out from its background, text and accent

@@ -11,6 +11,8 @@
 #undef global
 #define FileInfo MACOS_SDK_FileInfo
 #import <Foundation/NSArray.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <Foundation/NSDate.h>
 #import <Foundation/NSDistributedNotificationCenter.h>
 #import <Foundation/NSString.h>
@@ -204,6 +206,8 @@ struct MAC_WM_State
   MAC_WM_ChromeMode chrome_mode;
   MAC_WM_MenuMode menu_mode;
   MAC_WM_MenuTarget *menu_target;
+  B32 power_watched;
+  B32 on_battery;
   B32 menu_opened;
   B32 menu_tracking;
   MAC_WM_Window *menu_invoking_window;

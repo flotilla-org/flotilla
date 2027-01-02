@@ -140,7 +140,7 @@ def native_checks(build):
         "ingress",
         _on_display(["{python}", "tools/test-ingress.py", "$(location :native-libs)"]),
         UNIX + WINDOWS,
-        srcs = ["tools/test-ingress.py", "tools/ingress-pipe.py", "tools/workspace_seed.py"],
+        srcs = ["tools/test-ingress.py", "tools/ingress-pipe.py", "tools/png.py", "tools/workspace_seed.py"],
         env = app_env,
     )
     # It moves the X pointer and types.
@@ -168,6 +168,13 @@ def native_checks(build):
             "FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)",
             "FEARNOUGHT": "$(location //fearnought:fearnought-bin-fearnought)",
         },
+    )
+    _run(
+        "backgrounds",
+        _on_display(["{python}", "tools/test-backgrounds.py"]),
+        LINUX,
+        srcs = ["tools/test-backgrounds.py", "tools/served_app.py", "tools/png.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env,
     )
     _run(
         "tool-strip",

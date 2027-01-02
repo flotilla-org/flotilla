@@ -307,6 +307,7 @@ uishell_capture_begin(RD_WindowState *ws, Vec4F32 background)
   dr_push_bucket(uishell_capture.bucket);
   dr_surface_begin(uishell_capture.texture, rect);
   dr_rect(rect, background, 0, 0, 0);
+  uishell_behind_window_draw(ws, rect, 0);
   return root;
 }
 

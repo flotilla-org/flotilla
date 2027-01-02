@@ -65,7 +65,7 @@ struct pixelInput_0
 };
 
 
-#line 10 "rect.slang"
+#line 12 "rect.slang"
 struct RectUniforms_0
 {
     float2 viewport_size_0;
@@ -86,24 +86,27 @@ struct KernelContext_0
 };
 
 
-#line 86
+#line 88
 [[fragment]] pixelOutput_0 fs_main(pixelInput_0 _S2 [[stage_in]], float4 position_0 [[position]], texture2d<float, access::sample> t_color_1 [[texture(0)]], sampler s_color_1 [[sampler(0)]], RectUniforms_0 constant* u_1 [[buffer(0)]])
 {
 
-#line 86
+#line 88
     thread KernelContext_0 kernelContext_0;
 
-#line 86
+#line 88
     (&kernelContext_0)->t_color_0 = t_color_1;
 
-#line 86
+#line 88
     (&kernelContext_0)->s_color_0 = s_color_1;
 
-#line 86
+#line 88
     (&kernelContext_0)->u_0 = u_1;
 
     thread float4 albedo_0 = float4(1.0f) ;
-    if((_S2.omit_texture_0) < 0.5f)
+    bool _S3 = (_S2.omit_texture_0) < 1.0f;
+
+#line 91
+    if(_S3)
     {
         float4 s_0 = (((&kernelContext_0)->t_color_0).sample(((&kernelContext_0)->s_color_0), (_S2.texcoord_0)));
 
@@ -117,105 +120,132 @@ struct KernelContext_0
             {
                 albedo_0.xyz = albedo_0.xyz / float3(albedo_0.w) ;
 
-#line 99
+#line 101
             }
 
-#line 94
+#line 96
         }
         else
         {
 
-#line 106
+#line 108
             albedo_0 = linear_from_srgb_1(raw_0);
 
-#line 94
+#line 96
         }
 
-#line 89
+#line 91
     }
 
-#line 110
-    float _S3 = 2.0f * _S2.softness_0;
+#line 112
+    float _S4 = 2.0f * _S2.softness_0;
 
-#line 110
-    float _S4 = max(_S3, 0.0010000000474974513f);
+#line 112
+    float _S5 = max(_S4, 0.0010000000474974513f);
 
-#line 110
+#line 112
     float border_t_0;
 
     if((_S2.border_thickness_0) > 0.0f)
     {
 
-#line 112
-        border_t_0 = smoothstep(0.0f, _S4, rect_sdf_0(_S2.sdf_sample_pos_0, _S2.rect_half_size_1 - float2(_S3)  - float2(_S2.border_thickness_0) , max(_S2.corner_radius_0 - _S2.border_thickness_0, 0.0f)));
+#line 114
+        border_t_0 = smoothstep(0.0f, _S5, rect_sdf_0(_S2.sdf_sample_pos_0, _S2.rect_half_size_1 - float2(_S4)  - float2(_S2.border_thickness_0) , max(_S2.corner_radius_0 - _S2.border_thickness_0, 0.0f)));
 
-#line 112
+#line 114
     }
     else
     {
 
-#line 112
+#line 114
         border_t_0 = 1.0f;
 
-#line 112
+#line 114
     }
 
-#line 117
+#line 119
     if(border_t_0 < 0.0010000000474974513f)
     {
         discard_fragment();
 
-#line 117
+#line 119
     }
 
-#line 117
-    bool _S5;
+#line 119
+    bool _S6;
 
-#line 122
+#line 124
     if((_S2.corner_radius_0) > 0.0f)
     {
 
-#line 122
-        _S5 = true;
+#line 124
+        _S6 = true;
 
-#line 122
+#line 124
     }
     else
     {
 
-#line 122
-        _S5 = (_S2.softness_0) > 0.75f;
+#line 124
+        _S6 = (_S2.softness_0) > 0.75f;
 
-#line 122
+#line 124
     }
 
-#line 122
+#line 124
     float corner_t_0;
 
-#line 122
-    if(_S5)
+#line 124
+    if(_S6)
     {
 
-#line 122
-        corner_t_0 = 1.0f - smoothstep(0.0f, _S4, rect_sdf_0(_S2.sdf_sample_pos_0, _S2.rect_half_size_1 - float2(_S3) , _S2.corner_radius_0));
+#line 124
+        corner_t_0 = 1.0f - smoothstep(0.0f, _S5, rect_sdf_0(_S2.sdf_sample_pos_0, _S2.rect_half_size_1 - float2(_S4) , _S2.corner_radius_0));
 
-#line 122
+#line 124
     }
     else
     {
 
-#line 122
+#line 124
         corner_t_0 = 1.0f;
 
-#line 122
+#line 124
     }
 
-#line 128
+#line 130
     thread float4 result_0 = albedo_0 * _S2.tint_0;
+    if((_S2.omit_texture_0) > 0.0f)
+    {
+
+#line 131
+        _S6 = _S3;
+
+#line 131
+    }
+    else
+    {
+
+#line 131
+        _S6 = false;
+
+#line 131
+    }
+
+#line 131
+    if(_S6)
+    {
+        result_0.xyz = mix(albedo_0.xyz, _S2.tint_0.xyz, float3(_S2.omit_texture_0) );
+
+#line 131
+    }
+
+
+
     result_0.w = result_0.w * ((&kernelContext_0)->u_0->opacity_0 * corner_t_0 * border_t_0);
 
-#line 129
-    pixelOutput_0 _S6 = { result_0 };
-    return _S6;
+#line 135
+    pixelOutput_0 _S7 = { result_0 };
+    return _S7;
 }
 

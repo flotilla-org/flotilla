@@ -57,6 +57,19 @@ uishell_you_import(CFG_Node *user)
 internal void
 uishell_you_open(CFG_Node *user)
 {
+  // What this device had in place of `background` and `background_moves`.
+  CFG_Node *welcome = cfg_node_child_from_string(cfg_node_child_from_string(user, str8_lit("this_device")), str8_lit("welcome_background"));
+  if(welcome != &cfg_nil_node)
+  {
+    U32 still = 0;
+    WheelhouseText background = wheelhouse_welcome_background(rd_setting_text(welcome->first->string), &still);
+    if(background.len != 0)
+    {
+      rd_device_setting_write(user, str8_lit("background"), str8((U8 *)background.data, background.len));
+      if(still) { rd_device_setting_write(user, str8_lit("background_moves"), str8_lit("0")); }
+    }
+    cfg_node_release(rd_state->cfg, welcome);
+  }
   UIShell_Dashboard *d = &uishell_dashboard;
   if(d->you_is_open) { return; }
   d->you_is_open = 1;

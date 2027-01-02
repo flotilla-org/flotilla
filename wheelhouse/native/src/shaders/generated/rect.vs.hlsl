@@ -9,7 +9,7 @@
 #endif
 
 
-#line 10 "rect.slang"
+#line 12 "rect.slang"
 struct RectUniforms_0
 {
     float2 viewport_size_0;
@@ -84,7 +84,7 @@ float4 ndc_from_points_0(float2 p_0, float2 viewport_size_1)
 }
 
 
-#line 38 "rect.slang"
+#line 40 "rect.slang"
 struct V2P_0
 {
     float4 position_0 : SV_Position;
@@ -99,7 +99,7 @@ struct V2P_0
 };
 
 
-#line 26
+#line 28
 struct Instance_0
 {
     float4 dst_rect_0 : POS;
@@ -113,31 +113,31 @@ struct Instance_0
 };
 
 
-#line 52
+#line 54
 V2P_0 vs_main(uint vid_1 : SV_VertexID, Instance_0 inst_0)
 {
     float2 pct_0 = corner_pct_0(vid_1);
     float _S3 = pct_0.x;
 
-#line 55
+#line 57
     float shear_0;
 
-#line 55
+#line 57
     if(_S3 > 0.5f)
     {
 
-#line 55
+#line 57
         shear_0 = inst_0.style_0.w;
 
-#line 55
+#line 57
     }
     else
     {
 
-#line 55
+#line 57
         shear_0 = 0.0f;
 
-#line 55
+#line 57
     }
     float _S4 = pct_0.y;
 
@@ -151,34 +151,34 @@ V2P_0 vs_main(uint vid_1 : SV_VertexID, Instance_0 inst_0)
 
     float2 texcoord_1 = float2(lerp(inst_0.src_rect_0.x, inst_0.src_rect_0.z, _S3), lerp(inst_0.src_rect_0.y, inst_0.src_rect_0.w, _S4)) / u_0.texture_size_0;
 
-#line 66
+#line 68
     bool _S6;
     if((u_0.sample_is_surface_0) > 0.5f)
     {
 
-#line 67
+#line 69
         _S6 = (u_0.surface_flip_y_0) > 0.5f;
 
-#line 67
+#line 69
     }
     else
     {
 
-#line 67
+#line 69
         _S6 = false;
 
-#line 67
+#line 69
     }
 
-#line 67
+#line 69
     if(_S6)
     {
         texcoord_1[int(1)] = 1.0f - texcoord_1.y;
 
-#line 67
+#line 69
     }
 
-#line 72
+#line 74
     V2P_0 out_0;
     out_0.position_0 = ndc_from_points_0(xformed_0, u_0.viewport_size_0);
     out_0.texcoord_0 = texcoord_1;

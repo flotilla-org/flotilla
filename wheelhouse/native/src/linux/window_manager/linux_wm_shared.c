@@ -179,3 +179,75 @@ lnx_wm_open_in_browser(String8 url)
   }
   scratch_end(scratch);
 }
+
+internal B32
+lnx_wm_battery_read(void)
+{
+  char *supplies = "/sys/class/power_supply";
+  DIR *dir = opendir(supplies);
+  B32 discharging = 0, mains = 0;
+  for(struct dirent *entry = dir ? readdir(dir) : 0; entry != 0; entry = readdir(dir))
+  {
+    if(entry->d_name[0] == '.') { continue; }
+    char *names[] = {"status", "online"}, said[2][16] = {{0}};
+    for EachElement(i, names)
+    {
+      char path[512];
+      snprintf(path, sizeof(path), "%s/%s/%s", supplies, entry->d_name, names[i]);
+      int file = open(path, O_RDONLY|O_CLOEXEC);
+      if(file < 0) { continue; }
+      if(read(file, said[i], sizeof(said[i]) - 1) < 0) { said[i][0] = 0; }
+      close(file);
+    }
+    discharging |= strncmp(said[0], "Discharging", 11) == 0;
+    mains |= said[1][0] == '1';
+  }
+  if(dir) { closedir(dir); }
+  return discharging && !mains;
+}
+
+global U32 lnx_wm_battery;
+global VoidProc *lnx_wm_battery_wake;
+
+// The kernel says when a power supply changes, as it does for udev.
+internal void *
+lnx_wm_battery_watch(void *user_data)
+{
+  int events = (int)(intptr_t)user_data;
+  for(;;)
+  {
+    char text[8192];
+    ssize_t size = recv(events, text, sizeof(text) - 1, 0);
+    // ENOBUFS: some were lost, one of them maybe this.
+    B32 power = size < 0 && errno == ENOBUFS;
+    if(size == 0 || (size < 0 && errno != EINTR && errno != ENOBUFS)) { break; }
+    if(size > 0)
+    {
+      text[size] = 0;
+      for(char *line = text; line < text + size && !power; line += strlen(line) + 1) { power = strcmp(line, "SUBSYSTEM=power_supply") == 0; }
+    }
+    if(!power) { continue; }
+    U32 now = lnx_wm_battery_read();
+    if(ins_atomic_u32_eval_assign(&lnx_wm_battery, now) != now) { lnx_wm_battery_wake(); }
+  }
+  close(events);
+  return 0;
+}
+
+internal B32
+lnx_wm_on_battery(VoidProc *wake)
+{
+  if(lnx_wm_battery_wake == 0)
+  {
+    lnx_wm_battery_wake = wake;
+    // Listening before it is read, so that no change is missed between them.
+    int events = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    struct sockaddr_nl from = {.nl_family = AF_NETLINK, .nl_groups = 1};
+    B32 bound = events >= 0 && bind(events, (struct sockaddr *)&from, sizeof(from)) == 0;
+    ins_atomic_u32_eval_assign(&lnx_wm_battery, lnx_wm_battery_read());
+    pthread_t watch;
+    if(bound && pthread_create(&watch, 0, lnx_wm_battery_watch, (void *)(intptr_t)events) == 0) { pthread_detach(watch); }
+    else if(events >= 0) { close(events); }
+  }
+  return (B32)ins_atomic_u32_eval(&lnx_wm_battery);
+}

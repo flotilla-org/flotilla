@@ -81,6 +81,20 @@ home_press(RD_WindowState *ws, UI_Box *root, char *text)
 // What came may still be moving what is under it.
 #define HomePress(part, text) do { for(U64 i_ = 0; i_ < 4; i_ += 1) { state_window_frame(ws); } parts = home_parts(ws); StateCheck(home_press(ws, (part), (text))); } while(0)
 
+// Themes that are the default one with its sidebar in each style.
+internal void
+home_styles_read(void)
+{
+  uishell_themes_read();
+  WheelhouseThemeFile files[] =
+  {
+    {rd_setting_text(str8_lit("flat.kdl")), rd_setting_text(str8_lit("theme \"Flat\" based-on=\"Default\" {\n  sidebar \"flat\"\n}\n"))},
+    {rd_setting_text(str8_lit("cards.kdl")), rd_setting_text(str8_lit("theme \"Cards\" based-on=\"Default\" {\n  sidebar \"cards\"\n}\n"))},
+    {rd_setting_text(str8_lit("floating.kdl")), rd_setting_text(str8_lit("theme \"Floating\" based-on=\"Default\" {\n  sidebar \"floating\"\n}\n"))},
+  };
+  StateCheck(wheelhouse_theme_files(rd_state->settings, files, ArrayCount(files)).len == 0);
+}
+
 internal void
 state_home_phase(CmdLine *cmdline, UI_Theme *theme)
 {
@@ -170,10 +184,12 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
   HomeWaitFor(home_says(parts.waiting, "Your answer"));
   state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
 
-  //- Both layouts, wide and narrow, light and dark: nothing is cut that has
+  //- Both layouts, wide and narrow, light and dark, each style of sidebar: nothing is cut that has
   // room, and a message that comes moves nothing in the start box.
   CFG_Node *owner = cfg_node_from_id(home);
-  char *layouts[] = {"reading", "running"}, *themes[] = {"Default (Dark)", "Default (Light)"};
+  char *layouts[] = {"reading", "running"}, *themes[] = {"Default (Dark)", "Default (Light)", "Flat (Dark)", "Cards (Dark)", "Floating (Dark)"};
+  U32 styles[] = {WHEELHOUSE_SIDEBAR_BACKGROUND, WHEELHOUSE_SIDEBAR_BACKGROUND, WHEELHOUSE_SIDEBAR_FLAT, WHEELHOUSE_SIDEBAR_CARDS, WHEELHOUSE_SIDEBAR_FLOATING};
+  home_styles_read();
   F32 widths[] = {1700, 760};
   U64 came = 0;
   for EachElement(l, layouts) for EachElement(w, widths) for EachElement(t, themes)
@@ -183,6 +199,7 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
     uishell_store_choose_layout(owner, str8_cstring(layouts[l]));
     wm_stub_size.x = widths[w];
     for(U64 i = 0; i < 4; i += 1) { state_window_frame(ws); }
+    StateCheck(uishell_sidebar_style() == styles[t]);
     parts = home_parts(ws);
     B32 all = !ui_box_is_nil(parts.start) && !ui_box_is_nil(parts.waiting) && !ui_box_is_nil(parts.running);
     if(!all) { fprintf(stderr, "%s: a part is missing\n", where); }

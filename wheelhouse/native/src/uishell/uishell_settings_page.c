@@ -720,6 +720,8 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   // A zeroed box's cursor is nowhere: a text's starts at line and column 1.
   if(v->search.cursor.line == 0) { uishell_text_box_clear(&v->search); }
   if(v->name.cursor.line == 0) { uishell_text_box_clear(&v->name); }
+  // It is for reading what each thing is, so it stays solid.
+  ui_push_fill(0);
   p->root = uishell_page_begin(l, dim, str8_lit("settings"));
   p->root->background_color = l->on_ground ? l->ground : l->surface;
   if(v->open && uishell_menu_dismissed(&v->menu, p->root, &v->focus, str8_lit("settings"))) { v->open = UIShell_SettingsMenu_None; }
@@ -781,6 +783,7 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
     rd_request_frame();
   }
   uishell_page_end(l, p->root, &v->focus, dim.y);
+  ui_pop_fill();
   scratch_end(scratch);
 }
 

@@ -1547,7 +1547,6 @@ rd_view_drag_preview_is_live(CFG_Node *view)
 
 WH_VIEW_UI_FUNCTION_DEF(getting_started)
 {
-  uishell_ambient_draw(rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window)), dim_2f32(ctx->rect));
   Temp scratch = scratch_begin(0, 0);
   ui_set_next_flags(UI_BoxFlag_DefaultFocusNav);
   UI_Focus(UI_FocusKind_On) UI_WidthFill UI_HeightFill UI_NamedColumn(str8_lit("empty_view"))
@@ -6014,10 +6013,18 @@ rd_panels_on_ground(void)
 }
 
 // A panel's inset in `owner`'s area. On a ground only a workspace's panels are
-// cards, and one alone (`lone`) fills its area.
+// cards, and one alone (`lone`) fills its area; where a theme makes the
+// sidebar's sections cards, they are as the workspace's are beside others.
+internal B32
+rd_panels_are_cards(RD_PanelOwnerKind kind)
+{
+  return kind == RD_PanelOwnerKind_Workspace || (kind == RD_PanelOwnerKind_Sidebar && uishell_sidebar_style() == WHEELHOUSE_SIDEBAR_CARDS);
+}
+
 internal F32
 rd_panel_area_inset_px(RD_PanelOwner owner, B32 lone, F32 font_size)
 {
+  if(owner.kind == RD_PanelOwnerKind_Sidebar && uishell_sidebar_style() != WHEELHOUSE_SIDEBAR_FLAT) { return rd_panels_are_cards(owner.kind) ? rd_panel_inset_px(font_size) : 0; }
   if(rd_panels_on_ground() && (lone || owner.kind != RD_PanelOwnerKind_Workspace)) { return 0; }
   return rd_panel_inset_px(font_size);
 }
@@ -6131,6 +6138,7 @@ struct RD_PanelCornersDraw
   F32 border_px;
   Vec4F32 ground;
   Vec4F32 border;
+  UI_Fill *behind;
 };
 
 internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
@@ -6141,7 +6149,11 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
   // A ring whose hole is the rounded panel, thick enough to reach its
   // corners; the box clips the rest away.
   F32 t = ceil_f32(radius*0.5f) + 1.f;
-  if(radius > 0) { dr_rect(pad_2f32(rect, t), d->ground, radius + t, t, 0.5f); }
+  if(radius > 0)
+  {
+    F32 radii[Corner_COUNT] = {radius + t, radius + t, radius + t, radius + t};
+    uishell_fill_draw(d->behind, pad_2f32(rect, t), d->ground, 0, radii, t, 0.5f);
+  }
   if(d->border_px >= 1.f) { dr_rect(rect, d->border, radius, d->border_px, 0.5f); }
 }
 
@@ -6660,9 +6672,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     Vec4F32 panel_frame_color = ui_color_from_name(str8_lit("border"));
     // Cards: a workspace's panels, when there are several, on the ground.
     UIShell_Look look = uishell_look();
-    B32 on_ground = look.on_ground && mount->owner.kind == RD_PanelOwnerKind_Workspace;
+    B32 cards = rd_panels_are_cards(mount->owner.kind);
+    B32 on_ground = look.on_ground && cards;
+    U32 sidebar_style = uishell_sidebar_style();
+    B32 in_sidebar = mount->owner.kind == RD_PanelOwnerKind_Sidebar;
+    UI_Fill *ground_fill = on_ground ? uishell_ground_fill(look.ground) : 0;
     B32 lone = panel_tree.root->first == &rd_nil_panel_node;
-    B32 rounded = !lone && mount->owner.kind == RD_PanelOwnerKind_Workspace && look.radius_panel > 0;
+    B32 rounded = cards && (!lone || in_sidebar) && look.radius_panel > 0;
     F32 panel_inset_px = rd_panel_area_inset_px(mount->owner, lone, ui_top_font_size());
     RD_TabStyle *tab_style = rd_tab_style_from_name(rd_setting_from_name(str8_lit("tab_style")));
     // A side strip's divider drag ends, keeping nothing, if its panel closes
@@ -6941,7 +6957,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
       {
         RD_PanelNode *panel = plan->panel;
         Rng2F32 body = plan->content_rect;
-        if(panel_border_px < 1.f || rounded || body.x1 <= body.x0 || body.y1 <= body.y0)
+        if(panel_border_px < 1.f || rounded || body.x1 <= body.x0 || body.y1 <= body.y0 || (in_sidebar && !cards && sidebar_style != WHEELHOUSE_SIDEBAR_FLAT))
         {
           continue;
         }
@@ -7004,7 +7020,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         RD_ViewAddress selected_tab = panel->selected_tab;
         CFG_Node *selected_tab_cfg = rd_cfg_from_view(selected_tab);
         RD_ViewState *selected_tab_view_state = rd_view_state_from_view(selected_tab);
+        // The sidebar's sections have its fill: it is one part. A page with
+        // nothing opened yet is an empty panel, as is one with no View.
+        B32 is_empty = rd_view_address_is_nil(selected_tab) || str8_match(selected_tab_cfg->string, str8_lit("getting_started"), 0);
+        UI_Fill *panel_fill = mount->owner.kind != RD_PanelOwnerKind_Workspace ? ui_state->fill :
+          uishell_part_fill(&look, is_empty ? WHEELHOUSE_PART_EMPTY_PANEL : WHEELHOUSE_PART_PANEL, panel_body_bg, (Rng2F32){0});
         ProfScope("leaf panel UI work - %.*s: %.*s", str8_varg(selected_tab_cfg->string), str8_varg(rd_expr_from_cfg(selected_tab_cfg)))
+          UI_FillScope(panel_fill)
           UI_Focus(panel_is_focused ? UI_FocusKind_Null : UI_FocusKind_Off)
         {
           //////////////////////////
@@ -7031,6 +7053,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
           }
           if(chrome_plan == 0) { continue; }
+          if(panel_fill && (!in_sidebar || cards)) { panel_fill->frame = chrome_plan->card_rect; }
           Rng2F32 panel_rect = chrome_plan->panel_rect;
           Rng2F32 tab_bar_rect = chrome_plan->tab_bar_rect;
           Rng2F32 content_rect = chrome_plan->laid_out_rect;
@@ -7126,7 +7149,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           if(build_panel && rounded)
           {
             RD_PanelCornersDraw *corners = push_array(ui_build_arena(), RD_PanelCornersDraw, 1);
-            *corners = (RD_PanelCornersDraw){look.radius_panel, panel_border_px, look.ground, panel_frame_color};
+            *corners = (RD_PanelCornersDraw){look.radius_panel, panel_border_px, look.ground, panel_frame_color, ground_fill};
             UI_Box *corners_box;
             UI_Rect(chrome_plan->card_rect) { corners_box = ui_build_box_from_key(UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect, ui_key_zero()); }
             ui_box_equip_custom_draw(corners_box, rd_panel_corners_draw, corners);
@@ -7175,14 +7198,14 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 Rng2F32 shown = chrome_plan->content_rect;
                 shown.y0 = Min(shown.y1, shown.y0 + uishell_slot_banner_height(selected_tab_cfg));
                 shown.x1 -= rd_view_has_dock(selected_tab) && !arranging ? rd_view_dock_width(selected_tab, dim_2f32(shown).x, rd_view_dock_share(selected_tab)) : chrome_plan->shown_dock_width;
-                rd_panel_fade_ui(shown, view, text, fade);
+                UI_FillScope(0) { rd_panel_fade_ui(shown, view, text, fade); }
                 rd_panel_fade_ui(r2f32p(card.x0, card.y0, card.x1, shown.y0), surface, text, fade);
                 rd_panel_fade_ui(r2f32p(card.x0, shown.y1, card.x1, card.y1), surface, text, fade);
                 rd_panel_fade_ui(r2f32p(card.x0, shown.y0, shown.x0, shown.y1), surface, text, fade);
                 rd_panel_fade_ui(r2f32p(shown.x1, shown.y0, card.x1, shown.y1), surface, text, fade);
               }
               else { rd_panel_fade_ui(card, surface, text, fade); }
-              if(on_ground && chrome_plan->register_title_bar_tab_strip) { rd_panel_fade_ui(chrome_plan->header_rect, look.ground, text, fade); }
+              if(on_ground && chrome_plan->register_title_bar_tab_strip) { UI_FillScope(ground_fill) { rd_panel_fade_ui(chrome_plan->header_rect, look.ground, text, fade); } }
             }
           }
           
@@ -7349,11 +7372,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
             uishell_placement_annotate_view(view_container_box, selected_tab, UI_AnnotationFlag_Selected|(panel_has_keys ? UI_AnnotationFlag_Focused : 0));
             
-            UI_Parent(view_container_box) if(rd_view_address_is_nil(selected_tab) && panel->parent == &rd_nil_panel_node)
-            {
-              uishell_ambient_draw(rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window)), dim_2f32(view_rect));
-            }
-
             //- rjf: build empty view
             UI_Parent(view_container_box) if(rd_view_address_is_nil(selected_tab) && panel->parent != &rd_nil_panel_node)
             {
@@ -7385,11 +7403,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               UI_EventList no_events = {0}, *events = ui_state->events;
               Vec2F32 mouse = ui_state->mouse;
               if(arranging) { ui_state->events = &no_events; ui_state->mouse = v2f32(-10000, -10000); }
-              rd_view_ui(view_rect);
+              // A terminal's cells stay solid.
+              B32 is_terminal = str8_match(selected_tab_cfg->string, str8_lit("terminal"), 0);
+              UI_FillScope(is_terminal ? 0 : ui_state->fill) { rd_view_ui(view_rect); }
               ui_state->events = events;
               ui_state->mouse = mouse;
               RD_ViewMarginDraw drawn = {margin};
-              if(margin > 0 && uishell_terminal_view_background(rd_view_state_from_view(selected_tab), &drawn.color))
+              if((margin > 0 || ui_state->fill) && uishell_terminal_view_background(rd_view_state_from_view(selected_tab), &drawn.color))
               {
                 RD_ViewMarginDraw *draw = push_array(ui_build_arena(), RD_ViewMarginDraw, 1);
                 *draw = drawn;
@@ -7746,7 +7766,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
           }
           // On a ground, the panel's own surface, under all it holds.
-          if(build_panel && on_ground)
+          if(build_panel && (on_ground || (in_sidebar ? cards : panel_fill != 0)))
           {
             UI_Rect(chrome_plan->card_rect) UI_BackgroundColor(panel_body_bg)
             { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
@@ -7757,7 +7777,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
       // may not be the window's.
       if(on_ground)
       {
-        UI_Rect(content_rect) UI_BackgroundColor(look.ground) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
+        uishell_ground_edge_ui(&look, content_rect, panel_inset_px, in_sidebar, tabs_in_title_bar);
+        UI_Rect(content_rect) UI_BackgroundColor(look.ground) UI_FillScope(ground_fill) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
       }
     }
     
@@ -8072,6 +8093,14 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   // Sizing reads the weights too.
   rd_boundary_resize_show(scratch.arena, &mount);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
+  U32 style = uishell_sidebar_style();
+  B32 cards = style == WHEELHOUSE_SIDEBAR_CARDS, floating = style == WHEELHOUSE_SIDEBAR_FLOATING;
+  F32 gap = rd_panel_inset_px(ui_top_font_size());
+  Rng2F32 whole = rect;
+  if(floating) { rect = pad_2f32(rect, -gap); }
+  UIShell_Look look = uishell_look();
+  UI_Fill *fill = uishell_part_fill(&look, WHEELHOUSE_PART_SIDEBAR, look.background, rect);
+  ui_push_fill(fill);
   ws->sidebar->rect = rect;
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws, dim_2f32(rect)));
   Rng2F32 panels_rect = rect;
@@ -8090,7 +8119,6 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     uishell_sidebar_size_panels(split, &mount, panels_rect);
     if(uishell_footer_arranging(ws) && mount.panel_tree.root != &rd_nil_panel_node)
     {
-      UIShell_Look look = uishell_look();
       for(RD_PanelNode *p = mount.panel_tree.root->first; p != &rd_nil_panel_node; p = p->next)
       {
         Rng2F32 section = pad_2f32(rd_target_rect_from_panel_node(panels_rect, mount.panel_tree.root, p), -look.space_xs);
@@ -8099,11 +8127,13 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     }
     rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
-  uishell_sidebar_footer_ui(r2f32p(rect.x0, rect.y1 - footer_height, rect.x1, rect.y1), split);
+  Rng2F32 footer_rect = r2f32p(rect.x0, rect.y1 - footer_height, rect.x1, rect.y1);
+  if(cards) { footer_rect = r2f32p(rect.x0 + gap, footer_rect.y0, rect.x1 - gap, rect.y1 - gap); }
+  uishell_sidebar_footer_ui(footer_rect, split);
   // These are control-surface edges, not outer workspace edges. The panel
   // resolver omits its boundary; the control host owns the top and resize seam.
   F32 border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
-  if(border >= 1.f)
+  if(border >= 1.f && style == WHEELHOUSE_SIDEBAR_FLAT)
   {
     // The footer has a section's line over it, except while arranging, when it
     // has an outline of its own.
@@ -8118,6 +8148,21 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       UI_Rect(edges[i]) { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
     }
   }
+  // What it is all on, built last to be drawn first. The ground is under cards.
+  if(uishell_sidebar_has_base())
+  {
+    UI_BoxFlags flags = UI_BoxFlag_DrawBackground|(floating ? UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow : 0);
+    // Else it reaches the window's edges, and under what stands beside it.
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
+    F32 beside = dim_2f32(uishell_tool_strip_rect(split, whole)).x > 0 ? 4.f : 0.f;
+    Rng2F32 base = cards ? footer_rect : floating ? rect : r2f32p(window_rect.x0 - 4.f, whole.y0 - 4.f, whole.x1 + beside, window_rect.y1 + 4.f);
+    UI_Rect(base) UI_CornerRadius(cards || floating ? look.radius_panel : 0) UI_BackgroundColor(look.background)
+    {
+      ui_set_next_border_color(look.edge);
+      ui_build_box_from_key(flags, ui_key_zero());
+    }
+  }
+  ui_pop_fill();
   uishell_sidebar_store_frame_end(ws);
   scratch_end(scratch);
 }
@@ -8747,6 +8792,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part calculate top-level rectangles/sizes
     //
+    uishell_behind_begin(ws, ws->theme, rd_font_size());
     Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     Vec2F32 window_rect_dim = dim_2f32(window_rect);
     F32 top_bar_dim_px = floor_f32(ui_top_font_size()*3.f);
@@ -9638,7 +9684,7 @@ rd_window_frame(void)
       wm_window_push_custom_edges(ws->os, window_edge_px);
       wm_window_push_custom_title_bar(ws->os, dim_2f32(top_bar_rect).y);
       UI_Focus((ws->menu_bar_focused && window_is_focused && !ui_any_ctx_menu_is_open()) ? UI_FocusKind_On : UI_FocusKind_Null)
-        UI_TagF(on_ground ? "ground" : "") UI_TagF("menu_bar")
+        UI_TagF(on_ground ? "ground" : "") UI_TagF("menu_bar") UI_FillScope(uishell_title_fill(ui_color_from_name(str8_lit("background"))))
       {
         // when tabs are in the title bar, the top bar must not cover or capture
         // the middle band — the workspace's top-row tab strips render there & the
@@ -9983,14 +10029,24 @@ rd_window_frame(void)
     // the sidebar's rows and the tool strip's buttons run under its edges.
     control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
     control_split_is_changing |= uishell_tool_strip_edge_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect));
-    UI_TagF(on_ground ? "ground" : "")
+    // A sidebar of cards is made of what the panels are, on the ground.
+    UI_TagF(on_ground && uishell_sidebar_style() != WHEELHOUSE_SIDEBAR_CARDS ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
+    }
+    UI_TagF(on_ground ? "ground" : "")
+    {
       uishell_tool_strip_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect), &root_controlled_split);
     }
     if(control_split_is_changing)
     {
       ws->window_layout_reset = 1;
+    }
+    // Under tabs in the title bar, which then draws nothing of its own.
+    if(tabs_in_title_bar && uishell_behind->on)
+    {
+      UI_Rect(top_bar_rect) UI_TagF(on_ground ? "ground" : "") UI_BackgroundColor(ui_color_from_name(str8_lit("background"))) UI_FillScope(uishell_title_fill(ui_color_from_name(str8_lit("background"))))
+      { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
     }
     Rng2F32 workspace_rect = uishell_controlled_split_workspace_rect(&root_controlled_split, content_rect);
 
@@ -10660,7 +10716,9 @@ rd_window_frame(void)
     // runs off where they curve and the window is clipped.
     F32 window_corner_radius = wm_window_facts(ws->os)->corner_radius;
     {
-      dr_rect(wm_window_facts(ws->os)->client_rect, base_background_color, window_corner_radius, 0, 0);
+      uishell_behind_draw(ws);
+      if(!ws->behind || !ws->behind->on) { dr_rect(wm_window_facts(ws->os)->client_rect, base_background_color, window_corner_radius, 0, 0); }
+      uishell_behind_window_draw(ws, wm_window_facts(ws->os)->client_rect, window_corner_radius);
     }
     
     //- rjf: draw window border
@@ -10860,6 +10918,7 @@ rd_window_frame(void)
           surface_node_stack[surface_box_count] = node;
           surface_child_changed_stack[surface_box_count] = 0;
           surface_box_count += 1;
+          if(surface_box_count == 1) { uishell_fill_changed = 0; }
           dr_surface_begin(node->texture, surface_rect);
         }
       }
@@ -10910,8 +10969,15 @@ rd_window_frame(void)
         // softer edge would show past them as a pale rim.
         B32 edged = !!(box->flags & (UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow|UI_BoxFlag_DrawBackgroundBlur));
         F32 fill_softness = edged ? stroke_softness : border_softness;
-        R_Rect2DInst *inst = dr_rect(pad_2f32(box_bg_rect, fill_softness), box_background_color, 0, 0, fill_softness);
-        MemoryCopyArray(inst->corner_radii, box_corner_radii);
+        if(uishell_fill_is(box->fill, box_background_color))
+        {
+          uishell_fill_draw(box->fill, pad_2f32(box_bg_rect, fill_softness), box_background_color, 0, box_corner_radii, 0, fill_softness);
+        }
+        else
+        {
+          R_Rect2DInst *inst = dr_rect(pad_2f32(box_bg_rect, fill_softness), box_background_color, 0, 0, fill_softness);
+          MemoryCopyArray(inst->corner_radii, box_corner_radii);
+        }
         
         // increase contrast: an opaque floating surface is edged, so it stands
         // apart from what it covers without the blur and shadow doing so
@@ -11173,7 +11239,7 @@ rd_window_frame(void)
           {
             surface_box_count -= 1;
             RD_SurfaceCacheNode *node = surface_node_stack[surface_box_count];
-            B32 force_render = surface_child_changed_stack[surface_box_count];
+            B32 force_render = surface_child_changed_stack[surface_box_count] || uishell_fill_changed;
             RD_WorkspaceSurfaceEntry *ws_entry = rd_workspace_surface_entry_from_box_key(ws, b->key.u64[0]);
             B32 changed = 0;
             if(ws_entry != 0 && !ws_entry->composite)
@@ -11624,6 +11690,7 @@ rd_theme_from_name_and_colors(String8 name, RD_ThemeColorArray colors, B32 inste
   {
     theme = push_array(rd_frame_arena(), UI_Theme, 1);
     theme->hash = found.key;
+    theme->behind = uishell_theme_behind(rd_frame_arena(), found.sidebar);
     theme->glass = push_str8_copy(rd_frame_arena(), str8((U8 *)found.glass.data, found.glass.len));
     theme->patterns = push_array(rd_frame_arena(), UI_ThemePattern, found.color_count);
     U8 split_char = ' ';

@@ -33,7 +33,44 @@ theme "Garden, tighter" based-on="Garden" {
 - **`glass`** is how floating surfaces are drawn, as the client's own setting
   says it.
 - **`based-on`** takes what a theme leaves out from another. What none of them
-  says is the default theme's, `themes/default.kdl`.
+  says is the default theme's, `themes/default.kdl`, but for the three words
+  below: a theme that names no background has none.
+
+## What is behind the window
+
+```kdl
+background "wash" { glow "#174a50" x=0 y=0.55 size=0.55; }  // soft lights on the ground
+background "picture" "dunes.jpg"                            // a file beside the theme's
+background "moving" "eddy"                                  // or garden, spool, vesper, copper
+
+part "card" "solid"                                         // the same as no line
+part "panel" "through" tint=0.94 blur=2
+part "card" "own" { background "moving" "eddy"; }
+
+sidebar "cards"
+```
+
+- **`background`** is what is behind the window. `x` and `y` are from 0 to 1
+  across it, and `size` is a share of its longer side.
+- **`part`** is what a part of the window is made of: `solid`, `through`, where
+  the background shows, or its `own` background. The parts are `sidebar`, `tool
+  strip`, `panel`, `card`, `message box` and `empty panel`. `tint` is how much
+  of the part's own color lies over the background, from 0 to 1, and `blur` is
+  in ems.
+- **`sidebar`** is where the sidebar has boxes: `flat`, with lines between its
+  sections; `background`, with none; `cards`, each section a panel; or
+  `floating`, one pane with an edge and a shadow. `part "sidebar"` is what they
+  are made of, and `shape` has their corners and gaps.
+
+`background` and `part` can be a theme's, for both its sides, or a palette's,
+which goes first.
+
+A `tint` is what a theme asks for. `tint()` raises it where text would fall
+below a contrast of 4.5 to 1 over the darkest or the brightest of what is behind
+it. A wash says what those are (`Background::seen`); who draws a picture or a
+moving background measures them.
+
+## Reading it
 
 The last item on a line before a `}` needs its `;`.
 
