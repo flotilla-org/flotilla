@@ -6,7 +6,7 @@ use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use fearnought_client::{Route, Subject};
+use fearnought_client::Route;
 use reqwest::header::ACCEPT;
 use reqwest::{Method, Request, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
@@ -70,14 +70,6 @@ impl Crew {
     /// Which launch of its role its session is: `<name>#<launch>`.
     fn launch(&self) -> u64 {
         self.session.rsplit_once('#').and_then(|(_, launch)| launch.parse().ok()).unwrap_or(0)
-    }
-
-    /// What of it is read at [`Crew::route`], once there is something.
-    pub fn subject(&self) -> Option<Subject> {
-        match &self.ended {
-            Some(session) => Some(Subject::Session(session.clone())),
-            None => self.thread.clone().map(Subject::Thread),
-        }
     }
 
     /// `NAME@PROJECT`, as `flotilla convoy` takes it.

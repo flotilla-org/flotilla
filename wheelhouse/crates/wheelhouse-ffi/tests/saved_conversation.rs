@@ -92,7 +92,7 @@ fn a_saved_conversation_is_read_once_sent_nothing_and_costs_an_idle_frame_nothin
                 sleep(Duration::from_millis(5));
             }
             assert_eq!(read(frame().2), said);
-            let (_, idle) = rigging_alloc::counted(|| (0..1000).for_each(|_| drop(frame())));
+            let (_, idle) = rigging_alloc::counted(|| (0..1000).for_each(|_| _ = frame()));
             println!("1000 idle frames of a conversation in state {settled}: {} allocations", idle.allocations);
             assert_eq!(idle.allocations, 0);
             let mut all = Bytes { data: ptr::null_mut(), len: 0 };
@@ -109,7 +109,6 @@ fn a_saved_conversation_is_read_once_sent_nothing_and_costs_an_idle_frame_nothin
         assert_eq!(ticket, 0);
         assert!(std::ffi::CStr::from_ptr(error).to_string_lossy().contains("finished"));
     }
-    let one =
-        |n: u32| format!("GET /v1/conversations/host:feta%2Fconvoy:c%2523{n}%2Frole:coder%2Fsession:s%2523{n}/events HTTP/1.1");
+    let one = |n: u32| format!("GET /v1/conversations/host:feta%2Fconvoy:c%2523{n}%2Frole:coder%2Fsession:s%2523{n}/events HTTP/1.1");
     assert_eq!(*asked.lock().unwrap(), [one(1), one(2)]);
 }

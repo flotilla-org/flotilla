@@ -40,6 +40,8 @@ The other commands work on a conversation from a terminal, for a person or for a
 
 A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew), its convoy as `flotilla convoy` takes it (`NAME@PROJECT`, or `NAME` where that is one crew's), or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
 
+`open`, `read`, `follow` and `wait` also take a crew that has finished, a terminal's or a feeder's, where none of that name runs: flotillad has its conversation ([Conversations](../flotilla/docs/conversations.md)). `follow` and `wait` then return at its end, and nothing can be sent. Once its convoy is over too, name it by the convoy's record or the session's address. `list` names the running ones.
+
 `wait`, `follow --until` and `send --wait` exit with 0 when the conversation is idle, 3 when it needs input, 4 when it failed and 5 when `--timeout` passed. While its server is gone they go on waiting, and say so on stderr, so give an unattended one a `--timeout`. In every command, 1 means it couldn't be done and 2 that the command line is wrong. `--json` prints the contract's own events as JSON Lines, uncut.
 
 ```sh

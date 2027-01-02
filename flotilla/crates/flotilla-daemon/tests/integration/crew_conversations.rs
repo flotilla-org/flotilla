@@ -334,7 +334,12 @@ impl Followed {
     pub(crate) fn open(door: &Door, crew: &Address) -> Self {
         let (wake, woken) = mpsc::unbounded_channel();
         let endpoint = Endpoint::open(&Route::Local(door.socket.clone())).expect("an endpoint");
-        let watch = endpoint.watch(Subject::Session(crew.to_string()), Arc::new(move || drop(wake.send(()))));
+        let watch = endpoint.watch(
+            Subject::Session(crew.to_string()),
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
         Self { watch, woken }
     }
 
