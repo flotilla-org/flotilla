@@ -60,7 +60,7 @@ pub(crate) fn offers(listing: &Listing, source: &str, open: &[&str]) -> Vec<Offe
 
 /// The clauses that keep the rows whose `theirs` are what `row` has in
 /// `ours`: `None` where one is null or missing, which names no row.
-fn clauses(row: &Fields, ours: &[String], theirs: &[String]) -> Option<Vec<String>> {
+pub(crate) fn clauses(row: &Fields, ours: &[String], theirs: &[String]) -> Option<Vec<String>> {
     if ours.is_empty() || ours.len() != theirs.len() {
         return None;
     }

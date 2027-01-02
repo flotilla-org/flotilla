@@ -9,6 +9,7 @@
 
 mod acts;
 mod addressee;
+mod cards;
 mod described;
 mod feed;
 pub mod inbox;

@@ -38,6 +38,10 @@ sidebar or hovering shows the rest.
 
 ### Content
 
+This is what hover cards draw today. What a card shows is moving to the core's model
+of parts ([Cards](cards.md)), which the cards take up in
+[#1027](https://github.com/flotilla-org/wheelhouse/issues/1027).
+
 A card has a fixed structure instead of a list of `Prefix: value` lines:
 
 - **Header:** kind icon, identity, title, and a state badge.

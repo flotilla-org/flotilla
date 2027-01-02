@@ -296,8 +296,16 @@ How one item is drawn at a given size. Item Views are registered per item kind, 
 _Avoid_: Tier, profile (for the choice of view), render template
 
 **Profile**:
-A named, partial bundle of settings for how things look, never for what is shown. An item-kind Profile holds an **Item View**'s features (a card profile). A level Profile holds a level's **Layout**, channel bindings, pinned or ranked Item Views, and the item-kind Profiles its members use. Profiles layer field by field, from built-in to source, shared, area and instance. Choosing a Profile is itself a setting, and local edits are marked `*`. A custom Profile is based on a shared role (Compact, Standard, Detailed, Preview), which it falls back to where a kind lacks it (#965, #967).
+A named, partial bundle of settings for how things look, never for what is shown. An item-kind Profile holds an **Item View**'s features (a card profile). A level Profile holds a level's **Layout**, channel bindings, pinned or ranked Item Views, and the item-kind Profiles its members use. Profiles layer field by field, from built-in to source, shared, a program's for its own subject, the person's for the kind, area and instance. Choosing a Profile is itself a setting, and local edits are marked `*`. A custom Profile is based on a shared role (Compact, Standard, Detailed, Preview), which it falls back to where a kind lacks it (#965, #967).
 _Avoid_: Preset, mode, View; profile for a whole **Named Presentation**
+
+**Card**:
+What is shown of one subject: a header no **Profile** changes, then the **Parts** its Profile chooses. The Core resolves it and a client draws it ([docs/design/cards.md](docs/design/cards.md)).
+_Avoid_: Panel, tile, detail
+
+**Part**:
+One thing a **Card** shows, such as its agents, its checks or a level out of a total, with its values, the room it needs and what it does with less.
+_Avoid_: Widget, section, field, feature
 
 **Item Action**:
 An action on an item. It comes from the item itself (open, open in split, its link, remove) or from its **Item Source**'s verbs, in the source's words, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own. Every item's primary action is Open, into its **Best Workspace**; "open as its own workspace" and "open in split" are secondary. A source's verb that opens the item is that Open, not a second action. `item_actions` in the Core (#974).
