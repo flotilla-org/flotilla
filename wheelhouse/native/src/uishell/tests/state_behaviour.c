@@ -4719,6 +4719,7 @@ entry_point(CmdLine *cmdline)
     // Fleets is listed after them, by its slot.
     RD_ViewAddress fleets = uishell_store_placed_view(settings, str8_lit("t:fleets"));
     StateCheck(!rd_view_address_is_nil(fleets) && str8_match(rd_cfg_from_view(fleets)->string, str8_lit("connect"), 0));
+    StateCheck(str8_match(rd_view_label_from_cfg(rd_cfg_from_view(fleets)), str8_lit("Fleets"), 0));
     StateCheck(str8_find_needle(state_strip_entries(scratch.arena, settings), 0, str8_lit("t:fleets"), 0) < state_strip_entries(scratch.arena, settings).size);
 
     // Beside something else it has its own picker, and clicking between the
