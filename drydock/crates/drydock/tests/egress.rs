@@ -13,7 +13,7 @@ use drydock::{
     HostConnection,
     agent::stand_in::Gateway,
     config::Config,
-    daemon::{Daemon, HostOption, ProviderApi, Seams},
+    daemon::{AgentBuilds, Daemon, HostOption, ProviderApi, Seams},
     exposures::{GuestLayout, Timing},
 };
 use drydock_protocol::*;
@@ -63,6 +63,9 @@ impl Drop for Harness {
 }
 impl Harness {
     async fn start() -> Self {
+        Self::start_with(drydock::agent::stand_in::Build::of(BUILD)).await
+    }
+    async fn start_with(builds: impl AgentBuilds + 'static) -> Self {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let vessel = dir.path().join("vessel");
@@ -86,7 +89,7 @@ impl Harness {
         let run = dir.path().join("run");
         let seams = Seams {
             dialer: gateway.clone(),
-            builds: Arc::new(drydock::agent::stand_in::Build::of(BUILD)),
+            builds: Arc::new(builds),
             guest: GuestLayout {
                 hosts: dir.path().join("hosts"),
                 sockets: dir.path().join("guest"),
@@ -125,6 +128,24 @@ impl Harness {
         };
         (listener, self.api.put_egress(PROVIDER, &self.id, &request).await.unwrap())
     }
+}
+
+/// Each time it is asked, the build before this one is gone and this one is in its place.
+struct Upgraded(tempfile::TempDir, std::sync::atomic::AtomicUsize);
+#[async_trait::async_trait]
+impl AgentBuilds for Upgraded {
+    async fn build(&self, _: &Platform) -> Result<rigging_pinned_file::PinnedFile, String> {
+        let path = self.0.path().join("agent");
+        let earlier = self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+        std::fs::write(&path, if earlier { b"the earlier build" } else { BUILD }).unwrap();
+        Ok(rigging_pinned_file::PinnedFile::new(path))
+    }
+}
+// Making a vessel can take minutes, and drydock can be upgraded in them.
+#[tokio::test]
+async fn a_launch_takes_the_agent_build_that_is_there_once_the_vessel_is_made() {
+    let launch = Harness::start_with(Upgraded(tempfile::tempdir().unwrap(), Default::default()));
+    tokio::time::timeout(Duration::from_secs(20), launch).await.expect("launched with the later build");
 }
 
 /// A client in the vessel using the agent's explicit proxy, as `HTTPS_PROXY`

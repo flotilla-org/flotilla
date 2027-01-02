@@ -2,15 +2,15 @@
 use crate::module::{Content, Result};
 use drydock_protocol::ProtocolError;
 use std::{ffi::OsStr, io};
-use tar::{Builder, EntryType, Header};
+use tar::{Builder, Header};
 
 const BLOCK: u64 = 512;
 
-/// A tar that holds `content` alone, as `name`. `header` is an empty one of the format to write.
+/// A tar that holds `content` alone, as `name`. `header` is one of the format to
+/// write, with its entry type.
 pub fn of_file(mut header: Header, name: &OsStr, mode: u32, content: Content) -> Result<Content> {
     header.set_size(content.length());
     header.set_mode(mode);
-    header.set_entry_type(EntryType::Regular);
     let mut before = Builder::new(Vec::new());
     // The builder writes the header, with an entry of its own for a long name. The file follows here.
     before
@@ -36,7 +36,6 @@ mod tests {
                 let mut same = header.clone();
                 same.set_size(length as u64);
                 same.set_mode(0o750);
-                same.set_entry_type(EntryType::Regular);
                 whole.append_data(&mut same, &name, &content[..]).unwrap();
                 let made = of_file(header.clone(), OsStr::new(&name), 0o750, content.into()).unwrap();
                 assert!(made.whole().await.unwrap() == whole.into_inner().unwrap(), "{name}: {length}");

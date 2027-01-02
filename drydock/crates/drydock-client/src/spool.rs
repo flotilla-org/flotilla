@@ -1,5 +1,5 @@
-//! A request's body, kept in an unnamed file on disk: it has all arrived before any of it is passed
-//! on, and it can be read again.
+//! A request's body, all of it arrived before any is passed on, and readable again: a small one in
+//! memory, a larger one in an unnamed file on disk.
 use crate::Error;
 use axum::body::{Body, HttpBody};
 use drydock_protocol::ProtocolError;
@@ -17,16 +17,26 @@ pub(crate) async fn whole(body: Body, limit: u64) -> Result<Content, Error> {
         return Err(refused());
     }
     let unkept = |error: io::Error| ProtocolError::unavailable(format!("the file could not be kept on disk: {error}"), None);
-    let file = spawn_blocking(unnamed).await.map_err(io::Error::from).flatten().map_err(unkept)?;
-    let (mut file, mut pieces, mut length) = (tokio::fs::File::from_std(file), body.into_data_stream(), 0);
+    let (mut pieces, mut start, mut length) = (body.into_data_stream(), Vec::new(), 0);
+    let mut file: Option<tokio::fs::File> = None;
     while let Some(piece) = pieces.next().await {
         let piece = piece.map_err(|_| refused())?;
         length += piece.len() as u64;
         if length > limit {
             return Err(refused());
         }
-        file.write_all(&piece).await.map_err(unkept)?;
+        if let Some(file) = &mut file {
+            file.write_all(&piece).await.map_err(unkept)?;
+        } else if start.len() + piece.len() <= PIECE {
+            start.extend_from_slice(&piece);
+        } else {
+            let made = spawn_blocking(unnamed).await.map_err(io::Error::from).flatten().map_err(unkept)?;
+            let file = file.insert(tokio::fs::File::from_std(made));
+            file.write_all(&std::mem::take(&mut start)).await.map_err(unkept)?;
+            file.write_all(&piece).await.map_err(unkept)?;
+        }
     }
+    let Some(mut file) = file else { return Ok(start.into()) };
     file.flush().await.map_err(unkept)?;
     Ok(Content::read_from(Arc::new(Spooled(Arc::new(file.into_std().await))), length))
 }
@@ -83,5 +93,7 @@ mod tests {
         for (body, limit) in [(pieces(false), length - 1), (pieces(true), length), (Body::from(bytes.clone()), length - 1)] {
             assert!(matches!(whole(body, limit).await, Err(Error::InvalidRequest(_))));
         }
+        let small = whole(Body::from_stream(stream::iter([io::Result::Ok("a"), Ok("b")])), 2).await.unwrap();
+        assert_eq!(small.bytes().unwrap(), "ab");
     }
 }

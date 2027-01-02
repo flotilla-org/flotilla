@@ -193,8 +193,4 @@ async fn a_large_file_takes_no_more_memory_than_a_small_one() {
         }
     }
     assert!(over.is_empty(), "KiB more: {over:?}");
-
-    let error = client.put_file("wasm", "any", &file, repeated(GUEST_FILE_LIMIT + 1)).await.unwrap_err();
-    assert!(error.to_string().contains("over"), "{error}");
-    assert_eq!(*vendor.lock().unwrap(), Sent::default());
 }

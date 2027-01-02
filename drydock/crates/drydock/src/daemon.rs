@@ -892,14 +892,18 @@ impl Daemon {
         // The provider declares whether its vessels run the agent; the module name does not.
         let agent = host.handle.status.borrow().providers.iter().any(|d| d.provider == provider && d.capabilities.agent);
         // Find the agent build for the prepared platform before creating anything.
-        let agent_build = if agent { Some(self.agent_build(&platform).await?) } else { None };
+        if agent {
+            self.agent_build(&platform).await?;
+        }
         let client = host.handle.client.credentialed(self.credential.clone());
         let request = self.chosen(provider, &request)?;
         let _reserved = self.fits(provider, &request).await?;
         let provisioned = self.invalidating(provider, client.provision(provider, &request).await).await?;
-        if let Some(build) = agent_build {
+        if agent {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
             let left = |error| ProvisionError::made(error, provider, &environment.id);
+            // Found again: an upgrade may have replaced it while the vessel was made.
+            let build = self.agent_build(&platform).await.map_err(left)?;
             self.bootstrap(&client, provider, &provisioned, &build).await.map_err(left)?;
             self.agent_ready(provider, environment, &platform, &build).await.map_err(left)?;
         }

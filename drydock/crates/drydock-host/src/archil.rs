@@ -645,7 +645,8 @@ impl Exec for Archil {
 }
 
 /// Archil's SDKs upload a file as a command fed through stdin: written beside
-/// the target, its mode set, then moved into place, parents made first. The
+/// the target, its mode set, then moved into place, parents made first. One
+/// that was cut off is not moved: its length is checked, which the SDKs do not. The
 /// temporary file is each upload's own (`mktemp`), so uploads of one path at
 /// once (two provisions of one label each putting the agent) never write one
 /// file: each moves a whole file into place, and the target is never a file
@@ -655,6 +656,7 @@ mkdir -p "$ARCHIL_FILE_PARENT"
 temp=$(mktemp "$ARCHIL_FILE_TEMPLATE")
 trap 'rm -f "$temp"' EXIT HUP INT TERM
 cat > "$temp"
+[ "$(wc -c < "$temp")" -eq "$ARCHIL_FILE_LENGTH" ] || { echo "$ARCHIL_FILE_TARGET did not arrive whole" >&2; exit 1; }
 chmod "$ARCHIL_FILE_MODE" "$temp"
 mv -f "$temp" "$ARCHIL_FILE_TARGET"
 trap - EXIT HUP INT TERM"#;
@@ -674,6 +676,7 @@ impl GuestFiles for Archil {
             ("ARCHIL_FILE_TARGET".to_owned(), file.path.clone()),
             ("ARCHIL_FILE_TEMPLATE".to_owned(), format!("{}/.{name}.drydock-upload.XXXXXX", parent.trim_end_matches('/'))),
             ("ARCHIL_FILE_MODE".to_owned(), format!("{:o}", file.mode)),
+            ("ARCHIL_FILE_LENGTH".to_owned(), content.length().to_string()),
         ]);
         let within = Duration::from_secs(self.settings.upload_seconds);
         self.command(id, UPLOAD, env, Some(content), within, c).await?.success(ARCHIL).map(drop)
@@ -1093,6 +1096,33 @@ mod tests {
     fn a_process_starts_as_root() {
         let sent = prost::Message::encode_to_vec(&wire::Start::as_root("id".into()));
         assert!(sent.ends_with(b"\x32\x04root"), "{sent:?}");
+    }
+
+    // A connection that is lost ends the upload's input as its end does.
+    #[cfg(unix)]
+    #[test]
+    fn an_upload_cut_off_is_not_put_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bin/tool");
+        let upload = |length: &str| {
+            let input = dir.path().join("input");
+            std::fs::write(&input, "whole").unwrap();
+            std::process::Command::new("sh")
+                .args(["-c", UPLOAD])
+                .env("ARCHIL_FILE_PARENT", target.parent().unwrap())
+                .env("ARCHIL_FILE_TARGET", &target)
+                .env("ARCHIL_FILE_TEMPLATE", dir.path().join("bin/.tool.XXXXXX"))
+                .env("ARCHIL_FILE_MODE", "750")
+                .env("ARCHIL_FILE_LENGTH", length)
+                .stdin(std::fs::File::open(input).unwrap())
+                .output()
+                .unwrap()
+        };
+        let cut = upload("6");
+        assert!(!cut.status.success() && String::from_utf8_lossy(&cut.stderr).contains("did not arrive whole"), "{cut:?}");
+        assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 0);
+        assert!(upload("5").status.success());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "whole");
     }
 
     // Archil sizes in whole vCPUs and MiB in its ranges, and takes no disk size.

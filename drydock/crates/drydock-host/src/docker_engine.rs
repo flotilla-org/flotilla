@@ -1226,7 +1226,9 @@ impl GuestFiles for DockerEngine {
             }
             return received.success(ENGINE).map(drop);
         }
-        let archive = kit::tar::of_file(tar::Header::new_gnu(), name, file.mode, content)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        let archive = kit::tar::of_file(header, name, file.mode, content)?;
         let mut url = self.container_url(id, &["archive"])?;
         url.query_pairs_mut().append_pair("path", parent);
         let deadline = Duration::from_secs(self.settings.upload_seconds);
