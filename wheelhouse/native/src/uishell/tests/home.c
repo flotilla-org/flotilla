@@ -113,7 +113,7 @@ state_home_phase(CmdLine *cmdline, UI_Theme *theme)
 
   //- With no fleet: what can be started here, and how to connect one.
   uishell_cmd("open_home", .window = window->id);
-  HomeWaitFor(home_says(parts.start, "Terminal") && home_says(parts.start, "Empty workspace"));
+  HomeWaitFor(home_says(parts.start, "a terminal") && home_says(parts.start, "an empty workspace"));
   StateCheck(home_says(parts.waiting, "Connect to your fleet") && home_says(parts.running, "Connect to your fleet"));
 
   //- Opening it again selects the one there is.

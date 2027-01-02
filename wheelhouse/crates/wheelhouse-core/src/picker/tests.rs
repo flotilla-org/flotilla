@@ -285,6 +285,22 @@ fn the_sentence_says_what_will_open_where_and_with_what() {
     );
 }
 
+#[test]
+fn a_choice_made_with_no_project_known_is_kept() {
+    let mut form = Form::new(&Origin::Outside, &Memory::default());
+    let answers = |form: &mut Form| {
+        while let Some(request) = form.wants() {
+            let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+            named_field(document["fields"].as_array_mut().unwrap(), "project")["value"] = Value::Null;
+            form.answered(request, Ok(&document.to_string()), &Memory::default());
+        }
+    };
+    answers(&mut form);
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    answers(&mut form);
+    assert_eq!(says(&form, "Model"), pair("opus", "your pick"));
+}
+
 /// The form once flotilla's answer about `talk` is changed by `change`.
 fn told(change: impl FnOnce(&mut Vec<Value>)) -> Form {
     let mut form = on("talk", &Memory::default());

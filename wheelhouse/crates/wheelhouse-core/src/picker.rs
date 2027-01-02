@@ -360,7 +360,7 @@ impl Form {
         let Some(workflows) = self.known.as_ref().and_then(Preview::workflows) else { return };
         let has = |name: &String| workflows.options.iter().any(|offer| offer.value == *name) || self.usual_workflow.as_ref() == Some(name);
         match &self.workflow {
-            Some(held) if has(held) && !self.unread => return,
+            Some(held) if has(held) && (!self.unread || self.project_name().is_none()) => return,
             Some(held) if has(held) => {}
             // It is gone: asked again without it, flotilla says its own.
             Some(_) => return self.go(self.project.clone(), None, memory),
