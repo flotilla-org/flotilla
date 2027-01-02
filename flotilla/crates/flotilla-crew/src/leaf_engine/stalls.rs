@@ -946,6 +946,7 @@ impl ReconcilerWake {
         if pass.is_empty() {
             return Ok(());
         }
+        tracing::debug!(%now, judged = ?pass.judged, due = ?pass.due, "the stall judge passes");
         let primitives = self.subscriptions.message_primitives();
         if let Some(wait) = primitives.delivery_wait(namespace).await? {
             // The designation's change judges them.

@@ -206,20 +206,20 @@ impl StallSchedule {
             let read: HashSet<&SessionKey> = self.readers.values().flatten().collect();
             self.readings.retain(|session, _| read.contains(session));
         }
-        let due: Vec<String> = self.due.iter().filter(|(_, at)| **at <= now).map(|(name, _)| name.clone()).collect();
+        let mut due: BTreeSet<String> = self.due.iter().filter(|(_, at)| **at <= now).map(|(name, _)| name.clone()).collect();
         for name in &due {
             self.due.remove(name);
         }
         let mut judged = std::mem::take(&mut self.changed);
-        judged.extend(due);
         for (name, sessions) in &mut self.session_due {
-            let due: Vec<SessionKey> = sessions.iter().filter(|(_, at)| **at <= now).map(|(session, _)| session.clone()).collect();
-            for session in due {
+            let come: Vec<SessionKey> = sessions.iter().filter(|(_, at)| **at <= now).map(|(session, _)| session.clone()).collect();
+            for session in come {
                 sessions.remove(&session);
                 self.readings.remove(&session);
-                judged.insert(name.clone());
+                due.insert(name.clone());
             }
         }
+        judged.extend(due.iter().cloned());
         self.session_due.retain(|_, sessions| !sessions.is_empty());
         let retry = self.retry.is_some_and(|at| at <= now);
         if retry {
@@ -228,7 +228,7 @@ impl StallSchedule {
         let first = judged.iter().filter(|name| self.seen.insert((*name).clone())).cloned().collect();
         let ended =
             judged.iter().filter(|name| held.get(name) == Some(&true) && self.ended_judged.insert((*name).clone())).cloned().collect();
-        Pass { judged, first, ended, charter: std::mem::take(&mut self.charter), retry }
+        Pass { judged, first, ended, charter: std::mem::take(&mut self.charter), retry, due }
     }
 
     /// Puts back what `pass` took and did not finish, for the next pass.
@@ -309,7 +309,7 @@ impl StallSchedule {
         self.readings = readings;
     }
 
-    /// What judging `name` found it waits on.
+    /// What judging `name` found it waits on: its deadlines in place of the last judgement's.
     pub(super) fn waits(&mut self, name: &str, waits: Waits) {
         for origin in waits.unheard {
             self.unheard.entry(origin).or_default().insert(name.to_owned());
@@ -317,9 +317,10 @@ impl StallSchedule {
         for convoy in waits.awaited {
             self.awaited.entry(convoy).or_default().insert(name.to_owned());
         }
-        if let Some(at) = waits.due {
-            self.due.insert(name.to_owned(), at);
-        }
+        match waits.due {
+            Some(at) => self.due.insert(name.to_owned(), at),
+            None => self.due.remove(name),
+        };
         if waits.sessions.is_empty() {
             self.session_due.remove(name);
         } else {
@@ -374,6 +375,8 @@ pub(super) struct Pass {
     pub(super) charter: Charter,
     /// Whether the namespace's own steps are retried.
     pub(super) retry: bool,
+    /// Those of the judged a deadline of theirs, or of one of their sessions, came for.
+    pub(super) due: BTreeSet<String>,
 }
 
 impl Pass {
@@ -436,6 +439,24 @@ mod tests {
         assert_eq!(schedule.take(&held, now).judged, names(&["a"]));
         assert_eq!(schedule.take(&held, now + chrono::Duration::seconds(5)).judged, names(&["b"]));
         assert_eq!(schedule.next_due(), None);
+    }
+
+    // Behaviour (#6242): a judgement that waits for no instant leaves none of an earlier one's, so a
+    // convoy is not judged at the time its launch had, once it has launched.
+    #[test]
+    fn a_judgement_replaces_the_deadline_of_the_one_before() {
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
+        let held_names = names(&["a"]);
+        let held = live(&held_names);
+        let mut schedule = StallSchedule::default();
+        schedule.take(&held, now);
+        let later = now + chrono::Duration::minutes(15);
+        schedule.waits("a", Waits { due: Some(later), ..Waits::default() });
+        schedule.changed(Some(&held_names));
+        assert_eq!(schedule.take(&held, now).judged, held_names);
+        schedule.waits("a", Waits::default());
+        assert_eq!(schedule.next_due(), None);
+        assert!(schedule.take(&held, later).is_empty());
     }
 
     #[test]
