@@ -19,6 +19,9 @@ launcher sends, on a Mac.
   the darkest or the brightest of the background. Text already below that on the
   part's solid color loses nothing more. So a dark card with gray text shows a
   dim background and hides a bright one.
+* A selected row is solid. Its color is worked out from what the sidebar comes to
+  over the darkest of the background in light, or the brightest in dark
+  (`uishell_fill_seen`), so it stands out wherever on the picture it is.
 * Terminals, menus, the Settings page and previews of other workspaces are solid. So is every part with See-through off, or where the system reduces
   transparency or increases contrast. Nothing is blurred on a software renderer,
   or where the person's glass is a tint or off.
