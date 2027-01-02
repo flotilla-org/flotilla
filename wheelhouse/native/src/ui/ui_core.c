@@ -913,13 +913,12 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
   {
     UI_InitStacks(ui_state);
     ui_state->root = &ui_nil_box;
-    ui_state->ctx_menu_touched_this_frame = 0;
     ui_state->is_animating = 0;
     ui_state->clipboard_copy_key = ui_key_zero();
     ui_state->last_build_box_count = ui_state->build_box_count;
     ui_state->build_box_count = 0;
     ui_state->tooltip_open = 0;
-    ui_state->ctx_menu_changed = 0;
+    for EachElement(i, ui_state->menus) { ui_state->menus[i].changed = ui_state->menus[i].touched = 0; }
     ui_state->first_popup_part = 0;
     ui_state->default_animation_rate = 1 - pow_f32(2, (-60.f * ui_state->animation_dt));
     ui_state->tooltip_can_overflow_window = 0;
@@ -1219,6 +1218,7 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
             {
               break;
             }
+            if(ui_menu_level_from_box(nav_root) >= 0) { ui_state->menu_pointer_leads = 0; }
           }
         }
         
@@ -1282,27 +1282,49 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_state->tooltip_root = ui_build_box_from_stringf(0, "###tooltip_%I64x", window.u64[0]);
   }
   
-  //- rjf: setup parent box for context menu
-  ui_state->ctx_menu_open = ui_state->next_ctx_menu_open;
-  ui_state->ctx_menu_anchor_key = ui_state->next_ctx_menu_anchor_key;
+  //- setup parent boxes for the open menus
+  // The top one first: of boxes that overlap, the first built is in front.
   {
-    UI_Box *anchor_box = ui_box_from_key(ui_state->ctx_menu_anchor_key);
-    if(!ui_box_is_nil(anchor_box))
+    B32 on_top = 1;
+    for(U32 i = UI_MENU_LEVELS; i-- > 0;)
     {
-      ui_state->ctx_menu_anchor_box_last_pos = anchor_box->rect.p0;
-    }
-    Vec2F32 anchor = add_2f32(ui_state->ctx_menu_anchor_box_last_pos, ui_state->ctx_menu_anchor_off);
-    UI_FixedX(anchor.x) UI_FixedY(anchor.y) UI_PrefWidth(ui_children_sum(1.f)) UI_PrefHeight(ui_children_sum(1.f))
-      UI_Focus(UI_FocusKind_On)
-      UI_Squish(0.1f-ui_state->ctx_menu_open_t*0.1f)
-      UI_Transparency(1-ui_state->ctx_menu_open_t)
-    {
-      ui_set_next_child_layout_axis(Axis2_Y);
-      ui_state->ctx_menu_root = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
-                                                          UI_BoxFlag_SquishAnchored|
-                                                          UI_BoxFlag_DrawDropShadow|
-                                                          (ui_state->ctx_menu_open*UI_BoxFlag_DefaultFocusNavY),
-                                                          "###ctx_menu_%I64x", window.u64[0]);
+      UI_Menu *menu = &ui_state->menus[i];
+      menu->open = menu->next_open;
+      menu->key = menu->next_key;
+      menu->anchor_key = menu->next_anchor_key;
+      if(i > 0 && !menu->open) { menu->root = &ui_nil_box; menu->open_t = 0; continue; }
+      UI_Box *anchor_box = ui_box_from_key(menu->anchor_key);
+      if(!ui_box_is_nil(anchor_box))
+      {
+        menu->anchor_last_pos = anchor_box->rect.p0;
+      }
+      Vec2F32 anchor = add_2f32(menu->anchor_last_pos, menu->anchor_off);
+      UI_FixedX(anchor.x) UI_FixedY(anchor.y) UI_PrefWidth(ui_children_sum(1.f)) UI_PrefHeight(ui_children_sum(1.f))
+        UI_Focus(on_top ? UI_FocusKind_On : UI_FocusKind_Off)
+        UI_Squish(0.1f-menu->open_t*0.1f)
+        UI_Transparency(1-menu->open_t)
+      {
+        ui_set_next_child_layout_axis(Axis2_Y);
+        menu->root = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
+                                               UI_BoxFlag_SquishAnchored|
+                                               UI_BoxFlag_DrawDropShadow|
+                                               (menu->open*UI_BoxFlag_DefaultFocusNavY),
+                                               "###ctx_menu_%I64x_%u", window.u64[0], i);
+      }
+      if(menu->opening)
+      {
+        menu->opening = 0;
+        menu->leftward = i > 0 && ui_state->menus[i-1].leftward;
+        menu->revealed_key = ui_key_zero();
+        // One that is opened again has the item last chosen in it.
+        if(i > 0)
+        {
+          menu->root->default_nav_focus_hot_key = menu->root->default_nav_focus_next_hot_key = ui_key_zero();
+          menu->root->default_nav_focus_active_key = menu->root->default_nav_focus_next_active_key = ui_key_zero();
+        }
+        menu->root->view_off = menu->root->view_off_target = v2f32(0, 0);
+      }
+      if(menu->open) { on_top = 0; }
     }
   }
   
@@ -1350,10 +1372,17 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     }
   }
   
-  //- rjf: escape -> close context menu
-  if(ui_any_ctx_menu_is_open() && ui_slot_press(UI_EventActionSlot_Cancel))
+  //- escape closes the top menu, and so does the left arrow if it is beside another
+  for(S32 top = ui_menu_top(ui_state); top >= 0; top = ui_menu_top(ui_state))
   {
-    ui_ctx_menu_close();
+    B32 close = ui_slot_press(UI_EventActionSlot_Cancel);
+    if(!close && top > 0 && ui_key_match(ui_state->menus[top].root->default_nav_focus_active_key, ui_key_zero()))
+    {
+      close = ui_menu_arrow(-1);
+    }
+    if(!close) { break; }
+    ui_menus_close_from(top);
+    ui_state->menu_pointer_leads = 0;
   }
 }
 
@@ -1391,32 +1420,11 @@ ui_end_build(void)
     }
   }
   
-  //- rjf: close ctx menu if untouched
-  if(!ui_state->ctx_menu_touched_this_frame)
+  //- close the menus nothing was built for
+  for EachElement(i, ui_state->menus)
   {
-    ui_ctx_menu_close();
-  }
-  
-  //- rjf: stick ctx menu to anchor
-  if(ui_state->ctx_menu_touched_this_frame && !ui_state->ctx_menu_changed)
-  {
-    UI_Box *anchor_box = ui_box_from_key(ui_state->ctx_menu_anchor_key);
-    if(!ui_box_is_nil(anchor_box))
-    {
-      Rng2F32 root_rect = ui_state->ctx_menu_root->rect;
-      Vec2F32 pos =
-      {
-        anchor_box->rect.x0 + ui_state->ctx_menu_anchor_off.x,
-        anchor_box->rect.y0 + ui_state->ctx_menu_anchor_off.y,
-      };
-      // Resolve upward placement after measuring all rows and menu padding.
-      if(ui_state->ctx_menu_anchor_above) { pos.y -= dim_2f32(root_rect).y; }
-      Vec2F32 shift = sub_2f32(pos, root_rect.p0);
-      Rng2F32 new_root_rect = shift_2f32(root_rect, shift);
-      ui_state->ctx_menu_root->fixed_position = new_root_rect.p0;
-      ui_state->ctx_menu_root->fixed_size = dim_2f32(new_root_rect);
-      ui_state->ctx_menu_root->rect = new_root_rect;
-    }
+    UI_Menu *menu = &ui_state->menus[i];
+    if(menu->open && !menu->touched && !menu->changed) { ui_menus_close_from((U32)i); break; }
   }
   
   //- rjf: anchor tooltips
@@ -1439,29 +1447,23 @@ ui_end_build(void)
   }
   
   //- rjf: ensure special floating roots are within screen bounds
-  UI_Box *floating_roots[] = {ui_state->tooltip_root, ui_state->ctx_menu_root};
-  B32 force_contain[] =
+  // Each menu after the one it is beside, whose place it takes its own from.
+  for(U64 idx = 0; idx < 1+UI_MENU_LEVELS; idx += 1)
   {
-    !ui_state->tooltip_can_overflow_window,
-    1,
-  };
-  for(U64 idx = 0; idx < ArrayCount(floating_roots); idx += 1)
-  {
-    UI_Box *root = floating_roots[idx];
+    UI_Menu *menu = idx > 0 ? &ui_state->menus[idx-1] : 0;
+    UI_Box *root = menu ? menu->root : ui_state->tooltip_root;
+    B32 force_contain = menu || !ui_state->tooltip_can_overflow_window;
     if(!ui_box_is_nil(root))
     {
-      Rng2F32 window_rect = wm_window_facts(ui_window())->client_rect;
-      // A menu in a popup window may reach past the window, to the screen's edges.
-      if(root == ui_state->ctx_menu_root && ui_state->ctx_menu_bounds.x1 > ui_state->ctx_menu_bounds.x0)
-      {
-        window_rect = ui_state->ctx_menu_bounds;
-      }
+      Rng2F32 window_rect = menu ? ui_menu_bounds() : wm_window_facts(ui_window())->client_rect;
+      if(menu) { ui_menu_fit(menu, dim_2f32(window_rect)); }
+      if(menu && menu->touched && !menu->changed) { ui_menu_stick(menu, window_rect); }
       if(root == ui_state->tooltip_root && ui_state->tooltip_bounds.x1 > ui_state->tooltip_bounds.x0)
       {
         window_rect = ui_state->tooltip_bounds;
       }
       Rng2F32 root_rect = root->rect;
-      if(root == ui_state->tooltip_root && force_contain[idx])
+      if(root == ui_state->tooltip_root && force_contain)
       {
         // Leave room for the card's outward border stroke. Its measured root
         // includes the card, so containment applies to the visible tooltip.
@@ -1499,19 +1501,19 @@ ui_end_build(void)
           { root_rect = shift_2f32(root_rect, v2f32(0, above-root_rect.y0)); }
         }
       }
-      U32 layer = root == ui_state->ctx_menu_root ? WM_PopupLayer_Menu : WM_PopupLayer_Tooltip;
-      UI_Key group = layer == WM_PopupLayer_Menu ? ui_state->ctx_menu_key : root->key;
+      U32 layer = menu ? WM_PopupLayer_Menu : WM_PopupLayer_Tooltip;
+      UI_Key group = menu ? menu->key : root->key;
       root_rect = shift_2f32(root_rect, ui_popup_offset(group, layer));
       Vec2F32 shift_down =
       {
-        -ClampBot(0, root_rect.x1 - window_rect.x1) * (force_contain[idx]),
-        -ClampBot(0, root_rect.y1 - window_rect.y1) * (force_contain[idx]),
+        -ClampBot(0, root_rect.x1 - window_rect.x1) * (force_contain),
+        -ClampBot(0, root_rect.y1 - window_rect.y1) * (force_contain),
       };
       Rng2F32 new_root_rect = shift_2f32(root_rect, shift_down);
       Vec2F32 shift_up =
       {
-        ClampBot(0, window_rect.x0 - new_root_rect.x0) * (force_contain[idx]),
-        ClampBot(0, window_rect.y0 - new_root_rect.y0) * (force_contain[idx]),
+        ClampBot(0, window_rect.x0 - new_root_rect.x0) * (force_contain),
+        ClampBot(0, window_rect.y0 - new_root_rect.y0) * (force_contain),
       };
       new_root_rect = shift_2f32(new_root_rect, shift_up);
       root->fixed_position = new_root_rect.p0;
@@ -1525,6 +1527,7 @@ ui_end_build(void)
         ui_layout_enforce_constraints__in_place(root, axis);
         ui_layout_position__in_place(root, axis);
       }
+      if(menu && menu->open) { ui_menu_reveal(menu); }
     }
   }
   
@@ -1600,11 +1603,14 @@ ui_end_build(void)
         }
       }
     }
-    ui_state->ctx_menu_open_t += ((F32)!!ui_state->ctx_menu_open - ui_state->ctx_menu_open_t) * ui_state->animation_info.menu_animation_rate;
-    ui_state->is_animating = (ui_state->is_animating || abs_f32((F32)!!ui_state->ctx_menu_open - ui_state->ctx_menu_open_t) > 0.01f);
-    if(ui_state->ctx_menu_open_t >= 0.99f && ui_state->ctx_menu_open)
+    for EachElement(i, ui_state->menus)
     {
-      ui_state->ctx_menu_open_t = 1.f;
+      UI_Menu *menu = &ui_state->menus[i];
+      F32 away = (F32)!!menu->open - menu->open_t;
+      menu->open_t += away*ui_state->animation_info.menu_animation_rate;
+      away = (F32)!!menu->open - menu->open_t;
+      ui_state->is_animating = (ui_state->is_animating || abs_f32(away) > 0.01f);
+      if(menu->open && menu->open_t >= 0.99f) { menu->open_t = 1.f; }
     }
     ui_state->tooltip_open_t += ((F32)!!ui_state->tooltip_open - ui_state->tooltip_open_t) * ui_state->animation_info.tooltip_animation_rate;
     ui_state->is_animating = (ui_state->is_animating || abs_f32((F32)!!ui_state->tooltip_open - ui_state->tooltip_open_t) > 0.01f);
@@ -1620,7 +1626,8 @@ ui_end_build(void)
       {
         // rjf: grab states informing animation
         B32 is_hot            = (ui_key_match(box->key, ui_state->hot_box_key) ||
-                                 ui_key_match(box->key, ui_state->drop_hot_box_key));
+                                 ui_key_match(box->key, ui_state->drop_hot_box_key) ||
+                                 ui_menu_opened_from(box->key));
         B32 is_active         = ui_key_match(box->key, ui_state->active_box_key[UI_MouseButtonKind_Left]);
         B32 is_disabled       = !!(box->flags & UI_BoxFlag_Disabled) && (box->first_disabled_build_index+2 < ui_state->build_index ||
                                                                          box->first_touched_build_index == box->first_disabled_build_index);
@@ -1722,11 +1729,12 @@ ui_end_build(void)
     }
   }
   
-  //- rjf: fall-through interact with context menu
-  if(ui_state->ctx_menu_open)
+  //- rjf: fall-through interact with the menus
+  for(U32 i = UI_MENU_LEVELS; i-- > 0;)
   {
-    ui_signal_from_box(ui_state->ctx_menu_root);
+    if(ui_state->menus[i].open) { ui_signal_from_box(ui_state->menus[i].root); }
   }
+  ui_menus_follow_pointer();
   
   //- rjf: close ctx menu if unconsumed clicks
   {
@@ -2265,69 +2273,342 @@ ui_tooltip_end(void)
 
 //- rjf: context menus
 
+internal S32
+ui_menu_top(UI_State *state)
+{
+  S32 top = -1;
+  for EachElement(i, state->menus) { if(state->menus[i].next_open) { top = (S32)i; } }
+  return top;
+}
+
+internal UI_Menu *
+ui_menu_from_key(UI_State *state, UI_Key key)
+{
+  for EachElement(i, state->menus)
+  {
+    if(state->menus[i].open && ui_key_match(state->menus[i].key, key)) { return &state->menus[i]; }
+  }
+  return 0;
+}
+
+// Whether a menu beside another was opened from the item `key`.
+internal B32
+ui_menu_opened_from(UI_Key key)
+{
+  for(U32 i = 1; i < UI_MENU_LEVELS; i += 1)
+  {
+    if(ui_state->menus[i].open && ui_key_match(ui_state->menus[i].anchor_key, key)) { return 1; }
+  }
+  return 0;
+}
+
+// Which menu `box` is in, or -1.
+internal S32
+ui_menu_level_from_box(UI_Box *box)
+{
+  for(UI_Box *b = box; !ui_box_is_nil(b); b = b->parent)
+  {
+    for EachElement(i, ui_state->menus) { if(b == ui_state->menus[i].root) { return (S32)i; } }
+  }
+  return -1;
+}
+
+internal B32
+ui_box_is_menu(UI_State *state, UI_Box *box)
+{
+  for EachElement(i, state->menus) { if(box == state->menus[i].root) { return 1; } }
+  return 0;
+}
+
+// Whether `pos` is on a menu in front of the one at `level`; -1 is the window.
+internal B32
+ui_menu_contains(UI_State *state, S32 level, Vec2F32 pos)
+{
+  for(S32 i = level+1; i < UI_MENU_LEVELS; i += 1)
+  {
+    if(state->menus[i].open && contains_2f32(state->menus[i].root->rect, pos)) { return 1; }
+  }
+  return 0;
+}
+
+// Whether the last build opened or closed a menu that no build has shown so:
+// a key would go to what had the keys before.
+internal B32
+ui_menus_unsettled(UI_State *state)
+{
+  for EachElement(i, state->menus)
+  {
+    if(state->menus[i].changed || !state->menus[i].open != !state->menus[i].next_open) { return 1; }
+  }
+  return 0;
+}
+
+internal void
+ui_menus_close_from(U32 level)
+{
+  for(U32 i = level; i < UI_MENU_LEVELS; i += 1) { ui_state->menus[i].next_open = 0; }
+}
+
+internal UI_Menu *
+ui_menu_open_at(U32 level, UI_Key key, UI_Key anchor_box_key, Vec2F32 anchor_off)
+{
+  ui_menus_close_from(level);
+  UI_Menu *menu = &ui_state->menus[level];
+  menu->next_open = 1;
+  menu->changed = 1;
+  menu->opening = 1;
+  menu->select_first = 0;
+  menu->open_t = 0;
+  menu->next_key = key;
+  menu->next_anchor_key = anchor_box_key;
+  menu->anchor_off = v2f32((F32)(int)anchor_off.x, (F32)(int)anchor_off.y);
+  menu->anchor_above = 0;
+  menu->anchor_last_pos = v2f32(0, 0);
+  return menu;
+}
+
 internal void
 ui_ctx_menu_open(UI_Key key, UI_Key anchor_box_key, Vec2F32 anchor_off)
 {
-  anchor_off.x = (F32)(int)anchor_off.x;
-  anchor_off.y = (F32)(int)anchor_off.y;
-  ui_state->next_ctx_menu_open = 1;
-  ui_state->ctx_menu_changed = 1;
-  ui_state->ctx_menu_open_t = 0;
-  ui_state->ctx_menu_key = key;
-  ui_state->next_ctx_menu_anchor_key = anchor_box_key;
-  ui_state->ctx_menu_anchor_off = anchor_off;
-  ui_state->ctx_menu_anchor_above = 0;
-  ui_state->ctx_menu_touched_this_frame = 1;
-  ui_state->ctx_menu_anchor_box_last_pos = v2f32(0, 0);
-  ui_state->ctx_menu_root->default_nav_focus_active_key = ui_key_zero();
-  ui_state->ctx_menu_root->default_nav_focus_next_active_key = ui_key_zero();
+  ui_menu_open_at(0, key, anchor_box_key, anchor_off);
 }
 
 internal void
 ui_ctx_menu_open_above(UI_Key key, UI_Key anchor_box_key)
 {
-  ui_ctx_menu_open(key, anchor_box_key, v2f32(0, 0));
-  ui_state->ctx_menu_anchor_above = 1;
+  ui_menu_open_at(0, key, anchor_box_key, v2f32(0, 0))->anchor_above = 1;
 }
 
 internal void
 ui_ctx_menu_close(void)
 {
-  ui_state->next_ctx_menu_open = 0;
+  ui_menus_close_from(0);
+}
+
+// Takes the next arrow along x if it points `direction`'s way.
+internal B32
+ui_menu_arrow(S32 direction)
+{
+  for(UI_Event *evt = 0; ui_next_event(&evt);)
+  {
+    if(evt->kind != UI_EventKind_Navigate || evt->delta_2s32.y != 0 || evt->delta_2s32.x*direction <= 0) { continue; }
+    ui_eat_event(evt);
+    return 1;
+  }
+  return 0;
+}
+
+// Makes an item of an open menu, whose signal this is, open the menu `key`
+// beside it: pointed at, pressed, or with its keys. `choose` opens it as a key
+// does. What is in it is built with UI_CtxMenu(key), after the item's menu.
+internal UI_Signal
+ui_submenu(UI_Signal item, UI_Key key, B32 choose)
+{
+  S32 level = ui_menu_level_from_box(item.box);
+  if(level < 0 || level+1 >= UI_MENU_LEVELS || item.box->flags & UI_BoxFlag_Disabled) { return item; }
+  UI_Menu *menu = &ui_state->menus[level+1];
+  B32 is_open = menu->next_open && ui_key_match(menu->next_key, key);
+  B32 focus_hot = item.box->flags & UI_BoxFlag_FocusHot && !(item.box->flags & UI_BoxFlag_FocusHotDisabled);
+  B32 by_key = choose || !!(item.f & UI_SignalFlag_KeyboardPressed);
+  if(!by_key && focus_hot && ui_menu_top(ui_state) == level) { by_key = ui_menu_arrow(+1); }
+  B32 by_pointer = !!(item.f & UI_SignalFlag_LeftPressed) || (ui_hovering(item) && ui_state->menu_pointer_leads);
+  if(!by_key && !by_pointer) { return item; }
+  if(!is_open)
+  {
+    ui_menu_open_at((U32)level+1, key, item.box->key, v2f32(0, 0));
+    ui_state->menus[level].root->default_nav_focus_next_hot_key = item.box->key;
+  }
+  if(by_key)
+  {
+    menu->select_first = 1;
+    ui_state->menu_pointer_leads = 0;
+  }
+  return item;
+}
+
+internal Rng2F32
+ui_menu_bounds(void)
+{
+  Rng2F32 bounds = ui_state->menu_bounds;
+  // A menu in a popup window may reach past the window, to the screen's edges.
+  return bounds.x1 > bounds.x0 ? bounds : wm_window_facts(ui_window())->client_rect;
+}
+
+// Scrolls a menu that is taller than `limit`, and cuts one that is wider.
+internal void
+ui_menu_fit(UI_Menu *menu, Vec2F32 limit)
+{
+  UI_Box *root = menu->root;
+  if(root->fixed_size.y > limit.y)
+  {
+    root->flags |= UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|UI_BoxFlag_AllowOverflowY;
+    root->pref_size[Axis2_Y] = ui_px(limit.y, 1);
+    root->fixed_size.y = limit.y;
+    root->rect.y1 = root->rect.y0+limit.y;
+  }
+  else { root->view_off.y = root->view_off_target.y = 0; }
+  if(root->fixed_size.x > limit.x)
+  {
+    root->pref_size[Axis2_X] = ui_px(limit.x, 1);
+    root->fixed_size.x = limit.x;
+    root->rect.x1 = root->rect.x0+limit.x;
+    for(UI_Box *item = root->first; !ui_box_is_nil(item); item = item->next)
+    {
+      if(item->fixed_size.x > limit.x) { item->pref_size[Axis2_X] = ui_px(limit.x, 1); }
+    }
+  }
+}
+
+// Puts a menu at its anchor: below it, above it, or for one opened from
+// another's item beside that menu, on the side with room for it.
+internal void
+ui_menu_stick(UI_Menu *menu, Rng2F32 bounds)
+{
+  UI_Box *root = menu->root;
+  UI_Box *anchor = ui_box_from_key(menu->anchor_key);
+  if(ui_box_is_nil(anchor)) { return; }
+  Vec2F32 size = dim_2f32(root->rect);
+  Vec2F32 pos = add_2f32(anchor->rect.p0, menu->anchor_off);
+  if(menu->anchor_above) { pos.y -= size.y; }
+  if(menu != ui_state->menus)
+  {
+    Rng2F32 from = menu[-1].root->rect;
+    F32 room[2] = {bounds.x1 - from.x1, from.x0 - bounds.x0};
+    B32 left = menu->leftward;
+    if(room[left] < size.x && (room[!left] >= size.x || room[!left] > room[left])) { left = !left; }
+    menu->leftward = left;
+    pos.x = left ? from.x0 - size.x : from.x1;
+    // Its first item level with the one it was opened from.
+    UI_Box *first = ui_menu_first_item(root);
+    if(!ui_box_is_nil(first)) { pos.y -= first->rect.y0 - root->rect.y0 + root->view_off.y; }
+  }
+  root->rect = shift_2f32(root->rect, sub_2f32(pos, root->rect.p0));
+}
+
+internal UI_Box *
+ui_menu_first_item(UI_Box *root)
+{
+  for(UI_Box *b = root->first; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
+  {
+    if(b->flags & UI_BoxFlag_Clickable && !(b->flags & UI_BoxFlag_FocusNavSkip)) { return b; }
+  }
+  return &ui_nil_box;
+}
+
+// Brings the item the keys are on into view.
+internal void
+ui_menu_reveal(UI_Menu *menu)
+{
+  UI_Box *root = menu->root;
+  if(menu->select_first)
+  {
+    menu->select_first = 0;
+    root->default_nav_focus_next_hot_key = ui_menu_first_item(root)->key;
+    ui_state->is_animating = 1;
+  }
+  UI_Key key = root->default_nav_focus_next_hot_key;
+  if(ui_key_match(key, menu->revealed_key)) { return; }
+  menu->revealed_key = key;
+  UI_Box *item = ui_box_from_key(key);
+  if(ui_box_is_nil(item) || !(root->flags & UI_BoxFlag_ViewScrollY)) { return; }
+  F32 y0 = item->rect.y0 - root->rect.y0 + floor_f32(root->view_off.y), y1 = y0 + dim_2f32(item->rect).y;
+  F32 shown = dim_2f32(root->rect).y, margin = Min(root->font_size, shown*0.25f);
+  root->view_off_target.y = Clamp(y1 + margin - shown, root->view_off_target.y, y0 - margin);
+  root->view_off_target.y = Clamp(0, root->view_off_target.y, ClampBot(0, root->view_bounds.y - shown));
+}
+
+// How long the pointer may stop, or come no nearer, on its way to a menu.
+#define UI_MENU_CROSSING_S 0.3f
+
+// Whether the pointer is on its way from an item to the menu it opened: inside
+// the triangle from where it left the item to that menu's near edge, and
+// getting nearer. Until it arrives the items it crosses don't take it.
+internal void
+ui_menus_track_pointer(void)
+{
+  Vec2F32 mouse = ui_state->mouse, last = ui_state->menu_pointer;
+  B32 moved = mouse.x != last.x || mouse.y != last.y;
+  ui_state->menu_pointer = mouse;
+  S32 top = ui_menu_top(ui_state);
+  if(top < 0) { ui_state->menu_pointer_leads = ui_state->menu_crossing = 0; return; }
+  if(moved) { ui_state->menu_pointer_leads = 1; }
+  UI_Menu *menu = &ui_state->menus[top];
+  Rng2F32 to = menu->root->rect;
+  if(top == 0 || ui_box_is_nil(menu->root) || contains_2f32(to, mouse)) { ui_state->menu_crossing = 0; return; }
+  if(contains_2f32(ui_box_from_key(menu->anchor_key)->rect, mouse))
+  {
+    ui_state->menu_crossing = 0;
+    ui_state->menu_crossing_from = mouse;
+    return;
+  }
+  B32 leaves_item = contains_2f32(ui_box_from_key(menu->anchor_key)->rect, last);
+  if(leaves_item) { ui_state->menu_crossing = 1; ui_state->menu_crossing_idle_s = 0; }
+  F32 edge = menu->leftward ? to.x1 : to.x0, nearer = 0;
+  // Before its first layout there is no telling where it is.
+  if(moved && to.x1 > to.x0)
+  {
+    Vec2F32 from = ui_state->menu_crossing_from;
+    F32 span = edge - from.x, along = span != 0 ? (mouse.x - from.x)/span : -1;
+    B32 inside = along >= 0 && along <= 1 && mouse.y >= from.y + along*(to.y0 - from.y) && mouse.y <= from.y + along*(to.y1 - from.y);
+    nearer = abs_f32(edge - last.x) - abs_f32(edge - mouse.x);
+    if(!inside || nearer < 0) { ui_state->menu_crossing = 0; }
+  }
+  if(!ui_state->menu_crossing) { return; }
+  ui_state->menu_crossing_idle_s = nearer > 0 ? 0 : ui_state->menu_crossing_idle_s + ui_state->animation_dt;
+  if(ui_state->menu_crossing_idle_s >= UI_MENU_CROSSING_S) { ui_state->menu_crossing = 0; }
+  // Nothing else may ask for the frames that end the wait.
+  ui_state->is_animating = 1;
+}
+
+// Closes the menus beside an item once the pointer is on another.
+internal void
+ui_menus_follow_pointer(void)
+{
+  if(!ui_state->menu_pointer_leads || ui_state->menu_crossing || !ui_state->menus[1].open) { return; }
+  UI_Box *hot = ui_box_from_key(ui_state->hot_box_key);
+  S32 level = ui_menu_level_from_box(hot);
+  if(level < 0 || level+1 >= UI_MENU_LEVELS || hot == ui_state->menus[level].root) { return; }
+  UI_Menu *menu = &ui_state->menus[level+1];
+  if(!menu->open || menu->changed) { return; }
+  for(UI_Box *b = hot; !ui_box_is_nil(b); b = b->parent) { if(ui_key_match(b->key, menu->anchor_key)) { return; } }
+  ui_menus_close_from((U32)level+1);
+  ui_state->menus[level].root->default_nav_focus_next_hot_key = ui_key_zero();
 }
 
 internal B32
 ui_begin_ctx_menu(UI_Key key)
 {
   ui_push_parent(ui_root_from_state(ui_state));
-  ui_push_parent(ui_state->ctx_menu_root);
+  UI_Menu *menu = ui_menu_from_key(ui_state, key);
+  UI_Box *root = menu ? menu->root : ui_state->menus[0].root;
+  ui_push_parent(root);
   ui_push_fill(0);
   ui_push_pref_width(ui_bottom_pref_width());
   ui_push_pref_height(ui_bottom_pref_height());
   ui_push_focus_hot(UI_FocusKind_Root);
   ui_push_focus_active(UI_FocusKind_Root);
   ui_push_tag(str8_lit("."));
-  B32 is_open = ui_key_match(key, ui_state->ctx_menu_key) && ui_state->ctx_menu_open;
+  B32 is_open = menu != 0;
   B32 compact = ui_state->ctx_menu_compact;
   ui_state->ctx_menu_compact = 0;
   ui_state->is_in_compact_ctx_menu = is_open && compact;
   if(is_open != 0) UI_TagF("floating")
   {
-    ui_state->ctx_menu_touched_this_frame = 1;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_RoundChildrenByParent;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBackgroundBlur;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBackground;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DisableFocusOverlay;
+    menu->touched = 1;
+    root->flags |= UI_BoxFlag_RoundChildrenByParent;
+    root->flags |= UI_BoxFlag_DrawBackgroundBlur;
+    root->flags |= UI_BoxFlag_DrawBackground;
+    root->flags |= UI_BoxFlag_DisableFocusOverlay;
     // Keyboard focus shows on the highlighted item, not as a ring round the menu.
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DisableFocusBorder;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBorder;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_Clip;
-    ui_state->ctx_menu_root->flags |= UI_BoxFlag_Clickable;
-    ui_state->ctx_menu_root->corner_radii[Corner_00] = ui_state->ctx_menu_root->corner_radii[Corner_01] = ui_state->ctx_menu_root->corner_radii[Corner_10] = ui_state->ctx_menu_root->corner_radii[Corner_11] = ui_top_font_size()*0.25f;
-    ui_state->ctx_menu_root->tags_key = ui_top_tags_key();
-    ui_state->ctx_menu_root->blur_size = ui_top_blur_size();
-    ui_state->ctx_menu_root->text_color = ui_color_from_name(str8_lit("text"));
-    ui_state->ctx_menu_root->background_color = ui_color_from_name(str8_lit("background"));
+    root->flags |= UI_BoxFlag_DisableFocusBorder;
+    root->flags |= UI_BoxFlag_DrawBorder;
+    root->flags |= UI_BoxFlag_Clip;
+    root->flags |= UI_BoxFlag_Clickable;
+    root->corner_radii[Corner_00] = root->corner_radii[Corner_01] = root->corner_radii[Corner_10] = root->corner_radii[Corner_11] = ui_top_font_size()*0.25f;
+    root->tags_key = ui_top_tags_key();
+    root->blur_size = ui_top_blur_size();
+    root->text_color = ui_color_from_name(str8_lit("text"));
+    root->background_color = ui_color_from_name(str8_lit("background"));
     // A compact menu's hairline has no width of its own, so the items set it.
     if(compact) UI_PrefWidth(ui_px(0, 0)) { ui_spacer(ui_px(3.f, 1.f)); }
     else { ui_spacer(ui_em(1.f, 1.f)); }
@@ -2359,13 +2640,13 @@ ui_end_ctx_menu(void)
 internal B32
 ui_ctx_menu_is_open(UI_Key key)
 {
-  return (ui_state->ctx_menu_open && ui_key_match(key, ui_state->ctx_menu_key));
+  return ui_menu_from_key(ui_state, key) != 0;
 }
 
 internal B32
 ui_any_ctx_menu_is_open(void)
 {
-  return ui_state->ctx_menu_open;
+  return ui_state->menus[0].open;
 }
 
 //- rjf: focus tree coloring
@@ -3292,7 +3573,7 @@ ui_pointed_at(UI_Box *box)
   if(ui_box_is_nil(box) || ui_state->pointer_carries || !contains_2f32(box->rect, mouse)) { return 0; }
   UI_Key holder = ui_state->pointer_holder, card = ui_hover_card_at(mouse);
   B32 under_card = !ui_key_match(card, ui_key_zero());
-  B32 under_menu = ui_state->ctx_menu_open && contains_2f32(ui_state->ctx_menu_root->rect, mouse);
+  S32 menu_level = -1;
   B32 on_holder = ui_key_match(holder, ui_state->external_key), was_pressed = 1;
   // Ancestors go by key: until `box` is built, the box its parent was may be
   // another's.
@@ -3305,10 +3586,10 @@ ui_pointed_at(UI_Box *box)
       was_pressed &= contains_2f32(b->rect, ui_state->drag_start_mouse);
     }
     under_card &= !ui_key_match(b->key, card);
-    under_menu &= b != ui_state->ctx_menu_root;
+    for(S32 i = 0; i < UI_MENU_LEVELS && menu_level < 0 && ui_state->menus[i].open; i += 1) { if(b == ui_state->menus[i].root) { menu_level = i; } }
     on_holder |= ui_key_match(b->key, holder);
   }
-  if(under_card || under_menu) { return 0; }
+  if(under_card || ui_menu_contains(ui_state, menu_level, mouse)) { return 0; }
   if(ui_key_match(holder, ui_key_zero()) || ui_box_has_holder(box)) { return 1; }
   // Something `box` is on was pressed: `box` has the pointer if it was over it.
   if(ui_state->pointer_is_pressed) { return on_holder && was_pressed; }
@@ -3373,30 +3654,13 @@ ui_signal_from_box(UI_Box *box)
   }
   
   //////////////////////////////
-  //- rjf: determine if we're under the context menu or not
+  //- determine which menu we're in, if any: those in front of it have the pointer
   //
-  B32 ctx_menu_is_ancestor = 0;
-  {
-    for(UI_Box *parent = box; !ui_box_is_nil(parent); parent = parent->parent)
-    {
-      if(parent == ui_state->ctx_menu_root)
-      {
-        ctx_menu_is_ancestor = 1;
-        break;
-      }
-    }
-  }
+  S32 menu_level = ui_state->menus[0].open ? ui_menu_level_from_box(box) : -1;
+  B32 menus_open = ui_state->menus[0].open;
   
-  //////////////////////////////
-  //- rjf: calculate blacklist rectangles
-  //
-  Rng2F32 blacklist_rect = {0};
-  if(!ctx_menu_is_ancestor && ui_state->ctx_menu_open)
-  {
-    blacklist_rect = ui_state->ctx_menu_root->rect;
-  }
-  
-  B32 mouse_is_blacklisted = contains_2f32(blacklist_rect, ui_state->mouse) ||
+  B32 mouse_is_blacklisted = (menus_open && ui_menu_contains(ui_state, menu_level, ui_state->mouse)) ||
+    (ui_state->menu_crossing && menu_level >= 0) ||
     ui_hover_card_blocks_pointer(box, ui_state->mouse);
 
   //////////////////////////////
@@ -3410,7 +3674,7 @@ ui_signal_from_box(UI_Box *box)
     
     //- rjf: unpack event
     Vec2F32 evt_mouse = evt->pos;
-    B32 evt_mouse_in_bounds = !contains_2f32(blacklist_rect, evt_mouse) && !ui_hover_card_blocks_pointer(box, evt_mouse) && contains_2f32(rect, evt_mouse);
+    B32 evt_mouse_in_bounds = !(menus_open && ui_menu_contains(ui_state, menu_level, evt_mouse)) && !ui_hover_card_blocks_pointer(box, evt_mouse) && contains_2f32(rect, evt_mouse);
     UI_MouseButtonKind evt_mouse_button_kind = (evt->key == WM_Key_LeftMouseButton   ? UI_MouseButtonKind_Left :
                                                 evt->key == WM_Key_MiddleMouseButton ? UI_MouseButtonKind_Middle :
                                                 evt->key == WM_Key_RightMouseButton  ? UI_MouseButtonKind_Right :
@@ -3484,7 +3748,7 @@ ui_signal_from_box(UI_Box *box)
     // scope retains a hot button. Otherwise build order can submit that
     // button before the field sees Enter. Open menus keep their own routing.
     B32 text_field_owns_accept = ui_text_field_focus() &&
-      !ui_state->ctx_menu_open && !ui_state->edit_owner_terminal &&
+      !menus_open && !ui_state->edit_owner_terminal &&
       ui_state->edit_owner_build+1 >= ui_state->build_index &&
       !ui_key_match(ui_state->edit_owner_key,ui_key_zero());
     //- rjf: focus is hot & keyboard click -> mark signal
@@ -3772,7 +4036,7 @@ ui_signal_from_box(UI_Box *box)
   //////////////////////////////
   //- rjf: clicking on something outside the context menu kills the context menu
   //
-  if(!ctx_menu_is_ancestor && sig.f & (UI_SignalFlag_LeftPressed|UI_SignalFlag_RightPressed|UI_SignalFlag_MiddlePressed))
+  if(menu_level < 0 && sig.f & (UI_SignalFlag_LeftPressed|UI_SignalFlag_RightPressed|UI_SignalFlag_MiddlePressed))
   {
     ui_ctx_menu_close();
   }

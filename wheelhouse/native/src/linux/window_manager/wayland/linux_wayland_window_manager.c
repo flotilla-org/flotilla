@@ -428,7 +428,7 @@ way_wm_pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, u
   {
     WAY_WM_Window *owner = way_wm_owner(w);
     owner->menu_press_serial = serial;
-    // The press sets next_ctx_menu_open. Its layout appears one build later.
+    // The press opens the menu (ui_ctx_menu_open). Its layout appears one build later.
     owner->menu_press_frames = 2;
   }
   WM_Event *e = way_wm_push_event(pressed ? WM_EventKind_Press : WM_EventKind_Release, w);
@@ -1340,6 +1340,10 @@ wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, 
   else
   {
     B32 first_show = !w->popup;
+    // A menu beside another comes under that one's grab: the protocol lets
+    // only a child of the grabbing popup take one of its own.
+    B32 menu_shown = 0;
+    for(WAY_WM_Window *p = owner->popup_top; p; p = p->popup_below) { menu_shown |= p != w && p->popup_layer == WM_PopupLayer_Menu; }
     way_wm_popup_unmap(w);
     while(owner->popup_top && owner->popup_top->popup_layer > w->popup_layer)
     {
@@ -1351,7 +1355,7 @@ wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, 
     w->popup_below = owner->popup_top;
     owner->popup_top = w;
     xdg_popup_add_listener(w->popup, &way_wm_popup_listener, w);
-    if(first_show && w->popup_layer == WM_PopupLayer_Menu && owner->menu_press_serial && s->seat)
+    if(first_show && !menu_shown && w->popup_layer == WM_PopupLayer_Menu && owner->menu_press_serial && s->seat)
     {
       xdg_popup_grab(w->popup, s->seat, owner->menu_press_serial);
       owner->menu_press_serial = 0;

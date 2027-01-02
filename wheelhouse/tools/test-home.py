@@ -215,6 +215,13 @@ class Home(ServedApp):
         self.keys_at_once('Down', 'Down', 'Return')
         self.until('the second layout, and the keys back in the strip', lambda: self.keyed() == 'Running, Layout')
 
+    def test_keys_right_after_return_go_to_the_menu_it_opens(self):
+        self.start(None, size=(1100, 800))
+        self.reading()
+        self.reach_layout()
+        self.keys_at_once('Return', 'Down', 'Down', 'Return')
+        self.until('the second layout, and the keys back in the strip', lambda: self.keyed() == 'Running, Layout')
+
     def test_an_arrow_after_return_leaves_what_return_chose(self):
         self.start(None, size=(1100, 800))
         self.reading()

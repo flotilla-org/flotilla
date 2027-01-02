@@ -2238,36 +2238,25 @@ uishell_sidebar_reveal_target(UIShell_SidebarState *state, U64 workspace_id)
 
 // Use the same occurrence as Reveal. Node labels belong to the placement,
 // not to the workspace title; the latter is only the unplaced fallback.
-internal String8
-uishell_sidebar_workspace_path(Arena *arena, UIShell_SidebarState *state,
-                               U64 workspace_id, String8 fallback, String8 *leaf_out)
+internal String8Array
+uishell_sidebar_workspace_path_parts(Arena *arena, UIShell_SidebarState *state, U64 workspace_id, String8 fallback)
 {
-  U64 target = uishell_sidebar_reveal_target(state, workspace_id);
-  if(leaf_out) { *leaf_out = fallback; }
-  if(target == WHEELHOUSE_NONE) { return push_str8_copy(arena, fallback); }
-  U64 count = uishell_sidebar_node_count(state);
-  U64 *path = push_array(arena, U64, count);
-  U64 length = 0;
-  for(U64 at = target; at != WHEELHOUSE_NONE && length < count;)
+  U64 target = state->core ? uishell_sidebar_reveal_target(state, workspace_id) : WHEELHOUSE_NONE;
+  U64 count = target == WHEELHOUSE_NONE ? 0 : uishell_sidebar_node_count(state);
+  String8Array result = {push_array(arena, String8, count+1), 0};
+  for(U64 at = target; at != WHEELHOUSE_NONE && at < count && result.count < count;)
   {
     UIShell_SidebarNode node = {0};
-    if(at >= count) { break; }
     // Sections, including ones someone made, and a section's only group
     // (which shows no header) aren't part of the path.
     UIShell_SidebarRole role = uishell_sidebar_node_at(state, at, &node);
-    if(!node.is_section && role != UIShell_SidebarRole_PassThrough) { path[length++] = at; }
+    String8 label = uishell_sidebar_string(node.label);
+    if(!node.is_section && role != UIShell_SidebarRole_PassThrough && label.size) { result.v[result.count++] = push_str8_copy(arena, label); }
     at = node.parent;
   }
-  String8 result = str8_zero();
-  for(U64 i = length; i > 0; i--)
-  {
-    UIShell_SidebarNode node = {0};
-    uishell_sidebar_node(state, path[i-1], &node);
-    String8 label = uishell_sidebar_string(node.label);
-    if(i == 1 && label.size && leaf_out) { *leaf_out = label; }
-    if(label.size) { result = result.size ? push_str8f(arena, "%S  ›  %S", result, label) : push_str8_copy(arena, label); }
-  }
-  return result.size ? result : push_str8_copy(arena, fallback);
+  for(U64 i = 0; i < result.count/2; i += 1) { Swap(String8, result.v[i], result.v[result.count-1-i]); }
+  if(result.count == 0) { result.v[result.count++] = push_str8_copy(arena, fallback); }
+  return result;
 }
 
 internal void
@@ -6454,21 +6443,18 @@ uishell_sidebar_diagnostics(CFG_Node *window)
       uishell_sidebar_node(state, reveal_target, &reveal_node) &&
       uishell_sidebar_node(state, reveal_node.parent, &reveal_parent) &&
       str8_match(uishell_sidebar_string(reveal_parent.entity.kind), str8_lit("project"), 0);
-    String8 leaf = str8_zero();
-    String8 path = uishell_sidebar_workspace_path(scratch.arena, state, created, str8_lit("Local fallback"), &leaf);
-    ok = ok && str8_match(path, str8_lit("Example project  ›  Example workspace"), 0) &&
-         str8_match(leaf, str8_lit("Example workspace"), 0);
+    String8Array path = uishell_sidebar_workspace_path_parts(scratch.arena, state, created, str8_lit("Local fallback"));
+    ok = ok && path.count == 2 && str8_match(path.v[0], str8_lit("Example project"), 0) && str8_match(path.v[1], str8_lit("Example workspace"), 0);
     // The same placement is chosen while its ancestor is collapsed, and an
     // unplaced workspace remains named without borrowing another path.
-    String8 unplaced = uishell_sidebar_workspace_path(scratch.arena, state, max_U64, str8_lit("Local fallback"), &leaf);
-    ok = ok && str8_match(unplaced, str8_lit("Local fallback"), 0) &&
-         str8_match(leaf, str8_lit("Local fallback"), 0);
+    String8Array unplaced = uishell_sidebar_workspace_path_parts(scratch.arena, state, max_U64, str8_lit("Local fallback"));
+    ok = ok && unplaced.count == 1 && str8_match(unplaced.v[0], str8_lit("Local fallback"), 0);
     error = 0;
     ok = ok && uishell_sidebar_intend(state, uishell_sidebar_toggle_intent(reveal_parent), &error);
     uishell_sidebar_result(state, ok, error);
     uishell_sidebar_refresh(state);
-    path = uishell_sidebar_workspace_path(scratch.arena, state, created, str8_lit("Local fallback"), 0);
-    ok = ok && str8_match(path, str8_lit("Example project  ›  Example workspace"), 0);
+    path = uishell_sidebar_workspace_path_parts(scratch.arena, state, created, str8_lit("Local fallback"));
+    ok = ok && path.count == 2 && str8_match(path.v[0], str8_lit("Example project"), 0) && str8_match(path.v[1], str8_lit("Example workspace"), 0);
     state->reveal_workspace_id = created;
     uishell_sidebar_expand_reveal(state);
     reveal_target = uishell_sidebar_reveal_target(state, created);
@@ -6532,8 +6518,8 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_effects(state, &split);
     uishell_sidebar_observe(state, &split);
-    path = uishell_sidebar_workspace_path(scratch.arena, state, created, str8_lit("Local fallback"), 0);
-    ok = ok && str8_match(path, str8_lit("Local fallback"), 0);
+    path = uishell_sidebar_workspace_path_parts(scratch.arena, state, created, str8_lit("Local fallback"));
+    ok = ok && path.count == 1 && str8_match(path.v[0], str8_lit("Local fallback"), 0);
     ok = ok && state->model.error_count > 0;
     B32 latent = 0;
     for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)

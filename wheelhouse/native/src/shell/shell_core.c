@@ -730,6 +730,13 @@ rd_user_setting(String8 name)
 }
 
 internal B32
+rd_user_setting_b32(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_cfg(name, rd_user_cfg());
+  return (B32)rd_setting_read(&query, WHEELHOUSE_SETTING_SWITCH).on;
+}
+
+internal B32
 rd_setting_b32_from_name(String8 name)
 {
   WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
@@ -2172,10 +2179,11 @@ rd_window_from_cfg(CFG_Node *cfg)
   return result;
 }
 
+// Whether keys go to the window's own controls or an open menu, not its content.
 internal B32
 rd_window_chrome_has_keys(RD_WindowState *ws)
 {
-  return ws->menu_bar_focused || ws->tool_strip_focused;
+  return ws->menu_bar_focused || ws->tool_strip_focused || (ws->ui && ws->ui->menus[0].open);
 }
 
 internal RD_WindowState *
@@ -8185,8 +8193,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
 internal RD_ChromeNiche
 rd_chrome_niche_host_is_title_bar(RD_ChromeNiche niche)
 {
-  return (niche == RD_ChromeNiche_TitleBarMenu ||
-          niche == RD_ChromeNiche_TitleBarLeading ||
+  return (niche == RD_ChromeNiche_TitleBarLeading ||
           niche == RD_ChromeNiche_TitleBarTrailing);
 }
 
@@ -8293,6 +8300,91 @@ internal UI_BOX_CUSTOM_DRAW(rd_workspace_detach_icon_draw)
   }
 }
 
+// The window with its sidebar at the left, filled while the sidebar is shown.
+internal UI_BOX_CUSTOM_DRAW(rd_sidebar_icon_draw)
+{
+  F32 unit = Max(1.f, floor_f32(box->font_size/12.f));
+  Vec2F32 origin = v2f32(floor_f32((box->rect.x0+box->rect.x1-12.f*unit)*0.5f),
+                         floor_f32((box->rect.y0+box->rect.y1-10.f*unit)*0.5f));
+  String8 color_tags[] = {str8_lit("weak"), str8_lit("text")};
+  Vec4F32 color = ui_color_from_tags_key_extras(box->tags_key, (String8Array){color_tags, ArrayCount(color_tags)});
+  B32 collapsed = user_data != 0;
+  Rng2F32 parts[] = {
+    r2f32p(0, 0, 12, 1), r2f32p(0, 9, 12, 10), r2f32p(0, 1, 1, 9), r2f32p(11, 1, 12, 9),
+    collapsed ? r2f32p(4, 1, 5, 9) : r2f32p(1, 1, 5, 9),
+  };
+  for EachElement(i, parts)
+  {
+    Rng2F32 r = parts[i];
+    dr_rect(r2f32p(origin.x+r.x0*unit, origin.y+r.y0*unit, origin.x+r.x1*unit, origin.y+r.y1*unit), color, 0, 0, 0);
+  }
+}
+
+// `parts`, outermost first, as one line no wider than `width` if that can be:
+// the parts between the first and the last shorten first, then the first, and
+// then parts go from the front. The last is whole; what still has no room for
+// it cuts its end.
+internal String8
+rd_path_fit(Arena *arena, FNT_Tag font, F32 size, String8Array parts, F32 width)
+{
+  String8 sep = str8_lit("  ›  "), cut = str8_lit("…");
+  if(parts.count == 0) { return str8_zero(); }
+  Temp scratch = scratch_begin(&arena, 1);
+  F32 sep_w = fnt_dim_from_tag_size_string(font, size, 0, 0, sep).x, cut_w = fnt_dim_from_tag_size_string(font, size, 0, 0, cut).x;
+  F32 *w = push_array(scratch.arena, F32, parts.count);
+  F32 total = sep_w*(parts.count-1);
+  for EachIndex(i, parts.count) { w[i] = fnt_dim_from_tag_size_string(font, size, 0, 0, parts.v[i]).x; total += w[i]; }
+  // Each round takes from a range of parts, down to a mark that they go on.
+  U64 last = parts.count-1;
+  Rng1U64 rounds[] = {r1u64(1, Max(1, last)), r1u64(0, Min(1, last))};
+  F32 *allowed = push_array(scratch.arena, F32, parts.count);
+  for EachIndex(i, parts.count) { allowed[i] = w[i]; }
+  for EachElement(r, rounds)
+  {
+    F32 rest = total;
+    for(U64 i = rounds[r].min; i < rounds[r].max; i += 1) { rest -= w[i]; }
+    F32 room = width - rest;
+    if(total <= width || rounds[r].max <= rounds[r].min) { continue; }
+    // The widest give first: what the narrow ones leave is shared again.
+    U64 left = rounds[r].max - rounds[r].min;
+    F32 share = room/left;
+    for(B32 again = 1; again && left > 0;)
+    {
+      again = 0;
+      F32 free_w = room;
+      U64 wide = 0;
+      for(U64 i = rounds[r].min; i < rounds[r].max; i += 1) { if(w[i] <= share) { free_w -= w[i]; } else { wide += 1; } }
+      F32 next = wide ? free_w/wide : share;
+      if(next > share+0.5f) { share = next; again = 1; }
+    }
+    total = rest;
+    for(U64 i = rounds[r].min; i < rounds[r].max; i += 1)
+    {
+      allowed[i] = Min(w[i], Max(share, Min(w[i], cut_w)));
+      total += allowed[i];
+    }
+  }
+  U64 first = 0;
+  for(; first < last && total > width; first += 1) { total -= allowed[first] + sep_w; }
+  String8List strs = {0};
+  for(U64 i = first; i < parts.count; i += 1)
+  {
+    String8 part = parts.v[i];
+    if(i != last && allowed[i] < w[i])
+    {
+      U64 keep = fnt_char_pos_from_tag_size_string_p(font, size, 0, 0, part, Max(0, allowed[i] - cut_w));
+      for(;keep > 0 && (fnt_dim_from_tag_size_string(font, size, 0, 0, str8_prefix(part, keep)).x > allowed[i] - cut_w ||
+                        (keep < part.size && (part.str[keep] & 0xC0) == 0x80)); keep -= 1) {}
+      part = push_str8f(scratch.arena, "%S%S", str8_skip_chop_whitespace(str8_prefix(part, keep)), cut);
+    }
+    if(i != first) { str8_list_push(scratch.arena, &strs, sep); }
+    str8_list_push(scratch.arena, &strs, part);
+  }
+  String8 result = str8_list_join(arena, &strs, 0);
+  scratch_end(scratch);
+  return result;
+}
+
 // The workspace whose name the title bar is editing in place (0: none).
 global CFG_ID rd_workspace_path_renaming;
 
@@ -8311,15 +8403,19 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
     uishell_sidebar_observe(sidebar, &split);
     uishell_sidebar_refresh(sidebar);
   }
-  String8 leaf = str8_lit("Workspace");
-  String8 path = workspace ? uishell_sidebar_workspace_path(scratch.arena, sidebar, workspace->id,
-                                                            workspace->display_name, &leaf) : leaf;
-  String8 display = path;
-  F32 available = width_px - 16.f;
-  B32 shortened = (workspace && fnt_dim_from_tag_size_string(rd_font_from_slot(RD_FontSlot_Main),
-                                                              ui_top_font_size(), 0, 0, path).x > available);
-  if(shortened)
-  { display = leaf; }
+  String8Array parts = {0};
+  if(workspace) { parts = uishell_sidebar_workspace_path_parts(scratch.arena, sidebar, workspace->id, workspace->display_name); }
+  else { parts.v = push_array(scratch.arena, String8, 1); parts.v[parts.count++] = str8_lit("Workspace"); }
+  if(rd_state->frame_replay.title_path.count) { parts = rd_state->frame_replay.title_path; }
+  // The box is as wide as what it says, so the rest of the bar moves the window.
+  FNT_Tag font = rd_font_from_slot(RD_FontSlot_Main);
+  F32 padding = 8.f, font_size = ui_top_font_size();
+  String8 path = rd_path_fit(scratch.arena, font, font_size, parts, inf32());
+  String8 display = rd_path_fit(scratch.arena, font, font_size, parts, width_px - 2*padding);
+  B32 shortened = !str8_match(path, display, 0);
+  F32 display_w = ceil_f32(fnt_dim_from_tag_size_string(font, font_size, 0, 0, display).x) + 2*padding;
+  shortened |= display_w > width_px;
+  ui_set_next_pref_width(ui_px(Min(width_px, rd_workspace_path_renaming ? Max(display_w, font_size*20.f) : display_w), 1.f));
   UI_Signal sig = {0};
   // The sidebar's name field: one at a time, so a sidebar rename ends this.
   B32 renaming = workspace && sidebar->core && rd_workspace_path_renaming == workspace->id &&
@@ -8327,14 +8423,14 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
   if(renaming)
   {
     U32 outcome = 0;
-    UI_HeightFill UI_TextPadding(8.f)
+    UI_HeightFill UI_TextPadding(padding)
     { sig = uishell_sidebar_name_field(sidebar, str8_lit("###workspace_path_rename"), &outcome); }
     String8 typed = str8_skip_chop_whitespace(str8(sidebar->rename_text, sidebar->rename_size));
     if(outcome == 1 && typed.size && !str8_match(typed, workspace->display_name, 0))
     { uishell_store_send_name(sidebar, cfg_node_from_id(workspace->id), str8_lit("label"), typed, 0, 0, 0); }
     if(outcome) { rd_workspace_path_renaming = 0; }
   }
-  else UI_TagF("weak") UI_HeightFill UI_TextPadding(8.f) UI_TextAlignment(UI_TextAlign_Left)
+  else UI_TagF("weak") UI_HeightFill UI_TextPadding(padding) UI_TextAlignment(UI_TextAlign_Left)
   {
     rd_workspace_path_renaming = 0;
     UI_Box *box = ui_build_box_from_string(UI_BoxFlag_DrawText|UI_BoxFlag_DisableTruncatedHover|UI_BoxFlag_Clickable,
@@ -8414,6 +8510,119 @@ rd_chrome_build_arrange(RD_WindowState *ws)
   return sig;
 }
 
+internal F32
+rd_app_menu_width(RD_AppMenuSpec *spec)
+{
+  FNT_Tag font = rd_font_from_slot(RD_FontSlot_Main);
+  F32 em = ui_top_font_size(), widest = em*20.f;
+  for EachIndex(i, spec->item_count)
+  {
+    if(spec->items[i].separator) { continue; }
+    widest = Max(widest, rd_cmd_spec_button_width(spec->items[i].command_name));
+  }
+  // Help has lines of its own (rd_app_menu_spec_content).
+  if(spec->item_count == 0) { widest = Max(em*24.f, fnt_dim_from_tag_size_string(font, em, 0, 0, str8_lit(BUILD_TITLE_STRING_LITERAL)).x + em*3.f); }
+  return ceil_f32(widest);
+}
+
+// An entry of the list of menus.
+internal UI_Signal
+rd_app_menu_entry(RD_AppMenuSpec *spec, UI_Key key)
+{
+  ui_set_next_child_layout_axis(Axis2_X);
+  ui_set_next_fastpath_codepoint(spec->codepoint);
+  UI_Box *box = ui_build_box_from_key(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects|
+                                      UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_Clickable, key);
+  UI_Parent(box) UI_HeightFill UI_Padding(ui_em(1.f, 1.f))
+  {
+    UI_PrefWidth(ui_text_dim(10, 1.f)) UI_Flags(UI_BoxFlag_DrawTextFastpathCodepoint) UI_FastpathCodepoint(box->fastpath_codepoint) { ui_label(spec->label); }
+    ui_spacer(ui_pct(1, 0));
+    UI_PrefWidth(ui_em(1.5f, 1.f)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak") UI_FastpathCodepoint(0)
+    { ui_label(rd_icon_kind_text_table[RD_IconKind_RightCaret]); }
+  }
+  return ui_signal_from_box(box);
+}
+
+// The main menus' list, each menu beside its entry, where the button has it
+// open. Apart from the button, whose bar has a style of its own.
+internal void
+rd_app_menus_ui(RD_WindowState *ws, UI_Key list_key)
+{
+  if(!ui_ctx_menu_is_open(list_key))
+  {
+    if(!ui_state->menus[0].next_open) { ws->menu_requested = 0; }
+    return;
+  }
+  RD_AppMenuSpecList menus = rd_app_menu_specs();
+  UI_CtxMenu(list_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(20.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+    for EachIndex(i, menus.count)
+  {
+    UI_Signal entry = rd_app_menu_entry(&menus.v[i], ui_key_from_stringf(list_key, "entry_%I64u", i));
+    ui_submenu(entry, ui_key_from_stringf(list_key, "menu_%I64u", i), ws->menu_requested == i+1);
+  }
+  ws->menu_requested = 0;
+  for EachIndex(i, menus.count)
+  {
+    UI_Key menu_key = ui_key_from_stringf(list_key, "menu_%I64u", i);
+    if(!ui_ctx_menu_is_open(menu_key)) { continue; }
+    UI_CtxMenu(menu_key) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_px(rd_app_menu_width(&menus.v[i]), 1)) UI_PrefHeight(ui_em(2.25f, 1))
+    { rd_app_menu_spec_content(&menus.v[i]); }
+  }
+}
+
+internal UI_Key
+rd_app_menus_list_key(UI_Key button)
+{
+  return ui_key_from_string(button, str8_lit("list"));
+}
+
+// The button for the main menus (docs/adr/0006-chrome-placement-system.md).
+internal UI_Signal
+rd_chrome_build_menu_button(RD_WindowState *ws)
+{
+  String8 name = str8_lit("###menu_button");
+  UI_Key key = ui_key_from_string(ui_active_seed_key(), name);
+  UI_Key list_key = rd_app_menus_list_key(key);
+  RD_AppMenuSpecList menus = rd_app_menu_specs();
+  B32 open = ui_ctx_menu_is_open(list_key);
+  UI_Signal sig = {0};
+  UI_TagF(open ? "" : "weak")
+  {
+    // Alt brings the keys to the button, whatever they were last on.
+    if(ws->menu_bar_focused && !ws->menu_button_had_keys)
+    {
+      ui_set_auto_focus_hot_key(key);
+      for(UI_Box *p = ui_top_parent(); !ui_box_is_nil(p); p = p->parent)
+      { if(p->flags & UI_BoxFlag_DefaultFocusNav) { p->default_nav_focus_hot_key = key; break; } }
+    }
+    ws->menu_button_had_keys = ws->menu_bar_focused;
+    sig = rd_icon_button(RD_IconKind_List, 0, name);
+  }
+  B32 ask = ui_pressed(sig);
+  B32 has_keys = sig.box->flags & UI_BoxFlag_FocusHot && !(sig.box->flags & UI_BoxFlag_FocusHotDisabled);
+  B32 alt = rd_setting_b32_from_name(str8_lit("focus_menu_bar_with_alt"));
+  for(UI_Event *evt = 0; !ask && !ui_any_ctx_menu_is_open() && ui_next_event(&evt);)
+  {
+    ask = has_keys && evt->kind == UI_EventKind_Navigate && evt->delta_2s32.y > 0;
+    for(U64 i = 0; i < menus.count && !ask; i += 1)
+    {
+      U32 letter = menus.v[i].codepoint;
+      B32 typed = ws->menu_bar_focused && evt->kind == UI_EventKind_Text && evt->string.size == 1 && evt->string.str[0] == letter;
+      B32 with_alt = alt && evt->kind == UI_EventKind_Press && evt->modifiers == WM_Modifier_Alt && evt->key == menus.v[i].key;
+      if(typed || with_alt) { ws->menu_requested = i+1; ask = 1; }
+    }
+    if(ask) { ui_eat_event(evt); }
+  }
+  if(ask && open) { ui_ctx_menu_close(); }
+  else if(ask) { ui_ctx_menu_open(list_key, sig.box->key, v2f32(0, dim_2f32(sig.box->rect).y)); }
+  if(ui_hovering(sig) && !ui_any_ctx_menu_is_open()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = sig.box->key;
+    ui_label(str8_lit("Menus"));
+  }
+  return sig;
+}
+
 internal UI_Signal
 rd_chrome_build_sidebar_collapse(CFG_Node *owner_cfg)
 {
@@ -8421,7 +8630,8 @@ rd_chrome_build_sidebar_collapse(CFG_Node *owner_cfg)
   UI_Signal sig = {0};
   UI_TagF(collapsed ? "" : "weak")
   {
-    sig = rd_icon_button(RD_IconKind_List, 0, str8_lit("###sidebar_collapse"));
+    sig = rd_icon_button(RD_IconKind_Null, 0, str8_lit("###sidebar_collapse"));
+    ui_box_equip_custom_draw(sig.box, rd_sidebar_icon_draw, collapsed ? sig.box : 0);
   }
   if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
@@ -8495,7 +8705,6 @@ rd_window_frame(void)
   B32 query_is_open       = (ws->query_is_active);
   if(!window_is_focused || popup_is_open)
   {
-    ws->menu_bar_key_held = 0;
   }
   ws->window_temporarily_focused_ipc = 0;
   ws->text_input_claimed = 0;
@@ -8773,13 +8982,14 @@ rd_window_frame(void)
         B32 popups = popups_enabled && (x11_popups || ws->popups_supported);
         Rng2F32 bounds = popups ? wm_window_popup_bounds(ws->os) : r2f32p(0, 0, 0, 0);
         if(x11_popups) { ws->popups_supported = bounds.x1 > bounds.x0; }
-        ui_state->ctx_menu_bounds = bounds;
+        ui_state->menu_bounds = bounds;
         ui_state->tooltip_bounds = bounds;
         ui_state->popup_bounds = bounds;
       }
       if(ws->touch_pointing) { ui_state->mouse = ws->touch_pointer; }
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
-      if(rd_state->frame_replay.inject_input) { ui_state->mouse = rd_state->frame_replay.mouse; }
+      if(rd_state->frame_replay.inject_input || rd_state->frame_replay.inject_pointer) { ui_state->mouse = rd_state->frame_replay.mouse; }
+      ui_menus_track_pointer();
       ui_push_font(rd_font_from_slot(RD_FontSlot_Main));
       ui_push_font_size(top_level_font_size);
       ui_push_text_padding(floor_f32(ui_top_font_size()*0.3f));
@@ -9539,15 +9749,9 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part top bar
     //
-    // tabs-in-title-bar (ADR-0006): gated on a free title-bar row (native menu)
-    // + dev toggle. when on, the top bar yields its middle band so the
-    // workspace's top-row tab strips render there; see the top-bar container
-    // flags below & the panel-area raise/insets further down.
-    // tabs in the title bar share the row with whatever menu form is present:
-    // the native menu bar (mac — row is free), the compact kebab (trailing
-    // niche), or the full owner-drawn menu bar (leading niche — tabs inset past
-    // it). overflow when the bar + tabs are both wide is a future concern.
-    B32 compact_menu_bar = rd_setting_b32_from_name(str8_lit("compact_menu_bar"));
+    // tabs-in-title-bar (ADR-0006): when on, the top bar yields its middle band
+    // so the workspace's top-row tab strips render there; see the top-bar
+    // container flags below & the panel-area raise/insets further down.
     B32 tabs_in_title_bar = rd_setting_b32_from_name(str8_lit("tabs_in_title_bar"));
     ProfScope("build top bar")
     {
@@ -9557,7 +9761,7 @@ rd_window_frame(void)
       // window's rounded corner.
       F32 title_bar_corner_em = draw_custom_title_bar_controls ? 0.f : 0.75f;
       F32 native_title_bar_left_padding = wm_window_facts(ws->os)->title_bar_left_padding;
-      B32 draw_self_menu_bar = !wm_application_menu_bar_is_native();
+      B32 has_menu_button = !wm_application_menu_bar_is_native();
 
       //- rjf: chrome placement resolution (ADR-0006). resolves the title-bar &
       // sidebar-action chrome elements into niches, stored on ws so both the
@@ -9567,60 +9771,29 @@ rd_window_frame(void)
       // shedding an element early rather than overlapping.
       {
         F32 font_size = ui_top_font_size();
-        FNT_Tag ui_font  = rd_font_from_slot(RD_FontSlot_Main);
         F32 bar_h = dim_2f32(top_bar_rect).y;
-        F32 icon_button_w = font_size*2.25f; // flat icon buttons (new-workspace, overview)
-        // Place the breadcrumb's right edge at the sidebar divider, after the
-        // one leading button (sidebar collapse; new-workspace lives in the
-        // sidebar). Keep a small readable slot when the sidebar is collapsed
-        // or very narrow.
-        F32 leading = (native_title_bar_left_padding > 0 ? native_title_bar_left_padding : bar_h);
-        F32 sidebar_right = content_rect.x0 + uishell_controlled_split_control_width_px(&root_controlled_split, content_rect);
-        workspace_path_w = Max(font_size*8.f,
-          floor_f32(sidebar_right - top_bar_rect.x0 - leading - icon_button_w));
-
-        // menu bar: compact = a single kebab button; full = sum of menu-title
-        // button widths. each button is sized by ui_text_dim(20,1), which
-        // resolves to 20 + text_size + text_padding*2 (see UI_SizeKind_TextContent
-        // in ui_core.c) — match that exactly so the tabs-in-title-bar leading
-        // inset clears the bar (text_padding was previously omitted, so the
-        // estimate ran short and tabs drew under the menu).
-        F32 menu_button_pad = 20.f + ui_top_text_padding()*2.f;
-        F32 menu_w = 0;
-        if(compact_menu_bar)
-        {
-          menu_w = icon_button_w;
-        }
-        else
-        {
-          RD_AppMenuSpecList app_menus = rd_app_menu_specs();
-          for(U64 idx = 0; idx < app_menus.count; idx += 1)
-          {
-            menu_w += fnt_dim_from_tag_size_string(ui_font, font_size, 0, 0, app_menus.v[idx].label).x;
-            menu_w += menu_button_pad;
-          }
-        }
+        F32 icon_button_w = font_size*2.25f; // flat icon buttons
+        F32 leading = native_title_bar_left_padding > 0 ? native_title_bar_left_padding : font_size*0.5f;
+        // What the title keeps while the buttons find their places. It gets
+        // what they leave, below.
+        workspace_path_w = font_size*8.f;
 
         // available title-bar width = bar width minus the platform-reserved ends
         // (leading traffic-lights / app icon, trailing window controls) & a margin
         F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : font_size*title_bar_corner_em);
         F32 title_bar_budget = dim_2f32(top_bar_rect).x - leading - trailing - font_size*2.f;
 
-        // elements & chains. the menu hides when it doesn't fit; the action
-        // buttons relocate to the sidebar action row instead (never hidden).
-        // priority = shed order when the title bar overflows (lowest first):
-        // overview & new-workspace relocate, then menu hides.
+        // elements & chains. the action buttons relocate to the sidebar action
+        // row when they don't fit (never hidden).
+        // priority = shed order when the title bar overflows (lowest first).
         RD_ChromeElement chrome_elements[RD_ChromeElementKind_COUNT];
         U64 chrome_element_count = 0;
-        if(draw_self_menu_bar)
+        // The menus are always within reach, so their button never goes.
+        ws->chrome_niche[RD_ChromeElementKind_Menu] = RD_ChromeNiche_Hidden;
+        if(has_menu_button)
         {
           chrome_elements[chrome_element_count++] = (RD_ChromeElement){
-            RD_ChromeElementKind_Menu, menu_w, 3,
-            {RD_ChromeNiche_TitleBarMenu, RD_ChromeNiche_Hidden}, 2};
-        }
-        else
-        {
-          ws->chrome_niche[RD_ChromeElementKind_Menu] = RD_ChromeNiche_Hidden; // native menu bar
+            RD_ChromeElementKind_Menu, icon_button_w, 5, {RD_ChromeNiche_TitleBarLeading}, 1};
         }
         // sidebar-collapse lives only in the title bar — it can't sit in a
         // collapsed sidebar — & is the stickiest element (sheds last). its chain
@@ -9662,24 +9835,27 @@ rd_window_frame(void)
         rd_chrome_resolve(chrome_elements, chrome_element_count, title_bar_budget, ws->chrome_niche);
 
         // pixel extent actually occupied at each end of the title bar, for the
-        // tabs-in-title-bar inset (below): leading = decorations/icon + leading
-        // buttons; trailing = trailing buttons + window controls. a small gap keeps tabs off the buttons.
+        // title and the tabs-in-title-bar inset (below). a small gap keeps
+        // them off the buttons.
         F32 gap = font_size*0.5f;
-        ws->chrome_leading_px = leading +
-          (ws->chrome_niche[RD_ChromeElementKind_SidebarCollapse] == RD_ChromeNiche_TitleBarLeading ? icon_button_w : 0) +
-          (ws->chrome_niche[RD_ChromeElementKind_WorkspacePath]    == RD_ChromeNiche_TitleBarLeading ? workspace_path_w : 0) +
-          // the full (owner-drawn) menu bar sits in the leading area; tabs inset past it
-          (!compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? menu_w : 0) +
-          gap;
+        ws->chrome_leading_px = leading + icon_button_w + (has_menu_button ? icon_button_w : 0);
         ws->chrome_trailing_px = trailing +
           (ws->chrome_niche[RD_ChromeElementKind_OverviewToggle]  == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
           (ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
-          count_w + icon_button_w +
-          // the compact (kebab) menu renders as the rightmost trailing element
-          (compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? icon_button_w : 0) +
-          gap;
+          count_w + icon_button_w + gap;
+        if(ws->chrome_niche[RD_ChromeElementKind_WorkspacePath] == RD_ChromeNiche_TitleBarLeading)
+        {
+          // Up to the tabs, which start where the workspace does, or to the
+          // trailing buttons.
+          F32 end = dim_2f32(top_bar_rect).x - ws->chrome_trailing_px;
+          if(tabs_in_title_bar) { end = Min(end, uishell_controlled_split_workspace_rect(&root_controlled_split, content_rect).x0 - gap - top_bar_rect.x0); }
+          workspace_path_w = Max(workspace_path_w, floor_f32(end - ws->chrome_leading_px));
+          ws->chrome_leading_px += workspace_path_w;
+        }
+        ws->chrome_leading_px += gap;
       }
 
+      if(rd_state->frame_replay.build_window) { rd_state->frame_replay.build_window(ws); }
       wm_window_clear_custom_border_data(ws->os);
       wm_window_push_custom_edges(ws->os, window_edge_px);
       wm_window_push_custom_title_bar(ws->os, dim_2f32(top_bar_rect).y);
@@ -9691,7 +9867,7 @@ rd_window_frame(void)
         // reverse-order draw puts the (earlier-built) top bar on top, so drop its
         // background/border/click-capture and keep only the end-zone clusters.
         // window drag in the bare band rides the WM custom title bar.
-        UI_BoxFlags top_bar_flags = UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay;
+        UI_BoxFlags top_bar_flags = UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNavX|UI_BoxFlag_DisableFocusOverlay;
         if(!tabs_in_title_bar) { top_bar_flags |= UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|(on_ground ? 0 : UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow); }
         ui_set_next_child_layout_axis(Axis2_Y);
         // Its border is the line under the bar; where the OS rounds the window
@@ -9702,36 +9878,18 @@ rd_window_frame(void)
         UI_Box *top_bar_pane = ui_build_box_from_string(top_bar_flags, str8_lit("###top_bar"));
         UI_Parent(top_bar_pane) UI_PrefWidth(ui_pct(1, 0)) UI_WidthFill UI_Row UI_Focus(UI_FocusKind_Null)
       {
-        UI_Key menu_bar_group_key = ui_key_from_string(ui_key_zero(), str8_lit("###top_bar_group"));
         MemoryZeroArray(ui_top_parent()->parent->corner_radii);
         
         //- rjf: left column
         // As wide as what it holds, which the chrome resolution fits to the
-        // bar: the right column fills the rest. Filling half each would clip
-        // the menus at the bar's middle in a narrow window.
+        // bar: the right column fills the rest.
         {
           ui_set_next_flags(UI_BoxFlag_Clip|UI_BoxFlag_ViewScrollX|UI_BoxFlag_ViewClamp);
           ui_set_next_min_width(native_title_bar_left_padding);
           ui_set_next_pref_width(ui_children_sum(1));
           UI_NamedRow(str8_lit("###menu_bar"))
           {
-            //- rjf: icon
-            if(native_title_bar_left_padding > 0)
-            {
-              ui_spacer(ui_px(native_title_bar_left_padding, 1));
-            }
-            else UI_Padding(ui_em(0.5f, 1.f))
-            {
-              UI_PrefWidth(ui_px(dim_2f32(top_bar_rect).y - ui_top_font_size()*0.8f, 1.f))
-                UI_Column
-                UI_Padding(ui_em(0.4f, 1.f))
-                UI_HeightFill
-              {
-                R_Handle texture = rd_state->icon_texture;
-                Vec2S32 texture_dim = r_size_from_tex2d(texture);
-                ui_image(texture, R_Tex2DSampleKind_Linear, r2f32p(0, 0, texture_dim.x, texture_dim.y), v4f32(1, 1, 1, 1), 0, str8_lit(""));
-              }
-            }
+            ui_spacer(native_title_bar_left_padding > 0 ? ui_px(native_title_bar_left_padding, 1) : ui_em(0.5f, 1));
 
             //- rjf: leading buttons ("a") niche — elements resolved here (ADR-0006)
             if(ws->chrome_niche[RD_ChromeElementKind_SidebarCollapse] == RD_ChromeNiche_TitleBarLeading)
@@ -9740,116 +9898,20 @@ rd_window_frame(void)
               UI_Signal sig = rd_chrome_build_sidebar_collapse(root_controlled_split.owner_cfg);
               wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
+            if(ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarLeading)
+            {
+              UI_Signal sig = {0};
+              UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
+              { sig = rd_chrome_build_menu_button(ws); }
+              rd_app_menus_ui(ws, rd_app_menus_list_key(sig.box->key));
+              wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
+            }
             if(ws->chrome_niche[RD_ChromeElementKind_WorkspacePath] == RD_ChromeNiche_TitleBarLeading)
-              UI_PrefWidth(ui_px(workspace_path_w, 1.f)) UI_HeightFill
+              UI_HeightFill
             {
               UI_Signal sig = rd_chrome_build_workspace_path(root_controlled_split.owner_cfg, workspace_path_w);
               wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
-            //- menu items (full bar)
-            if(ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu && !compact_menu_bar)
-            {
-              ui_set_next_flags(UI_BoxFlag_DrawBackground);
-              UI_PrefWidth(ui_children_sum(1)) UI_Row UI_PrefWidth(ui_text_dim(20, 1)) UI_GroupKey(menu_bar_group_key)
-              {
-                RD_AppMenuSpecList app_menus = rd_app_menu_specs();
-                UI_Key menu_keys[16] = {0};
-                Assert(app_menus.count <= ArrayCount(menu_keys));
-                for(U64 menu_idx = 0; menu_idx < app_menus.count; menu_idx += 1)
-                {
-                  RD_AppMenuSpec *spec = &app_menus.v[menu_idx];
-                  UI_Key menu_key = ui_key_from_stringf(ui_key_zero(), "_app_menu_%I64u_%S_", menu_idx, spec->label);
-                  menu_keys[menu_idx] = menu_key;
-                  UI_CtxMenu(menu_key) UI_PrefWidth(ui_em(50.f, 1.f)) UI_TagF("implicit")
-                  {
-                    rd_app_menu_spec_content(spec);
-                  }
-                }
-                
-                // rjf: buttons
-                UI_TextAlignment(UI_TextAlign_Center) UI_HeightFill
-                {
-                  // rjf: determine if one of the menus is already open
-                  B32 menu_open = 0;
-                  U64 open_menu_idx = 0;
-                  for(U64 idx = 0; idx < app_menus.count; idx += 1)
-                  {
-                    if(ui_ctx_menu_is_open(menu_keys[idx]))
-                    {
-                      menu_open = 1;
-                      open_menu_idx = idx;
-                      break;
-                    }
-                  }
-                  
-                  // rjf: navigate between menus
-                  U64 open_menu_idx_prime = open_menu_idx;
-                  if(menu_open && ws->menu_bar_focused && window_is_focused)
-                  {
-                    for(UI_Event *evt = 0; ui_next_event(&evt);)
-                    {
-                      B32 taken = 0;
-                      if(evt->delta_2s32.x > 0)
-                      {
-                        taken = 1;
-                        open_menu_idx_prime += 1;
-                        open_menu_idx_prime = open_menu_idx_prime%app_menus.count;
-                      }
-                      if(evt->delta_2s32.x < 0)
-                      {
-                        taken = 1;
-                        open_menu_idx_prime = open_menu_idx_prime > 0 ? open_menu_idx_prime-1 : (app_menus.count-1);
-                      }
-                      if(taken)
-                      {
-                        ui_eat_event(evt);
-                      }
-                    }
-                  }
-                  
-                  // rjf: make ui
-                  UI_TagF("implicit")
-                    UI_VisualMargin(ui_top_font_size()*0.45f)
-                    UI_CornerRadius(ui_top_font_size()*0.5f)
-                    for(U64 idx = 0; idx < app_menus.count; idx += 1)
-                  {
-                    RD_AppMenuSpec *spec = &app_menus.v[idx];
-                    ui_set_next_fastpath_codepoint(spec->codepoint);
-                    B32 alt_fastpath_key = 0;
-                    if(rd_setting_b32_from_name(str8_lit("focus_menu_bar_with_alt")) && ui_key_press(WM_Modifier_Alt, spec->key))
-                    {
-                      alt_fastpath_key = 1;
-                    }
-                    if((ws->menu_bar_key_held || ws->menu_bar_focused) && !ui_any_ctx_menu_is_open())
-                    {
-                      ui_set_next_flags(UI_BoxFlag_DrawTextFastpathCodepoint);
-                    }
-                    UI_Signal sig = {0};
-                    UI_TagF(!ui_ctx_menu_is_open(menu_keys[idx]) ? "weak" : "") { sig = rd_menu_bar_button(spec->label); }
-                    wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
-                    if(menu_open)
-                    {
-                      if((ui_hovering(sig) && !ui_ctx_menu_is_open(menu_keys[idx])) || (open_menu_idx_prime == idx && open_menu_idx_prime != open_menu_idx))
-                      {
-                        ui_ctx_menu_open(menu_keys[idx], sig.box->key, v2f32(0, sig.box->rect.y1-sig.box->rect.y0));
-                      }
-                    }
-                    else if(ui_pressed(sig) || alt_fastpath_key)
-                    {
-                      if(ui_ctx_menu_is_open(menu_keys[idx]))
-                      {
-                        ui_ctx_menu_close();
-                      }
-                      else
-                      {
-                        ui_ctx_menu_open(menu_keys[idx], sig.box->key, v2f32(0, sig.box->rect.y1-sig.box->rect.y0));
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
           }
         }
         
@@ -9895,63 +9957,6 @@ rd_window_frame(void)
           {
             UI_Signal sig = rd_chrome_build_arrange(ws);
             wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
-          }
-
-          // rjf: compact (kebab) app menu — rightmost shell chrome element. one
-          // button opening a single drop-down that stacks every app menu as a
-          // section (the UI has one ctx-menu slot, so it's flat, not nested).
-          // composed from three drawn dots (the icon font has no kebab glyph).
-          if(ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu && compact_menu_bar)
-          {
-            UI_Key kebab_key = ui_key_from_string(ui_key_zero(), str8_lit("###app_menu_kebab"));
-            UI_CtxMenu(kebab_key) UI_PrefWidth(ui_em(50.f, 1.f)) UI_TagF("implicit")
-            {
-              RD_AppMenuSpecList app_menus = rd_app_menu_specs();
-              for(U64 menu_idx = 0; menu_idx < app_menus.count; menu_idx += 1)
-              {
-                RD_AppMenuSpec *spec = &app_menus.v[menu_idx];
-                if(menu_idx != 0) { ui_spacer(ui_em(0.5f, 1.f)); }
-                UI_TagF("weak") UI_TextAlignment(UI_TextAlign_Left) ui_label(spec->label);
-                rd_app_menu_spec_content(spec);
-              }
-            }
-            UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
-            {
-              ui_set_next_child_layout_axis(Axis2_Y);
-              UI_Box *kebab_box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
-                                                           UI_BoxFlag_DrawBackground|
-                                                           UI_BoxFlag_DrawHotEffects|
-                                                           UI_BoxFlag_DrawActiveEffects,
-                                                           "###app_menu_kebab_button");
-              UI_Parent(kebab_box)
-              {
-                F32 dot = floor_f32(ui_top_font_size()*0.24f);
-                F32 gap = floor_f32(ui_top_font_size()*0.2f);
-                Vec4F32 dot_color = ui_color_from_name(str8_lit("text"));
-                ui_spacer(ui_pct(1, 0));
-                for(S32 dot_idx = 0; dot_idx < 3; dot_idx += 1)
-                {
-                  if(dot_idx != 0) { ui_spacer(ui_px(gap, 1.f)); }
-                  UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(dot, 1.f)) UI_Row
-                  {
-                    ui_spacer(ui_pct(1, 0));
-                    ui_set_next_pref_width(ui_px(dot, 1.f));
-                    ui_set_next_pref_height(ui_px(dot, 1.f));
-                    ui_set_next_background_color(dot_color);
-                    UI_CornerRadius(dot*0.5f) ui_build_box_from_stringf(UI_BoxFlag_DrawBackground, "###kebab_dot_%i", dot_idx);
-                    ui_spacer(ui_pct(1, 0));
-                  }
-                }
-                ui_spacer(ui_pct(1, 0));
-              }
-              UI_Signal sig = ui_signal_from_box(kebab_box);
-              wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
-              if(ui_pressed(sig))
-              {
-                if(ui_ctx_menu_is_open(kebab_key)) { ui_ctx_menu_close(); }
-                else { ui_ctx_menu_open(kebab_key, kebab_box->key, v2f32(0, dim_2f32(kebab_box->rect).y)); }
-              }
-            }
           }
 
           ui_spacer(ui_em(title_bar_corner_em, 1.f));
@@ -10520,23 +10525,23 @@ rd_window_frame(void)
   for(U64 i = 0; i < ArrayCount(ws->popups); i++) { ws->popups[i].bucket = 0; }
   if(ws->popups_supported)
   {
-    UI_PopupPart builtin[2] = {0};
+    UI_PopupPart builtin[UI_MENU_LEVELS+1] = {0};
     UI_PopupPart *parts = ws->ui->first_popup_part;
-    UI_Box *menu_root = ws->ui->ctx_menu_root;
-    if(ws->ui->ctx_menu_bounds.x1 > ws->ui->ctx_menu_bounds.x0 &&
-       !ui_box_is_nil(menu_root) && (ws->ui->ctx_menu_open || ws->ui->ctx_menu_open_t > 0.01f) &&
-       dim_2f32(menu_root->rect).x > 1 && dim_2f32(menu_root->rect).y > 1)
+    for(U32 i = UI_MENU_LEVELS; i-- > 0 && ws->ui->menu_bounds.x1 > ws->ui->menu_bounds.x0;)
     {
-      builtin[0] = (UI_PopupPart){parts, ws->ui->ctx_menu_key, WM_PopupLayer_Menu, menu_root, menu_root->rect};
-      parts = &builtin[0];
+      UI_Menu *menu = &ws->ui->menus[i];
+      if(!menu->open && menu->open_t <= 0.01f) { continue; }
+      if(ui_box_is_nil(menu->root) || dim_2f32(menu->root->rect).x <= 1 || dim_2f32(menu->root->rect).y <= 1) { continue; }
+      builtin[i] = (UI_PopupPart){parts, menu->key, WM_PopupLayer_Menu, menu->root, menu->root->rect};
+      parts = &builtin[i];
     }
     UI_Box *tooltip_root = ws->ui->tooltip_root;
     if(ws->ui->tooltip_bounds.x1 > ws->ui->tooltip_bounds.x0 &&
        !ui_box_is_nil(tooltip_root) && !ui_box_is_nil(tooltip_root->first) && tooltip_root->rect.x0 < 10000 &&
        dim_2f32(tooltip_root->rect).x > 1 && dim_2f32(tooltip_root->rect).y > 1)
     {
-      builtin[1] = (UI_PopupPart){parts, tooltip_root->key, WM_PopupLayer_Tooltip, tooltip_root, tooltip_root->rect};
-      parts = &builtin[1];
+      builtin[UI_MENU_LEVELS] = (UI_PopupPart){parts, tooltip_root->key, WM_PopupLayer_Tooltip, tooltip_root, tooltip_root->rect};
+      parts = &builtin[UI_MENU_LEVELS];
     }
     RD_PopupSlot pool[ArrayCount(ws->popups)];
     UI_Key previous_group[ArrayCount(ws->popups)];
@@ -10620,13 +10625,22 @@ rd_window_frame(void)
         if(layer != WM_PopupLayer_Card) { adjust |= WM_PopupAdjust_FlipY; }
         if(layer == WM_PopupLayer_Menu)
         {
-          UI_Box *anchor_box = ui_box_from_key(ws->ui->ctx_menu_anchor_key);
+          UI_Menu *menu = ws->ui->menus;
+          for EachElement(m, ws->ui->menus) { if(ui_key_match(ws->ui->menus[m].key, ws->popups[i].group)) { menu = &ws->ui->menus[m]; break; } }
+          UI_Box *anchor_box = ui_box_from_key(menu->anchor_key);
           // Opened at a point, it flips around that point.
           if(!ui_box_is_nil(anchor_box)) { anchor = anchor_box->rect; }
-          else if(ui_key_match(ws->ui->ctx_menu_anchor_key, ui_key_zero()))
-          { anchor.p0 = ws->ui->ctx_menu_anchor_off; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
+          else if(ui_key_match(menu->anchor_key, ui_key_zero()))
+          { anchor.p0 = menu->anchor_off; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
           // What it was opened on is gone, and it stays where that was.
-          else { anchor.p0 = ws->ui->ctx_menu_anchor_box_last_pos; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
+          else { anchor.p0 = menu->anchor_last_pos; anchor.p1 = add_2f32(anchor.p0, v2f32(1, 1)); }
+          // One beside another flips over to that one's other side.
+          if(menu != ws->ui->menus)
+          {
+            anchor.x0 = menu[-1].root->rect.x0;
+            anchor.x1 = menu[-1].root->rect.x1;
+            adjust = WM_PopupAdjust_FlipX|WM_PopupAdjust_SlideX|WM_PopupAdjust_SlideY;
+          }
         }
         wm_window_popup_place(ws->popups[i].os, 1, requested, anchor, adjust);
         {
@@ -10938,7 +10952,7 @@ rd_window_frame(void)
       Vec4F32 box_background_color = box->background_color;
       B32 glass_box = (box->flags & UI_BoxFlag_DrawDropShadow &&
                        box->flags & (UI_BoxFlag_DrawBackgroundBlur|UI_BoxFlag_Floating));
-      if(glass_box && (glass.glass == RD_Glass_Off || (glass.opaque_menus && box == ws->ui->ctx_menu_root)))
+      if(glass_box && (glass.glass == RD_Glass_Off || (glass.opaque_menus && ui_box_is_menu(ws->ui, box))))
       {
         box_background_color.w = 1.f;
       }
@@ -10992,7 +11006,8 @@ rd_window_frame(void)
         // rjf: hot effect extension
         if(box->flags & UI_BoxFlag_DrawHotEffects)
         {
-          B32 is_hot = !ui_key_match(box->key, ui_key_zero()) && ui_key_match(box->key, ui_hot_key());
+          B32 is_hot = (!ui_key_match(box->key, ui_key_zero()) &&
+                        (ui_key_match(box->key, ui_hot_key()) || ui_menu_opened_from(box->key)));
           Vec4F32 hover_color = ui_color_from_tags_key_name(box->tags_key, str8_lit("hover"));
           
           // rjf: brighten
@@ -12136,8 +12151,7 @@ rd_app_menu_spec_content(RD_AppMenuSpec *spec)
     rd_app_menu_buttons(spec);
   }
   // the Help menu spec carries no command items; its content is the build
-  // string, logo, and app-provided help entries. shared by both menu
-  // presentations (full bar & compact kebab) so neither shows an empty Help.
+  // string, logo, and app-provided help entries.
   if(str8_match(spec->label, str8_lit("Help"), 0))
   {
     UI_Row UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
@@ -12362,6 +12376,7 @@ rd_init(CmdLine *cmdln)
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
     rd_state->cmds_arenas[idx] = arena_alloc();
+    rd_state->held_arenas[idx] = arena_alloc();
   }
   rd_state->cmd_output_arena = arena_alloc();
   rd_state->popup_arena = arena_alloc();
@@ -12782,6 +12797,49 @@ uishell_route_content_activation(RD_WindowState *ws, WM_Event *event, B32 allow_
   return uishell_jackstay_event(uishell_regs()->view,event);
 }
 
+// What can hold input back, in the order it came (flotilla#6169): a menu takes
+// the keys only from the build after the one that opens it.
+internal B32
+rd_event_is_input(WM_Event *event)
+{
+  switch(event->kind)
+  {
+    case WM_EventKind_Press:
+    case WM_EventKind_Release:
+    case WM_EventKind_Text:
+    case WM_EventKind_MouseMove:
+    case WM_EventKind_Scroll:
+    case WM_EventKind_Magnify:
+    case WM_EventKind_FileDrop:
+    case WM_EventKind_MenuCommand: { return 1; }
+    default: { return 0; }
+  }
+}
+
+// Whether a menu that an earlier frame's key opened or closed is still to
+// take the keys, or give them back.
+internal B32
+rd_input_waits_for_menu(RD_WindowState *ws)
+{
+  return ui_menus_unsettled(ws->ui) || (ws->key_may_open_menu && rd_state->cmds[0].count != 0);
+}
+
+// Whether what the UI does with `event` may open or close a menu. A menu's
+// own arrows don't, and a held one may repeat faster than frames come.
+internal B32
+rd_key_may_open_menu(Arena *arena, RD_WindowState *ws, WM_Event *event)
+{
+  B32 chrome = rd_window_chrome_has_keys(ws);
+  if(event->kind == WM_EventKind_Text) { return chrome; }
+  if(event->kind != WM_EventKind_Press || event->key == WM_Key_LeftMouseButton ||
+     event->key == WM_Key_MiddleMouseButton || event->key == WM_Key_RightMouseButton) { return 0; }
+  if(!chrome && rd_state->alt_menu_bar_enabled && event->modifiers == WM_Modifier_Alt) { return 1; }
+  if(!chrome) { return str8_match(cfg_command_from_menu_or_binding(arena, rd_state->key_map, event), str8_lit("accept"), 0); }
+  B32 in_menu = ws->ui->menus[0].open;
+  return !(event->key == WM_Key_Tab || (in_menu ? event->key == WM_Key_Up || event->key == WM_Key_Down
+                                                : event->key == WM_Key_Left || event->key == WM_Key_Right));
+}
+
 // Closes a window state whose config is gone or untouched, with its sidebar
 // (the core) and native window.
 internal void
@@ -12789,6 +12847,11 @@ rd_window_state_release(RD_WindowState *ws)
 {
   U64 slot_idx = u64_djb2_hash_from_str8(str8_struct(&ws->cfg_id))%rd_state->window_state_slots_count;
   rd_drag_kill_from_window(ws->cfg_id);
+  for(WM_Event *event = rd_state->held_events.first, *next = 0; event != 0; event = next)
+  {
+    next = event->next;
+    if(wm_window_match(event->window, ws->os)) { wm_eat_event(&rd_state->held_events, event); }
+  }
   uishell_sidebar_release(ws->sidebar);
   if(ws->arrange) { wheelhouse_arrange_free(ws->arrange); }
   if(ws->touch) { wheelhouse_touch_free(ws->touch); }
@@ -13231,7 +13294,8 @@ rd_frame_build(RD_Turn *turn)
     local_persist B32 last_mac_window_decorations = 0;
     local_persist B32 last_mac_native_menu_bar = 0;
     B32 mac_window_decorations = rd_setting_b32_from_name(str8_lit("mac_window_decorations"));
-    B32 mac_native_menu_bar = rd_setting_b32_from_name(str8_lit("mac_native_menu_bar"));
+    // The user's: no window may have the focus, and the Mac's bar is the app's.
+    B32 mac_native_menu_bar = rd_user_setting_b32(str8_lit("mac_native_menu_bar"));
     if(!initialized || last_mac_window_decorations != mac_window_decorations)
     {
       wm_set_preferred_window_decorations(mac_window_decorations);
@@ -13253,6 +13317,17 @@ rd_frame_build(RD_Turn *turn)
   {
     wm_event_list_concat_in_place(&events, &rd_state->frame_replay.wm_events);
     uishell_touch_events(rd_frame_arena(), &events);
+    if(rd_state->held_events.count != 0)
+    {
+      WM_EventList arrived = events;
+      events = rd_state->held_events;
+      MemoryZeroStruct(&rd_state->held_events);
+      wm_event_list_concat_in_place(&events, &arrived);
+      Swap(Arena *, rd_state->held_arenas[0], rd_state->held_arenas[1]);
+      arena_clear(rd_state->held_arenas[0]);
+    }
+    for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+    { ws->key_may_open_menu = rd_input_waits_for_menu(ws); }
     for(WM_Event *event = events.first, *next = 0;
         event != 0;
         event = next)
@@ -13260,6 +13335,17 @@ rd_frame_build(RD_Turn *turn)
     {
       next = event->next;
       RD_WindowState *ws = rd_window_state_from_os_handle(event->window);
+      if(ws != 0 && ws != &rd_nil_window_state && ws->key_may_open_menu && rd_event_is_input(event))
+      {
+        WM_EventList one = {.first = event, .last = event, .count = 1};
+        wm_eat_event(&events, event);
+        event->next = event->prev = 0;
+        WM_EventList copy = wm_event_list_copy(rd_state->held_arenas[0], &one);
+        copy.first->string = push_str8_copy(rd_state->held_arenas[0], event->string);
+        wm_event_list_concat_in_place(&rd_state->held_events, &copy);
+        rd_request_frame();
+        continue;
+      }
       if(ws != 0 && ws != rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window)))
       {
         Temp scratch = scratch_begin(0, 0);
@@ -13277,17 +13363,17 @@ rd_frame_build(RD_Turn *turn)
         UI_State *saved_ui = ui_state;
         ui_select_state(ws->ui);
         ui_ctx_menu_close();
-        ws->ui->ctx_menu_open_t = 0;
+        for EachElement(i, ws->ui->menus) { ws->ui->menus[i].open_t = 0; }
         ui_select_state(saved_ui);
         rd_request_frame();
         continue;
       }
 #if OS_LINUX && !WM_STUB
       if(event->kind == WM_EventKind_WindowLoseFocus && ws != 0 && ws->ui != 0 &&
-         ws->ui->ctx_menu_bounds.x1 > ws->ui->ctx_menu_bounds.x0 &&
+         ws->ui->menu_bounds.x1 > ws->ui->menu_bounds.x0 &&
          wm_native_surface(ws->os).kind == WM_NativeSurfaceKind_X11)
       {
-        ws->ui->next_ctx_menu_open = 0;
+        for EachElement(i, ws->ui->menus) { ws->ui->menus[i].next_open = 0; }
       }
 #endif
       uishell_arrange_look_event(ws, event, now_time_us());
@@ -13307,6 +13393,8 @@ rd_frame_build(RD_Turn *turn)
                                             (event->kind == WM_EventKind_Press ||
                                              event->kind == WM_EventKind_Release ||
                                              event->kind == WM_EventKind_Text));
+      if(ws != 0 && ws != &rd_nil_window_state && !terminal_claims_keyboard_input && !card_took_event)
+      { ws->key_may_open_menu |= rd_key_may_open_menu(scratch.arena, ws, event); }
       B32 take = card_took_event;
       if(!take) { take = uishell_arrange_event(scratch.arena, ws, event, allow_text_hotkeys); }
       // Capture release is reserved ahead of configurable editing bindings.
@@ -13341,7 +13429,7 @@ rd_frame_build(RD_Turn *turn)
       }
 
       // The tool strip gives the keys back with Escape, or a press anywhere else.
-      if(ws && ws != &rd_nil_window_state && ws->tool_strip_focused && event->kind == WM_EventKind_Press && !ws->ui->ctx_menu_open)
+      if(ws && ws != &rd_nil_window_state && ws->tool_strip_focused && event->kind == WM_EventKind_Press && !ws->ui->menus[0].open)
       {
         B32 escape = !take && event->key == WM_Key_Esc;
         B32 elsewhere = event->key == WM_Key_LeftMouseButton && ws->sidebar && !contains_2f32(ws->sidebar->strip_rect, event->pos);
@@ -13357,14 +13445,12 @@ rd_frame_build(RD_Turn *turn)
           take = 1;
           rd_request_frame();
           ws->menu_bar_focused_on_press = ws->menu_bar_focused;
-          ws->menu_bar_key_held = 1;
           ws->menu_bar_focus_press_started = 1;
         }
         if(!take && event->kind == WM_EventKind_Release && event->key == WM_Key_Alt && event->modifiers == 0 && event->is_repeat == 0)
         {
           take = 1;
           rd_request_frame();
-          ws->menu_bar_key_held = 0;
         }
         if(ws->menu_bar_focused && event->kind == WM_EventKind_Press && event->key == WM_Key_Alt && event->modifiers == 0 && event->is_repeat == 0)
         {
@@ -13378,8 +13464,10 @@ rd_frame_build(RD_Turn *turn)
           rd_request_frame();
           ws->menu_bar_focused = !ws->menu_bar_focused_on_press;
           ws->menu_bar_focus_press_started = 0;
+          // The button has them from the next build.
+          ws->key_may_open_menu = 1;
         }
-        else if(event->kind == WM_EventKind_Press && event->key == WM_Key_Esc && ws->menu_bar_focused && !ui_any_ctx_menu_is_open())
+        else if(event->kind == WM_EventKind_Press && event->key == WM_Key_Esc && ws->menu_bar_focused && !ws->ui->menus[0].open)
         {
           take = 1;
           rd_request_frame();

@@ -14,7 +14,9 @@ and group of Settings it is on, its choices where it has only a few values, and
 the switch that must be on (or off) for lists to show it. A user's setting is
 part of "You", unless its entry says `on_device()`. To add a setting, add an
 entry: that puts it on its page too. A user's or project's setting without a
-page is listed nowhere, and a test names those there are. In C, read it with `rd_setting_b32_from_name`, `_u64_`, `_f32_` or
+page is listed nowhere, and a test names those there are. A setting that is taken
+away goes in `REMOVED`: one in someone's file stays there and isn't read, and
+nothing says so. In C, read it with `rd_setting_b32_from_name`, `_u64_`, `_f32_` or
 `rd_setting_from_name`, or a View's own with `wh_view_setting*`. Reading a
 setting as a type it isn't is a bug, and asserts.
 
@@ -60,6 +62,12 @@ on it changes, and an idle frame allocates nothing
 `native/src/uishell/uishell_settings_page.c` draws any question by its kind, so
 a new setting needs no drawing code. Only the themes' pictures, the color
 sliders and the name of a theme to save are drawn for one page.
+
+Window and panels has `mac_native_menu_bar`, on by default: the menus are in the
+Mac's own menu bar. Off, and on Windows and Linux, a button in the window's
+corner opens them. There is no setting for a bar of menus in the window.
+`focus_menu_bar_with_alt`, under Keys, has Alt go to that button. Both are in
+[ADR 0006](../adr/0006-chrome-placement-system.md).
 
 A window's, a workspace's and a View's own settings are in their lists
 ([lists.md](lists.md)), as is an amount declared in C. The command

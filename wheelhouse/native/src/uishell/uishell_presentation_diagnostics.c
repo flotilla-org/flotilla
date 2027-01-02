@@ -448,7 +448,7 @@ uishell_idle_frame_diagnostics(void)
     rd_device_setting_write(user, UISHELL_TOOL_STRIP_WIDE, str8_lit("1"));
     ws->tool_strip_focused = 1;
     rd_request_frame();
-    uishell_idle_frame_run(1500000);
+    uishell_idle_frame_settle();
     B32 shown = ws->tool_strip_focused && ws->sidebar && ws->sidebar->strip_wide;
     U64 builds = uishell_idle_frame_run(2000000);
     B32 idle = shown && builds <= 2;
