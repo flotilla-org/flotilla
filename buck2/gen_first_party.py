@@ -1005,13 +1005,15 @@ buildscript_run(
         if t.get("test", True) and "tests" not in spec:
             summary["tests"] += 1
             target("rust_test", f"{name}-bin-{t['name']}-unittest", t, with_own(tplain, own), tnamed, test_srcs, dict(benv, **bin_env), compatible(t) + incremental)
+    # `cargo metadata` leaves `harness` out.
+    own_main = {t["name"] for t in tomllib.load(open(p["manifest_path"], "rb")).get("test", []) if not t.get("harness", True)}
     for t in p["targets"]:
         if "test" not in t["kind"] or not enabled(t) or t["name"] not in spec.get("tests", [t["name"]]):
             continue
         summary["tests"] += 1
         # Cargo's scratch directory for integration tests; any writable one will do.
         tenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), CARGO_TARGET_TMPDIR="/tmp", **bin_env)
-        framework = "" if t.get("harness", True) else "\n    framework = False,"
+        framework = "\n    framework = False," if t["name"] in own_main else ""
         target("rust_test", f"{name}-test-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, tenv, framework + compatible(t) + incremental)
     for t in p["targets"]:
         kind = "example" if "example" in t["kind"] else "bench" if "bench" in t["kind"] else None

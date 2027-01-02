@@ -1,0 +1,157 @@
+[package]
+name = "rigging-window"
+version = "0.1.0"
+description = "Windows, input, text input and drawing surfaces from the operating system, behind one trait"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+bitflags.workspace = true
+raw-window-handle = "0.6.2"
+
+# The 0.6 family: it has UIKit, which the workspace's 0.5 does not. Its crates
+# bring a dozen frameworks more unless told what is used.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+block2 = "0.6.2"
+dispatch2 = {version = "0.3.1", default-features = false, features = ["std", "alloc", "objc2"]}
+objc2 = "0.6.5"
+objc2-core-foundation = {workspace = true, features = ["std", "CFCGTypes", "CFDate", "CFRunLoop"]}
+objc2-foundation = {version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSArray",
+    "NSAttributedString",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSProcessInfo",
+    "NSRange",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSThread",
+    "NSTimer",
+    "NSURL",
+    "NSValue",
+]}
+objc2-quartz-core = {version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CABase",
+    "CADisplayLink",
+]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = {version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSAccessibility",
+    "NSAccessibilityProtocols",
+    "NSAppearance",
+    "NSApplication",
+    "NSAttributedString",
+    "NSBezierPath",
+    "NSButton",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSCursor",
+    "NSDragging",
+    "NSEvent",
+    "NSGestureRecognizer",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPanel",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSScroller",
+    "NSText",
+    "NSTextInputClient",
+    "NSTextInputContext",
+    "NSTouch",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWorkspace",
+]}
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = {version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSText",
+    "UIAccessibility",
+    "UIApplication",
+    "UICommand",
+    "UIEvent",
+    "UIGeometry",
+    "UIGestureRecognizer",
+    "UIHoverGestureRecognizer",
+    "UIKey",
+    "UIKeyConstants",
+    "UIOpenURLContext",
+    "UIPanGestureRecognizer",
+    "UIPasteboard",
+    "UIPress",
+    "UIPressesEvent",
+    "UIResponder",
+    "UIScene",
+    "UISceneConfiguration",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScreen",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITouch",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+    "UIWindowSceneGeometry",
+]}
+
+# What the example draws with.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+objc2-core-foundation = {workspace = true, features = ["CFAttributedString", "CFDictionary", "CFNumber", "CFString"]}
+objc2-core-graphics = {version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+]}
+objc2-core-text = {workspace = true, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTStringAttributes"]}
+objc2-quartz-core = {version = "0.3.2", default-features = false, features = ["objc2-core-graphics", "CALayer", "CATransaction"]}
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = {version = "0.3.2", default-features = false, features = [
+    "objc2-core-graphics",
+    "NSBitmapImageRep",
+    "NSImageRep",
+]}
+objc2-core-graphics = {version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventTypes"]}
+objc2-foundation = {version = "0.3.2", default-features = false, features = ["NSData", "NSOperation"]}
+
+# On the main thread, as AppKit wants.
+[[test]]
+name = "mac"
+harness = false
