@@ -25,6 +25,7 @@
 //! [`restore_set`] rebuilds the files a thread's resume needs, and [`newest_memory`] reads the
 //! newest version of each memory file.
 
+mod ahead;
 mod chunk;
 mod follow;
 mod memory;

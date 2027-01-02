@@ -5,10 +5,11 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{StreamKey, ThreadId};
-use futures::TryStreamExt;
+use futures::{stream, StreamExt, TryStreamExt};
 use object_store::ObjectStore;
 
 use crate::{
+    ahead::{Ahead, Fetched, Wanted, AT_ONCE},
     chunk::{chain, Header},
     read::ReadError,
     stream::path,
@@ -79,31 +80,40 @@ pub async fn read_page(store: &dyn ObjectStore, key: &StreamKey, from: Cursor, m
     if chunks.is_empty() {
         return Err(ReadError::Missing { key: key.prefix() });
     }
-    // The chunk before the cursor, which the first one read follows on from in its generation.
-    let mut last: Option<(Cursor, Header)> = match from.seq.checked_sub(1) {
+    // The chunk before the cursor, which the first one read follows on from in its generation: it gives
+    // the page nothing.
+    let before = match from.seq.checked_sub(1) {
         Some(seq) => {
-            let before = Cursor { generation: from.generation, seq };
-            let location = chunks.get(&before).ok_or_else(|| {
+            let at = Cursor { generation: from.generation, seq };
+            let held = chunks.get(&at).ok_or_else(|| {
                 malformed(&key.chunk(from.generation, from.seq), format!("the stream holds no chunk before cursor {from}"))
             })?;
-            Some((before, fetch(store, &location.0).await?.0))
+            Some(Wanted { at, location: held.location.clone(), size: 1 })
         }
         None => None,
     };
+    let pending = chunks.range(from..).map(|(&at, held)| Wanted { at, location: held.location.clone(), size: held.size });
+    let mut last: Option<(Cursor, Header)> = None;
     let mut parts: Vec<Part> = Vec::new();
     let (mut read, mut next) = (0, from);
-    let mut pending = chunks.range(from..).peekable();
-    for (&at, (location, _)) in pending.by_ref() {
-        let (header, body) = fetch(store, location).await?;
+    let max_bytes = max_bytes.max(1);
+    let mut ahead = Ahead::new(store, before.into_iter().chain(pending));
+    while read < max_bytes {
+        let Some(Fetched { at, location, chunk }) = ahead.next((max_bytes - read) as u64).await else { break };
+        let (header, body) = chunk?;
+        if at < from {
+            last = Some((at, header));
+            continue;
+        }
         // A chunk follows the last one read in its generation, or opens the next generation; the
         // first read is at the cursor, or opens the generation after the cursor's.
         let (end, previous) = match &last {
             Some((before, tail)) if at == (Cursor { generation: before.generation, seq: before.seq + 1 }) => {
                 if tail.close {
-                    return Err(malformed(location, "a chunk after the generation's close marker".into()));
+                    return Err(malformed(&location, "a chunk after the generation's close marker".into()));
                 }
                 if header.launch != tail.launch || header.file != tail.file || header.start != tail.start {
-                    return Err(malformed(location, "a chunk of another launch or file inside a generation".into()));
+                    return Err(malformed(&location, "a chunk of another launch or file inside a generation".into()));
                 }
                 (tail.end, tail.chain.clone())
             }
@@ -113,15 +123,15 @@ pub async fn read_page(store: &dyn ObjectStore, key: &StreamKey, from: Cursor, m
                     None => at == from,
                 };
                 if !opens {
-                    return Err(malformed(location, format!("a chunk is missing before this one, after {next}")));
+                    return Err(malformed(&location, format!("a chunk is missing before this one, after {next}")));
                 }
                 if at.seq != 0 || header.close || header.offset != header.start {
-                    return Err(malformed(location, "a generation that does not open with its first chunk".into()));
+                    return Err(malformed(&location, "a generation that does not open with its first chunk".into()));
                 }
                 (header.start, String::new())
             }
         };
-        check(&header, &body, end, &previous).map_err(|reason| malformed(location, reason))?;
+        check(&header, &body, end, &previous).map_err(|reason| malformed(&location, reason))?;
         match parts.last_mut().filter(|part| part.generation == at.generation) {
             Some(part) => part.bytes.extend_from_slice(&body),
             None => parts.push(Part {
@@ -139,11 +149,8 @@ pub async fn read_page(store: &dyn ObjectStore, key: &StreamKey, from: Cursor, m
         read += body.len();
         next = Cursor { generation: at.generation, seq: at.seq + 1 };
         last = Some((at, header));
-        if read >= max_bytes.max(1) {
-            break;
-        }
     }
-    let more = pending.peek().is_some();
+    let more = chunks.range(next..).next().is_some();
     Ok(Page { parts, next, more })
 }
 
@@ -193,18 +200,14 @@ pub async fn list(store: &dyn ObjectStore) -> Result<Vec<StreamSummary>, ReadErr
         let Some((key, at)) = parse(&location) else { continue };
         streams.entry(key).or_default().add(at, location, meta.last_modified);
     }
-    let mut summaries = Vec::with_capacity(streams.len());
-    for (key, chunks) in streams {
-        summaries.push(chunks.summary(store, key).await?);
-    }
-    Ok(summaries)
+    stream::iter(streams).map(|(key, chunks)| chunks.summary(store, key)).buffered(AT_ONCE).try_collect().await
 }
 
 /// What `store` holds of `key`'s stream; none when it holds nothing of it.
 pub async fn summary(store: &dyn ObjectStore, key: &StreamKey) -> Result<Option<StreamSummary>, ReadError> {
     let mut chunks = Chunks::default();
-    for (at, (location, modified)) in self::chunks(store, key).await? {
-        chunks.add(at, location, modified);
+    for (at, held) in self::chunks(store, key).await? {
+        chunks.add(at, held.location, held.modified);
     }
     if chunks.last.is_none() {
         return Ok(None);
@@ -252,15 +255,23 @@ fn parse(location: &str) -> Option<(StreamKey, Cursor)> {
     Some((key, Cursor { generation, seq }))
 }
 
-/// Every chunk of `key`'s stream, by cursor: its key, and when it was written.
-async fn chunks(store: &dyn ObjectStore, key: &StreamKey) -> Result<BTreeMap<Cursor, (String, DateTime<Utc>)>, ReadError> {
+/// A chunk as a listing gives it.
+pub(crate) struct Held {
+    pub location: String,
+    /// How many bytes the object holds, its header included.
+    pub size: u64,
+    modified: DateTime<Utc>,
+}
+
+/// Every chunk of `key`'s stream, by cursor.
+pub(crate) async fn chunks(store: &dyn ObjectStore, key: &StreamKey) -> Result<BTreeMap<Cursor, Held>, ReadError> {
     let prefix = path(&key.prefix()).map_err(|error| malformed(&key.prefix(), error.to_string()))?;
     let mut chunks = BTreeMap::new();
     let mut listing = store.list(Some(&prefix));
     while let Some(meta) = listing.try_next().await? {
         let location = meta.location.to_string();
         let (generation, seq) = key.parse_chunk(&location).ok_or_else(|| malformed(&location, "not a chunk key".into()))?;
-        chunks.insert(Cursor { generation, seq }, (location, meta.last_modified));
+        chunks.insert(Cursor { generation, seq }, Held { location, size: meta.size, modified: meta.last_modified });
     }
     Ok(chunks)
 }
