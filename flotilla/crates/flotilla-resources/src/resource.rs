@@ -277,6 +277,12 @@ pub trait Resource: Send + Sync + 'static {
         Ok(())
     }
 
+    /// The records, by kind and name in the record's own namespace, that admission refuses `spec`
+    /// without. Of a revision that declares them too, they are applied first.
+    fn required_records(_spec: &Self::Spec) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
     fn validate_spec_update(_current: &Self::Spec, _requested: &Self::Spec) -> Result<(), ResourceError> {
         Ok(())
     }

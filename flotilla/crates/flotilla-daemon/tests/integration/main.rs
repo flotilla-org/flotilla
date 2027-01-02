@@ -4,6 +4,7 @@ mod aggregator;
 mod branch_freshness;
 mod branch_lookup;
 mod charter_git_credential;
+mod charter_order;
 mod clone_refusals;
 mod closed_hosts;
 mod codex_accounts;
