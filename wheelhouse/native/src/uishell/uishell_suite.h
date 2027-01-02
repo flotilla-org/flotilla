@@ -24,4 +24,18 @@ internal void uishell_suite_link_tools(void);
 
 internal RD_ViewAddress uishell_template_show(String8 kind, String8 slot);
 
+//- Joining a fleet by an invite, and approving a reply (docs/mac-app.md).
+// Live with the Dashboard's subscriptions.
+global struct
+{
+  WheelhouseJoining *handle;
+}
+uishell_joining;
+
+internal void uishell_joining_start(void);
+internal void uishell_joining_stop(void);
+internal void uishell_joining_poll(void);
+// Whether the fleet read by `publication` let this machine in by an invite.
+internal B32 uishell_joining_has_door(String8 publication);
+
 #endif // UISHELL_SUITE_H

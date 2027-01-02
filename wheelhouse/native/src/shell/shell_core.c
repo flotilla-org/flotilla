@@ -4061,6 +4061,8 @@ rd_view_label_from_cfg(CFG_Node *view)
     String8 titled = uishell_store_page_param(rd_frame_arena(), rd_expr_from_cfg(view), str8_lit("title"));
     if(titled.size) { return titled; }
   }
+  // Nor is Fleets named for the workspace that lists it.
+  if(str8_match(view->string, str8_lit("connect"), 0)) { return str8_lit("Fleets"); }
   String8 entity = cfg_node_child_from_string(view, str8_lit("entity_label"))->first->string;
   if(entity.size) { return str8_match(view->string, str8_lit("picker"), 0) ? str8_lit("Start something") : entity; }
   String8 own = rd_label_from_cfg(view);

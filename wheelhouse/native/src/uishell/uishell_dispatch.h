@@ -105,7 +105,7 @@ uishell_dispatch_config_command(String8 name)
   }
   else if(str8_match(name, str8_lit("connect"), 0))
   {
-    uishell_template_show(str8_lit("connect"), str8_lit("t:connect"));
+    uishell_template_show(str8_lit("settings"), str8_lit("t:fleets"));
   }
   else if(str8_match(name, str8_lit("install_command_line_tools"), 0))
   {

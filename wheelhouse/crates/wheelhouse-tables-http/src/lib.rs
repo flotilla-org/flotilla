@@ -2,6 +2,7 @@
 //! provider with a thread that serves what it asks for, over a Unix socket, a
 //! named pipe or TCP, and wakes the host when something comes.
 
+pub mod joining;
 mod link;
 mod provider;
 mod route;

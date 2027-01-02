@@ -70,7 +70,8 @@ window, and a pop-up that comes meanwhile floats past it, so neither hides the
 other. Like them it moves nothing, in the sidebar or the window. Try again
 reads what was refused again, for every fleet. Details opens the list beside
 it, which then begins with why. The sidebar's rows from a fleet not followed
-are dimmed meanwhile. Not following the fleet is the only one today.
+are dimmed meanwhile. Not following the fleet is one. The other is a fleet that took
+this computer out, which says that it no longer has permission there.
 
 A pop-up is no wider than the sidebar where that is wide enough to read it in,
 so that one that stays up is not over the workspace. Over a narrow sidebar it

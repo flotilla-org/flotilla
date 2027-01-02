@@ -737,6 +737,7 @@ entry_point(CmdLine *cmd_line)
       { fprintf(stderr,"Quit retired reads=%llu\n",(unsigned long long)ended); }
 #endif
       uishell_subscriptions_close();
+      uishell_joining_stop();
       uishell_suite_stop();
       wheelhouse_ingress_stop(uishell_ingress);
       uishell_ingress = 0;
@@ -797,7 +798,7 @@ entry_point(CmdLine *cmd_line)
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--settings_page_diagnostics [--settings_page_screenshots:DIR]\nCheck each of Settings' pages, light and dark at a narrow and a wide pane, write some of them into DIR, and exit.\n\n"
-                                    "--connect_page_diagnostics [--connect_page_screenshots:DIR]\nCheck the connecting screen in each state, write each light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
+                                    "--connect_page_diagnostics [--connect_page_screenshots:DIR]\nCheck Fleets at each step, write each light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
                                     "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"
                                     "--overview_benchmark:DIR --overview_benchmark_count:1|16|48\nRun isolated macOS overview replay (use tools/benchmark-overview.py).\n\n"

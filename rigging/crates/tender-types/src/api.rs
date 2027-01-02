@@ -18,6 +18,7 @@ pub const AUDIENCE: &str = "/v1/audience";
 pub const TRUSTED: &str = "/v1/trusted";
 pub const UNTRUST: &str = "/v1/trusted/remove";
 pub const INVITES: &str = "/v1/invites";
+pub const READ_INVITE: &str = "/v1/invites/read";
 pub const OPEN_INVITE: &str = "/v1/invites/open";
 pub const CONFIRM_INVITE: &str = "/v1/invites/confirm";
 pub const READ_REPLY: &str = "/v1/replies/read";
@@ -231,6 +232,13 @@ pub struct Invite {
     pub fingerprint: Fingerprint,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: Parts,
+}
+
+/// `POST /v1/invites/read`: the [`Invite`] a link holds, to show a person
+/// before they decide. Changes nothing, where [`OpenInvite`] makes keys.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct ReadInvite {
+    pub invite: String,
 }
 
 /// `POST /v1/invites/open`: make this machine's [`Reply`] to an invite, and

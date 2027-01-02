@@ -51,8 +51,13 @@ workspace at the project's page.
 
 It is an ordinary View all the same: one put beside a terminal, or saved in a
 workspace before Settings had its own, stays where it is and picks its pages
-itself. The connecting screen has a workspace of
-its own too, and no places.
+itself.
+
+The workspace's template also lists Fleets ([mac-app.md](../mac-app.md#joining-a-fleet)),
+which is a View of its own and no part of Settings: neither the Settings View, the strip
+nor the core's settings know of it. It is under "Connected to", after all of Settings'
+places, since a strip lists one View's places together. **File > Connect to Your Fleet**
+goes to it there.
 
 Its pages are arranged by whose they are: You, then the
 project. A fleet has nothing to set yet, so none is there. Under You are Theme,

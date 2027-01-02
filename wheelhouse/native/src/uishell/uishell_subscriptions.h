@@ -64,6 +64,7 @@ internal void uishell_subscriptions_close(void);
 internal UIShell_Subscription *uishell_subscription_add(String8 kind, String8 publication);
 internal UIShell_Subscription *uishell_subscription_ensure(String8 kind, String8 publication);
 internal String8 uishell_subscription_name(UIShell_Subscription *subscription);
+internal String8 uishell_subscription_short_name(Arena *arena, UIShell_Subscription *subscription);
 internal void uishell_subscriptions_retry(void);
 internal void uishell_subscriptions_tell(void);
 internal UIShell_Subscription *uishell_subscription_from_id(String8 id);

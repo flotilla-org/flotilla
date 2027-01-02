@@ -86,6 +86,9 @@ pub enum Standing {
     /// flotillad says so, or it offers this machine no front door, as one is
     /// offered only to the fleet's own homes and people.
     NotAdmitted,
+    /// As [`Standing::NotAdmitted`], of a machine the fleet had let in: its host
+    /// says so, now or to one it is known to have let in before.
+    TakenOut,
     /// The host is reached, and offers this machine another front door than the
     /// publication: its name is likely wrong, or from before it changed.
     Misnamed,
@@ -109,6 +112,9 @@ struct Following {
     state: Option<BindingState>,
     /// Why its host's Tender refuses every connection to it, while it does.
     unnamed: Option<Unnamed>,
+    /// Its host, while reached, stopped offering this machine what it had
+    /// offered it, and hasn't again.
+    shut: bool,
     /// The instance whose own scope the publication is in, if it is in one,
     /// and how it stands as a member of this machine's Trusted Group.
     publisher: Option<Fingerprint>,
@@ -120,7 +126,17 @@ struct Following {
 impl Following {
     fn new(publication: PublicationId) -> Following {
         let publisher = publication.scope.owner();
-        Following { publication, lost: None, current: false, state: None, unnamed: None, publisher, peer: None, doors: BTreeSet::new() }
+        Following {
+            publication,
+            lost: None,
+            current: false,
+            state: None,
+            unnamed: None,
+            shut: false,
+            publisher,
+            peer: None,
+            doors: BTreeSet::new(),
+        }
     }
 
     fn following(&self) -> bool {
@@ -204,8 +220,8 @@ impl Following {
     fn unrouted(&self) -> (Standing, String) {
         match &self.peer {
             // Tender's own word for a member that doesn't trust this instance.
-            Some(PeerState::Unreachable { reason }) if reason == "Denied" => {
-                (Standing::NotAdmitted, "waiting: its host's Tender doesn't trust this machine's yet".to_owned())
+            Some(PeerState::Unreachable { .. }) if self.denied() => {
+                (Standing::NotAdmitted, "waiting: its host's Tender doesn't trust this machine's".to_owned())
             }
             Some(PeerState::Unreachable { reason }) => (Standing::NoRoute, format!("waiting: no route to its host ({reason})")),
             _ => (Standing::NoRoute, "waiting: no route to its host".to_owned()),
@@ -239,12 +255,24 @@ impl Following {
             TenderEvent::Current => self.current = true,
             _ => {}
         }
+        match self.state {
+            Some(BindingState::Revoked) if matches!(self.peer, Some(PeerState::Following { .. })) => self.shut = true,
+            Some(BindingState::Available { .. } | BindingState::Unavailable { .. }) => self.shut = false,
+            _ => {}
+        }
+    }
+
+    /// Its host's Tender says it doesn't trust this machine's.
+    fn denied(&self) -> bool {
+        matches!(&self.peer, Some(PeerState::Unreachable { reason }) if reason == "Denied")
     }
 }
 
 pub struct Provider {
     /// Who flotillad says is reading, once it has.
     reader: Option<String>,
+    /// The fleet is known to have let this machine in.
+    let_in: bool,
     port: Port,
     subjects: Subjects,
     /// The listing last read.
@@ -287,6 +315,7 @@ impl Provider {
         port.read(ROOT, "/");
         Provider {
             reader: None,
+            let_in: false,
             port,
             subjects: Subjects::new(&Listing::default()),
             listing: None,
@@ -321,6 +350,11 @@ impl Provider {
         self.port.follow(FEED, api::EVENTS);
         self.binding = Some(Following::new(publication));
         self
+    }
+
+    /// The fleet let this machine in before, as the host knows from elsewhere.
+    pub fn was_let_in(&mut self) {
+        self.let_in = true;
     }
 
     /// The table a `flotilla:` link names, read here: `None` for any other
@@ -397,6 +431,7 @@ impl Provider {
                     // refused table still has it read again later.
                     self.relisting = false;
                     self.unlisted = None;
+                    self.let_in = true;
                     let listing = Listing::from_json_bytes(&body);
                     self.unread = listing.as_ref().err().map(ToString::to_string);
                     if let Ok(listing) = listing {
@@ -711,12 +746,17 @@ impl Provider {
 
     /// [`Provider::status`], with how the subscription stands.
     pub fn standing(&self) -> (Standing, Option<String>) {
-        if let Some((standing, says)) = self.binding.as_ref().and_then(Following::status) {
-            return (standing, Some(says));
+        let refused = |let_in: bool| if let_in { Standing::TakenOut } else { Standing::NotAdmitted };
+        if let Some(binding) = &self.binding {
+            if let Some((standing, says)) = binding.status() {
+                // Where the host only doesn't offer it, that may be for another reason.
+                let taken_out = binding.shut || (binding.denied() && self.let_in);
+                return (if standing == Standing::NotAdmitted { refused(taken_out) } else { standing }, Some(says));
+            }
         }
-        if let Some(refused) = &self.unlisted {
-            let standing = if NOT_ADMITTED.contains(&refused.status) { Standing::NotAdmitted } else { Standing::Waiting };
-            return (standing, Some(format!("flotillad refused this machine its tables ({})", refused.why)));
+        if let Some(why) = &self.unlisted {
+            let standing = if NOT_ADMITTED.contains(&why.status) { refused(self.let_in) } else { Standing::Waiting };
+            return (standing, Some(format!("flotillad refused this machine its tables ({})", why.why)));
         }
         if let Some(why) = &self.unread {
             return (Standing::Refused, Some(format!("flotillad's list of tables couldn't be read ({why})")));

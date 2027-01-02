@@ -10,9 +10,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Fingerprint, Publication, PublicationId,
     api::{
-        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, DeviceSignature, Diagnostics, EVENTS, ErrorBody, IDENTITY, Instance,
-        PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, SIGN_DEVICE, SetAudience, SignDevice, TRUSTED, TrustedInstance,
-        TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
+        APPROVE_REPLY, AUDIENCE, ApproveReply, BINDINGS, BindingEntry, CONFIRM_INVITE, Caller, ConfirmInvite, DIAGNOSTICS, DeviceSignature,
+        Diagnostics, EVENTS, ErrorBody, IDENTITY, Instance, Invite, OPEN_INVITE, OpenInvite, PUBLICATIONS, PUBLISH, PublicationList,
+        PublishEndpoint, READ_INVITE, READ_REPLY, ReadInvite, ReadReply, Reply, SIGN_DEVICE, SetAudience, SignDevice, TRUSTED,
+        TrustedInstance, TrustedMember, UNTRUST, Untrust, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
@@ -80,6 +81,32 @@ impl TenderControl {
     /// The members of this instance's Trusted Group, by the names it gave them.
     pub async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
         self.call(Method::GET, TRUSTED, None::<&()>).await
+    }
+
+    /// What the invite `link` says. Changes nothing.
+    pub async fn read_invite(&self, link: &str) -> Result<Invite, ControlError> {
+        self.call(Method::POST, READ_INVITE, Some(&ReadInvite { invite: link.into() })).await
+    }
+
+    /// This machine's reply to an invite, made with its keys. Trusts nobody.
+    pub async fn open_invite(&self, request: &OpenInvite) -> Result<Reply, ControlError> {
+        self.call(Method::POST, OPEN_INVITE, Some(request)).await
+    }
+
+    /// Trusts the machine that invited this one, a person having compared `check`.
+    pub async fn confirm_invite(&self, check: &str) -> Result<TrustedMember, ControlError> {
+        self.call(Method::POST, CONFIRM_INVITE, Some(&ConfirmInvite { check: check.into() })).await
+    }
+
+    /// What the reply `link` to an invite made here says. Changes nothing.
+    pub async fn read_reply(&self, link: &str) -> Result<Reply, ControlError> {
+        self.call(Method::POST, READ_REPLY, Some(&ReadReply { reply: link.into() })).await
+    }
+
+    /// Lets in the machine that made the reply `link`, a person having compared `check`.
+    pub async fn approve_reply(&self, link: &str, check: &str) -> Result<TrustedMember, ControlError> {
+        let request = ApproveReply { reply: link.into(), check: check.into(), tender: None };
+        self.call(Method::POST, APPROVE_REPLY, Some(&request)).await
     }
 
     /// Trusts `instance`. A member already there takes the name and route given here.

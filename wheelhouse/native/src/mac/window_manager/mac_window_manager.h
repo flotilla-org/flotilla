@@ -37,6 +37,7 @@
 #import <AppKit/NSPanel.h>
 #import <AppKit/NSPasteboard.h>
 #import <AppKit/NSScreen.h>
+#import <AppKit/NSSharingService.h>
 #import <AppKit/NSView.h>
 #import <AppKit/NSVisualEffectView.h>
 #import <AppKit/NSImage.h>
@@ -247,6 +248,8 @@ global MAC_WM_State *mac_wm_state = 0;
 
 internal WM_Window mac_wm_handle_from_window(MAC_WM_Window *window);
 internal MAC_WM_Window *mac_wm_window_from_handle(WM_Window handle);
+// Opens the system's menu of ways to send `text`, at the pointer.
+internal void mac_wm_share_text(WM_Window handle, String8 text);
 internal MAC_WM_Window *mac_wm_window_from_ns_window(NSWindow *ns_window);
 internal B32 mac_wm_window_is_live(MAC_WM_Window *window);
 internal B32 mac_wm_window_is_fullscreen(MAC_WM_Window *window);

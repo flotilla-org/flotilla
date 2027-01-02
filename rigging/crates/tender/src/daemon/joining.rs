@@ -67,6 +67,11 @@ fn read<T: Says>(link: &str) -> Result<Message<T>, JoinError> {
     Message::read(link).map_err(JoinError::Invalid)
 }
 
+/// Every byte is its sender's: this machine has nothing to check it against.
+pub(super) fn read_invite(link: &str) -> Result<api::Invite, JoinError> {
+    Ok(read::<Invite>(link)?.describe())
+}
+
 impl Joining {
     fn load(path: &Path) -> Result<Self, JoinError> {
         match fs::read(path) {

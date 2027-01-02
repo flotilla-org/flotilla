@@ -222,16 +222,15 @@ workspace kind="home" name="Home" {
   }
 }
 
-// Settings and connecting to a fleet have workspaces of their own
-// (docs/design/settings.md). Settings' pages are listed in its tool strip.
+// Settings has a workspace of its own (docs/design/settings.md), which lists
+// its pages in the tool strip, and beside them Views that are no part of it.
 
 workspace kind="settings" name="Settings" {
   slot "settings" kind="user_settings" link=""
+  slot "fleets" kind="connect" link=""
   strip {
     section "" { places key="t:settings"; };
+    section "Connected to" { slots key="t:fleets"; };
     section "Views" { slots rest=true; };
   }
-}
-workspace kind="connect" name="Connect" {
-  slot "connect" kind="connect" link=""
 }

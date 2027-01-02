@@ -43,21 +43,84 @@ its C ABI and `native/src/uishell/uishell_suite.c` the host's side.
    is left alone. Where fleet-install already runs Tender, it installs nothing.
    When macOS wants the person's approval, the app says where to give it and goes
    on once it has it.
-3. **Opens the connecting screen** when the Dashboard has no subscription, or Tender
+3. **Opens the connecting page** when the Dashboard has no subscription, or Tender
    needs the person. It is also **File > Connect to Your Fleet**.
 
-## Connecting
+## Joining a fleet
 
-The screen (`uishell_connect.c`) adds an ordinary Dashboard subscription, so it is
-remembered with the Dashboard and everything that reads one works the same. The
-person needs the fleet's publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`,
-which `tender publications` lists on the fleet's host.
+**File > Connect to Your Fleet** opens Fleets (`uishell_connect.c`): a list of the fleets
+and of the joins still waiting, with **Join a fleet** and **Let someone in** under it. Each
+step after that is the whole page, with a way back to the list that stops nothing. With
+nothing joined it opens on pasting an invite. The joining is Tender's
+([its README](../../rigging/crates/tender/README.md#joining-by-an-invite)), and
+`crates/wheelhouse-tables-http/src/joining.rs` drives it.
 
-- **No route yet**: the two Tenders aren't paired, or the other can't be reached.
-  `tender trust pair <ssh destination> --expect-fingerprint <fingerprint>`, from a
-  terminal in Wheelhouse, pairs them.
-- **No permission yet**: they are, and the publication isn't offered to this
-  machine, or flotillad refused it. The owner admits the identity the screen shows.
+```text
+grace, joining                             ada, in the fleet
+                                           makes an invite and sends it
+pastes it: Join lab?
+Join: a reply and a check code
+sends the reply back                 →     pastes it: Let grace into lab?
+compares the code on a call         ↔      compares the code on a call
+It matches: this computer trusts ada's     It matches: ada's trusts grace's
+You're in lab, once the fleet's front door opens to this computer
+```
+
+- **Both people say whether the code matches**, and nothing on the page says it does
+  until they have. Before that neither computer trusts the other. "It doesn't match"
+  asks Tender for nothing, so nothing has to be undone.
+- **Waiting outlives the page and Wheelhouse.** The joins are in `joining.json`, in this
+  device's own folder beside `last_dashboard`. A join that is done adds an ordinary
+  Dashboard subscription, whether or not the page is open. It stays in the file until the
+  fleet is removed, or joined again: it says who this person and this computer are in the
+  fleet, and that the fleet let it in.
+- **"In" means a front door is open to this computer**: one with the invite's fleet name,
+  on the computer that invited or reached through it. A door of the same name elsewhere
+  isn't taken for it.
+- **Text a sender wrote** (the fleet, the names) can't pass for the code. The code is
+  alone in a card of its own, a name that isn't a plain word is in quotes, and one with
+  more than 12 digits is refused.
+
+What Wheelhouse puts in the messages' `parts`:
+
+| Part | In | Holds |
+|---|---|---|
+| `fleet` | invite | the fleet's name. Without it the page refuses the invite |
+| `inviter` | invite | the inviting person's short name. Without it their computer's name is shown |
+| `person` | invite, reply | the invited person's short name, and in the reply the one they chose |
+| `invited` | invite | the day it was made, `2026-12-31` |
+
+Two steps are not on a page yet (flotilla-org/flotilla#5371):
+
+- **An invite is made in a terminal**, on a home of the fleet:
+
+  ```sh
+  tender invite home.example --part fleet=lab --part inviter=ada --part person=grace --part invited=$(date +%F)
+  ```
+
+- **The new computer is added to the fleet's people.** Approving lets it reach the home
+  and no more. A charter with a `people` list takes the fingerprint both computers show. A
+  fleet with a `roster` takes [`flotilla people`](../../flotilla/docs/configuration.md#people-in-muster):
+  `begin` and `offer` on the new computer, then `add` on one already in the fleet. Someone
+  who already has a device uses `device offer` and `device add` instead.
+
+The same from a terminal is `tender join '<invite>' --name "Grace's Studio" --part person=grace`
+and `tender approve '<reply>'`.
+
+### How a fleet stands
+
+Each fleet is listed by its name, and with the home it is read from where two have the
+same one. A fleet's publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, can
+be pasted in place of an invite. **Remove** stops following a fleet here. It doesn't take
+this computer out of it.
+
+- **Can't reach it**: this computer hasn't joined, or the other can't be reached.
+- **No longer has permission**: the fleet took this computer out. Its host stopped offering
+  what it had offered, or refuses a computer the fleet is known to have let in. The
+  sidebar's notice says it too, and not "Not following the fleet".
+- **Isn't open to this computer**: it is reached and refuses, and nothing says whether this
+  computer was ever let in. The owner adds the identity the page shows.
+- **Wrong publication**: it is reached, and offers this computer another one, which the page names.
 
 `flotilla` finds the fleet through this machine's Tender, in Wheelhouse's terminals
 and in any other. Among several, `--fleet` chooses one and `flotilla fleet use` sets

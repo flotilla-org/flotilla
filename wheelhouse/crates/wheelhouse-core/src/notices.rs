@@ -66,6 +66,8 @@ pub struct Fleet {
     pub why: String,
     /// It has been connected, so what shows is from then.
     had: bool,
+    /// It no longer lets this machine in, and says so.
+    out: bool,
     lost: Option<Time>,
 }
 
@@ -153,7 +155,7 @@ impl Notices {
     pub fn fleet(&mut self, key: &str, name: &str, why: &str, connected: bool, now: Time) {
         let i = self.fleets.iter().position(|f| f.key == key).unwrap_or_else(|| {
             let (key, name, why) = (key.into(), String::new(), String::new());
-            self.fleets.push(Fleet { key, name, why, had: false, lost: None });
+            self.fleets.push(Fleet { key, name, why, had: false, out: false, lost: None });
             self.fleets.len() - 1
         });
         let fleet = &mut self.fleets[i];
@@ -169,6 +171,14 @@ impl Notices {
         }
         if connected == fleet.lost.is_some() {
             fleet.lost = (!connected).then_some(now);
+            self.said = None;
+        }
+    }
+
+    /// Whether the fleet `key` took this machine out, which is why it is gone.
+    pub fn taken_out(&mut self, key: &str, out: bool) {
+        if let Some(fleet) = self.fleets.iter_mut().find(|f| f.key == key && f.out != out) {
+            fleet.out = out;
             self.said = None;
         }
     }
@@ -254,16 +264,17 @@ impl Notices {
     fn say(&mut self, now: Time) {
         let mut text = std::mem::take(&mut self.failure);
         text.clear();
-        let gone = self.gone(now).count();
+        let lost = || self.gone(now).filter(|f| !f.out);
+        let gone = lost().count();
         if gone != 0 {
             text.push_str("Not following ");
             let _ = match (gone, self.fleets.len()) {
                 (_, 1) => write!(text, "the fleet"),
-                (1, _) => write!(text, "{}", self.gone(now).map(|f| f.name.as_str()).next().unwrap_or_default()),
+                (1, _) => write!(text, "{}", lost().map(|f| f.name.as_str()).next().unwrap_or_default()),
                 (all, of) if all == of => write!(text, "any of {of} fleets"),
                 (some, of) => write!(text, "{some} of {of} fleets"),
             };
-            let since = self.gone(now).filter(|f| f.had).filter_map(|f| f.lost).map(|lost| lost.local_s).min();
+            let since = lost().filter(|f| f.had).filter_map(|f| f.lost).map(|lost| lost.local_s).min();
             if let Some(since) = since {
                 text.push_str(" since ");
                 clock(&mut text, since, now.local_s);
@@ -276,6 +287,15 @@ impl Notices {
                 } else {
                     " What you see there may be out of date."
                 });
+            }
+        }
+        for fleet in self.gone(now).filter(|f| f.out) {
+            let space = if text.is_empty() { "" } else { " " };
+            let _ = write!(text, "{space}This computer no longer has permission in {}.", fleet.name);
+            if let Some(lost) = fleet.lost.filter(|_| fleet.had) {
+                text.push_str(" What you see there is from ");
+                clock(&mut text, lost.local_s, now.local_s);
+                text.push('.');
             }
         }
         self.failure = text;
@@ -526,5 +546,24 @@ mod tests {
         n.fleet("brie", "brie", "", false, at(120));
         n.frame(at(130), false, false);
         assert_eq!(n.failure(), "Not following any of 3 fleets since 14:02. What you see may be out of date.");
+    }
+
+    #[test]
+    fn a_fleet_that_took_this_machine_out_isnt_a_lost_connection() {
+        let mut n = Notices::default();
+        n.fleet("s", "lab", "", true, at(0));
+        n.fleet("s", "lab", "", false, at(1));
+        n.frame(at(9), false, false);
+        assert_eq!(n.failure(), "Not following the fleet since 14:02. What you see may be out of date.");
+        n.taken_out("s", true);
+        n.frame(at(9), false, false);
+        assert_eq!(n.failure(), "This computer no longer has permission in lab. What you see there is from 14:02.");
+        n.fleet("t", "staging", "", false, at(9));
+        n.frame(at(20), false, false);
+        assert_eq!(n.failure(), "Not following staging. This computer no longer has permission in lab. What you see there is from 14:02.");
+        n.taken_out("s", false);
+        n.forget_fleet("t");
+        n.frame(at(20), false, false);
+        assert!(n.failure().starts_with("Not following the fleet since"));
     }
 }

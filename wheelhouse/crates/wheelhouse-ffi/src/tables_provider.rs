@@ -22,6 +22,8 @@ pub const WHEELHOUSE_STANDING_REFUSED: u32 = 4;
 /// The host is reached, and offers this machine another front door than the
 /// publication, which the status names.
 pub const WHEELHOUSE_STANDING_MISNAMED: u32 = 5;
+/// As WHEELHOUSE_STANDING_NOT_ADMITTED, of a machine the fleet had let in.
+pub const WHEELHOUSE_STANDING_TAKEN_OUT: u32 = 6;
 
 /// A host's patch callback: one MetadataPatch as JSON, for `context`.
 /// Returns what the host's ingress apply returns.
@@ -315,6 +317,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_standing(provider: *const Wh
         Standing::Waiting => WHEELHOUSE_STANDING_WAITING,
         Standing::NoRoute => WHEELHOUSE_STANDING_NO_ROUTE,
         Standing::NotAdmitted => WHEELHOUSE_STANDING_NOT_ADMITTED,
+        Standing::TakenOut => WHEELHOUSE_STANDING_TAKEN_OUT,
         Standing::Refused => WHEELHOUSE_STANDING_REFUSED,
         Standing::Misnamed => WHEELHOUSE_STANDING_MISNAMED,
     }
@@ -335,6 +338,19 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_unrouted_host(provider: *con
         *out = Text::borrowed(host);
     }
     1
+}
+
+/// Tells it that the fleet let this machine in before, which makes being
+/// refused being taken out. Once it has read the fleet it knows.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_was_let_in(provider: *mut WheelhouseTablesProvider) {
+    // SAFETY: the caller's contract.
+    if let Some(provider) = unsafe { provider.as_mut() } {
+        provider.provider.was_let_in();
+    }
 }
 
 /// Opens again every table flotillad refused, and reads its listing again
