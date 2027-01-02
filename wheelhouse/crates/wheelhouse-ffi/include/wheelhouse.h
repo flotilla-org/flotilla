@@ -241,6 +241,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Refused for good, as for a thread the producer doesn't have.
 #define WHEELHOUSE_AGENT_FAILED 3
 
+// The crew has ended, and all that was kept of its conversation is here.
+#define WHEELHOUSE_AGENT_FINISHED 4
+
 // A bar's controls after its drag handle, in order: indices of
 // WheelhouseArrangeRoom's and WheelhouseArrangeBar's `controls`.
 #define WHEELHOUSE_ARRANGE_SWAP 0
@@ -2632,9 +2635,11 @@ typedef struct {
   WheelhouseText cleat_runtime_root;
   WheelhouseText cleat_daemon;
   WheelhouseText agent_thread;
-  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender", or "ssh",
-  // which a saved View may still name and nothing reads; and the ssh
-  // destination, empty for any other.
+  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender",
+  // "flotillad" (a session's saved conversation: agent_thread is the
+  // session's address, endpoint the flotillad's publication, or "local"),
+  // or "ssh", which a saved View may still name and nothing reads; and the
+  // ssh destination, empty for any other.
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
@@ -5159,7 +5164,10 @@ void wheelhouse_agent_search_free(WheelhouseAgentSearch *s);
 
 // Watches `thread` at `endpoint`: a Local Endpoint's socket on this machine
 // (`transport` "local" or empty), or over "tender" the publication
-// <scope>:<name>, whichever host carries it. `host` is empty for both; an
+// <scope>:<name>, whichever host carries it. Over "flotillad" `thread` is an
+// agent session's address, and its conversation is read as the flotillad at
+// `endpoint` (its publication, or "local" for this machine's) keeps it: when
+// it closes it is finished. `host` is empty for all three; an
 // endpoint saved over "ssh" is refused, saying so. It shares its connection
 // with every other watch and post of it. `wake` (if not NULL) is called from
 // another thread whenever updates wait. Free it with
@@ -5185,10 +5193,11 @@ uint32_t wheelhouse_agent_watch_pump(WheelhouseAgentWatch *w,
                                      uint64_t subscription,
                                      char **error_out);
 
-// The watch's WHEELHOUSE_AGENT_CONNECTING..FAILED state; why it is
-// retrying or failed goes to `why_out`.
+// The watch's WHEELHOUSE_AGENT_CONNECTING..FINISHED state; why it is
+// retrying or failed, or what a finished one lacks, goes to `why_out`, which the watch keeps
+// until its next pump.
 uint32_t wheelhouse_agent_watch_connection(WheelhouseAgentWatch *w,
-                                           WheelhouseBytes *why_out,
+                                           WheelhouseText *why_out,
                                            char **error_out);
 
 WheelhouseArrange *wheelhouse_arrange_create(void);

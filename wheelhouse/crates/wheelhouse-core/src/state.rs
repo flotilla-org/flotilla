@@ -4971,6 +4971,11 @@ impl ControllerState {
         has_recipe || self.opens_workspace(kind)
     }
 
+    /// Whether a provider publishes `entity` now.
+    pub(crate) fn published(&self, entity: &EntityRef) -> bool {
+        observed(&self.metadata.resolved(&EntityId::Entity(entity.clone()), self.now()))
+    }
+
     /// The Suggested Layout `entity` publishes now, read from its live facts,
     /// with the primary slot as `primary` says ([`suggested_layout::parse`]),
     /// and the template slots of its kind's workspace template after its own.

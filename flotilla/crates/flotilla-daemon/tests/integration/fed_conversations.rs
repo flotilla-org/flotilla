@@ -4,6 +4,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use conversation_events::{Event, Page};
+use fearnought_client::Update;
 use flotilla_address::Address;
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     crew_away_from_home::away,
-    crew_conversations::{address, page, refused, turn, Crew, Door, Viewer},
+    crew_conversations::{address, fearnought, finished, page, refused, turn, Crew, Door, Followed, Viewer},
     dummy_accounts::declare,
     fearnought::{ask, probe, steer, Fed},
     given_once::prompts,
@@ -306,6 +307,8 @@ async fn a_finished_fearnought_crew_is_read_from_its_harnesss_transcript() {
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start_as(&daemon, "finished", &kind, "coding=claude-code:opus:sdk").await;
     let (door, crew) = (relayed(&daemon), of(&daemon, &fed));
+    let mut followed = Followed::open(&door, &crew);
+    followed.until(|update| matches!(update, Update::Hello(_))).await;
     let viewer = Viewer::open(&door, &crew, "").await;
     let live = viewer.snapshot.clone().expect("a snapshot").oldest_seq;
     let project = claude_home(&daemon).join("projects/-work");
@@ -325,6 +328,14 @@ async fn a_finished_fearnought_crew_is_read_from_its_harnesss_transcript() {
     let (status, why) = refused(&door, crew.as_str(), &format!("?before={live}")).await;
     assert_eq!((status, why.contains("\"renumbered\"")), (StatusCode::INTERNAL_SERVER_ERROR, true), "{why}");
     assert!(why.contains("Open its conversation again"), "{why}");
+
+    // Fearnought's client followed it to its end, and is told why it can't read back from there.
+    followed.until(finished).await;
+    followed.watch.older(live, 50, Duration::ZERO);
+    let back = followed.until(|update| matches!(update, Update::Page(_))).await;
+    assert!(matches!(&back[..], [Update::Page(Err(why))] if why.contains("Open its conversation again")), "{back:?}");
+    let (code, page, why) = fearnought(&door, &["read", &fed.convoy]).await;
+    assert!(code == Some(0) && page.contains("Answer 1."), "{page}{why}");
 }
 
 // A feeder that exits in the middle of a turn ends its session, and another launch carries the thread

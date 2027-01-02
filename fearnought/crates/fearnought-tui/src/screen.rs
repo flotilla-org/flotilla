@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use conversation_events::{AgentTask, ChecklistItem, ChecklistStatus, TaskStatus};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
-use fearnought_client::{Connection, Endpoint, Key as PopupKey, Moment, RowKind, Thread, Wake};
+use fearnought_client::{Connection, Endpoint, Key as PopupKey, Moment, RowKind, Subject, Thread, Wake};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::{Block, Clear, Widget};
@@ -88,10 +88,10 @@ fn elapsed(ms: u64) -> String {
 impl Screen {
     /// `name` is what the caller knows the conversation by; without one it
     /// goes by its title. `wake` is called from other threads.
-    pub fn open(endpoint: Endpoint, thread: &str, name: &str, wake: Wake) -> Screen {
+    pub fn open(endpoint: Endpoint, subject: impl Into<Subject>, name: &str, wake: Wake) -> Screen {
         let (queue, settled) = channel();
         let settling = Settling { queue, wake };
-        let talk = Talk::open(endpoint, thread.to_owned(), settling.clone());
+        let talk = Talk::open(endpoint, subject.into(), settling.clone());
         Screen {
             name: name.to_owned(),
             talks: vec![talk],
@@ -137,7 +137,7 @@ impl Screen {
 
     fn list_threads(&mut self) {
         let talk = self.talk();
-        if !talk.threads_stale || !matches!(talk.connection, Some(Connection::Open)) {
+        if !talk.wants_threads() {
             return;
         }
         let (endpoint, thread) = (talk.endpoint.clone(), talk.thread.clone());
@@ -177,6 +177,7 @@ impl Screen {
         let talk = &self.talks[0];
         let state = match (talk.moment(), &talk.connection) {
             (_, Some(Connection::Failed(_))) => State::Error,
+            (_, Some(Connection::Finished { .. })) => State::Idle,
             (Moment::Failed, _) => State::Error,
             (Moment::Running, _) => State::Working,
             (Moment::Idle, _) => State::Idle,
@@ -354,8 +355,12 @@ impl Screen {
 
     fn open_thread(&mut self, thread: String) {
         self.close();
+        if self.shown().saved {
+            self.talk().notice = Some("a subagent's own conversation isn't kept".to_owned());
+            return;
+        }
         let left = self.left.iter().position(|talk| talk.thread == thread).map(|at| self.left.remove(at));
-        let mut talk = left.unwrap_or_else(|| Talk::open(self.shown().endpoint.clone(), thread, self.settling.clone()));
+        let mut talk = left.unwrap_or_else(|| Talk::open(self.shown().endpoint.clone(), Subject::Thread(thread), self.settling.clone()));
         talk.threads_stale = true;
         self.talks.push(talk);
         self.area = Area::Composer;
@@ -619,6 +624,8 @@ impl Screen {
             None => return ("connecting…".to_owned(), DIM),
             Some(Connection::Retrying { why, .. }) => return (format!("lost its server, trying again: {}", refusal(why.clone())), WRONG),
             Some(Connection::Failed(why)) => return (format!("can't read it: {}", refusal(why.clone())), WRONG),
+            Some(Connection::Finished { cut_short: true }) => return ("finished · its end wasn't kept".to_owned(), DIM),
+            Some(Connection::Finished { cut_short: false }) => return ("finished".to_owned(), DIM),
             Some(Connection::Open) => {}
         }
         let (checklist, tasks, _) = self.documents();

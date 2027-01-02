@@ -177,6 +177,13 @@ def native_checks(build):
         },
     )
     _run(
+        "saved-conversation",
+        _on_display(["{python}", "tools/test-saved-conversation.py"]),
+        LINUX,
+        srcs = ["tools/test-saved-conversation.py", "tools/served_app.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl"],
+        env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
+    )
+    _run(
         "backgrounds",
         _on_display(["{python}", "tools/test-backgrounds.py"]),
         LINUX,

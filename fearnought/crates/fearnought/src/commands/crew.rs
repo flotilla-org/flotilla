@@ -1,6 +1,7 @@
 //! A crew by its address: the local flotillad's tables say which Tender
-//! publication serves its conversation, and as which thread.
-use std::collections::HashMap;
+//! publication serves its conversation, and as which thread. One that has ended
+//! is read from flotillad itself.
+use std::collections::{HashMap, HashSet};
 use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ type Row = Map<String, Value>;
 /// The most rows flotillad puts on one page.
 const ROWS: &str = "10000";
 
-/// A crew member whose conversation runs now.
+/// A crew member with a conversation, running or ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Crew {
     pub project: String,
@@ -37,6 +38,8 @@ pub struct Crew {
     pub publication: Option<PublicationId>,
     /// Unset until its feeder has declared one.
     pub thread: Option<String>,
+    /// Its session's address, once that has ended.
+    pub ended: Option<String>,
 }
 
 impl Crew {
@@ -60,7 +63,13 @@ impl Crew {
             thread: Some(text(process, "thread")).filter(|thread| !thread.is_empty()).map(str::to_owned),
             record,
             name: String::new(),
+            ended: None,
         }
+    }
+
+    /// Which launch of its role its session is: `<name>#<launch>`.
+    fn launch(&self) -> u64 {
+        self.session.rsplit_once('#').and_then(|(_, launch)| launch.parse().ok()).unwrap_or(0)
     }
 
     /// `NAME@PROJECT`, as `flotilla convoy` takes it.
@@ -68,14 +77,11 @@ impl Crew {
         (!self.name.is_empty() && !self.project.is_empty()).then(|| format!("{}@{}", self.name, self.project))
     }
 
-    /// `project/convoy/vessel/role`, as its address book shows it.
+    /// `project/convoy/vessel/role`, as its address book shows it. Of a retired
+    /// session only the convoy's record is known.
     pub fn address(&self) -> String {
-        [&self.project, &self.convoy, &self.vessel, &self.role]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("/")
+        let convoy = if self.convoy.is_empty() { &self.record } else { &self.convoy };
+        [&self.project, convoy, &self.vessel, &self.role].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("/")
     }
 
     /// Whether `reference` names it, or something it is part of: an address
@@ -114,8 +120,11 @@ impl Crew {
     }
 
     /// Its vessel's server, whichever host the vessel is on: the publication it is
-    /// served as.
+    /// served as. flotillad once it has ended.
     pub fn route(&self) -> Result<Route, String> {
+        if self.ended.is_some() {
+            return Ok(Route::Local(socket()?));
+        }
         let publication = self.publication.clone().ok_or_else(|| format!("{} names no publication", self.address()))?;
         let tender = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
         Ok(Route::Publication { tender, publication })
@@ -153,6 +162,12 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// As flotilla writes a segment's value in an address.
+fn encode(value: &str) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
+    value.bytes().map(|byte| if plain(byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(Value::as_str).unwrap_or_default()
 }
@@ -160,8 +175,7 @@ fn text<'a>(row: &'a Row, column: &str) -> &'a str {
 /// The fleet's crews with a conversation running, as the local flotillad's
 /// tables have them, other homes' included.
 pub fn running() -> Result<Vec<Crew>, String> {
-    let socket =
-        daemon_socket(|name| var_os(name).filter(|value| !value.is_empty())).ok_or("no home directory to find flotillad's socket in")?;
+    let socket = socket()?;
     let processes = rows(&socket, "process", "holder,scope,name,thread", Some(r#"state == "Realised""#))?;
     if processes.is_empty() {
         return Ok(vec![]);
@@ -170,7 +184,89 @@ pub fn running() -> Result<Vec<Crew>, String> {
     // A feeder's process is named and homed as its session.
     let sessions: HashMap<_, Row> =
         rows(&socket, "agent_session", "address,inbox", None)?.into_iter().map(|session| (key(&session), session)).collect();
-    let names: HashMap<_, _> = rows(&socket, "convoys", "metadata.name,spec.project_ref,spec.role", None)?
+    named(&socket, processes.iter().filter_map(|process| Some(Crew::read(process, sessions.get(&key(process))?))).collect())
+}
+
+/// The crews `reference` names whose sessions have all ended, each as its last
+/// session. One whose convoy is over too goes by its convoy's record or its
+/// session's address: no table says what it was started as.
+pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
+    let socket = socket()?;
+    // A session flotilla didn't start has no convoy, and no conversation kept.
+    let sessions = rows(&socket, "agent_session", "address,inbox,state,vessel", Some("has(convoy)"))?;
+    let read = |session: &Row| {
+        let process = Row::from_iter([("holder".to_owned(), Value::from(format!("vessel:{}", text(session, "vessel"))))]);
+        let over = ENDED.contains(&text(session, "state"));
+        Crew { ended: over.then(|| text(session, "address").to_owned()), ..Crew::read(&process, session) }
+    };
+    let mut crews = named(&socket, sessions.iter().map(read).collect())?;
+    crews.extend(retired(&socket, &crews)?);
+    crews.retain(|crew| crew.is_named(reference));
+    let unlisted = crews.is_empty();
+    // One that runs has no conversation to open, or it would have been found running.
+    let ended: Vec<Crew> = last(crews).into_iter().filter(|crew| crew.ended.is_some()).collect();
+    if unlisted && segments(reference).last().is_some_and(|(kind, _)| kind == "session") {
+        return Ok(vec![Crew::read(&Row::new(), &addressed(reference))]
+            .into_iter()
+            .map(|crew| Crew { ended: Some(reference.to_owned()), ..crew })
+            .collect());
+    }
+    Ok(ended)
+}
+
+/// The last session of each crew in `sessions`: the one that runs, else its
+/// newest launch. A crew is a role of a convoy's vessel, by what all its
+/// sessions tell of it, retired ones too.
+fn last(sessions: Vec<Crew>) -> Vec<Crew> {
+    let mut last: HashMap<[String; 4], Crew> = HashMap::new();
+    let current = |crew: &Crew| (crew.ended.is_none(), crew.launch());
+    for crew in sessions {
+        let seat = [&crew.home, launch_of(&crew.record), &crew.vessel, &crew.role].map(str::to_owned);
+        match last.get(&seat) {
+            Some(newer) if current(newer) >= current(&crew) => {}
+            _ => drop(last.insert(seat, crew)),
+        }
+    }
+    last.into_values().collect()
+}
+
+fn addressed(session: &str) -> Row {
+    Row::from_iter([("address".to_owned(), Value::from(session))])
+}
+
+/// The sessions that `listed` has not and a launch was for: once nothing holds
+/// a session its own table lists it no more, and its launch's still does.
+fn retired(socket: &Path, listed: &[Crew]) -> Result<Vec<Crew>, String> {
+    let held = Some("has(agent_session) && has(holder)");
+    let mut launches = rows(socket, "terminal_session", "agent_session,holder", held)?;
+    launches.extend(rows(socket, "process", "agent_session,holder", held)?);
+    let listed: HashSet<&str> = listed.iter().map(|crew| crew.session.as_str()).collect();
+    launches.retain(|launch| !listed.contains(text(launch, "agent_session")));
+    if launches.is_empty() {
+        return Ok(vec![]);
+    }
+    let vessels: HashMap<String, Row> = rows(socket, "vessel", "resource.name,convoy,convoy.home", None)?
+        .into_iter()
+        .map(|row| (text(&row, "resource.name").to_owned(), row))
+        .collect();
+    let crew = |launch: &Row| {
+        let (session, vessel) = (text(launch, "agent_session"), text(launch, "holder").strip_prefix("vessel:")?);
+        // `<what it runs in>-<vessel>-<role>#<n>`.
+        let (_, role) = launch_of(session).split_once(&format!("-{vessel}-"))?;
+        let convoy = vessels.get(vessel)?;
+        let parts = [("host", text(convoy, "convoy.home")), ("convoy", text(convoy, "convoy")), ("role", role), ("session", session)];
+        let address = parts.map(|(kind, value)| format!("{kind}:{}", encode(value))).join("/");
+        Some(Crew { ended: Some(address.clone()), ..Crew::read(launch, &addressed(&address)) })
+    };
+    Ok(launches.iter().filter_map(crew).collect())
+}
+
+/// The states of a session that runs no more.
+const ENDED: [&str; 2] = ["Ended", "Retired"];
+
+/// `crews`, each with the name its convoy was started with.
+fn named(socket: &Path, crews: Vec<Crew>) -> Result<Vec<Crew>, String> {
+    let names: HashMap<_, _> = rows(socket, "convoys", "metadata.name,spec.project_ref,spec.role", None)?
         .iter()
         .map(|convoy| {
             let column = |name| text(convoy, name).to_owned();
@@ -178,7 +274,12 @@ pub fn running() -> Result<Vec<Crew>, String> {
         })
         .collect();
     let named = |crew: Crew| Crew { name: names.get(&(crew.project.clone(), crew.record.clone())).cloned().unwrap_or_default(), ..crew };
-    Ok(processes.iter().filter_map(|process| Some(named(Crew::read(process, sessions.get(&key(process))?)))).collect())
+    Ok(crews.into_iter().map(named).collect())
+}
+
+fn socket() -> Result<PathBuf, String> {
+    let env = |name: &str| var_os(name).filter(|value| !value.is_empty());
+    Ok(daemon_socket(env).ok_or("no home directory to find flotillad's socket in")?)
 }
 
 /// As the `flotilla` command finds it.
@@ -247,6 +348,37 @@ mod tests {
             "address": "host:h1/convoy:convoy-7%239/role:coder/session:s%2342", "inbox": "project:my%20app/convoy:convoy-7%239/role:coder",
         }));
         Crew::read(&process, &session)
+    }
+
+    /// Session `launch` of `role` in convoy `record`, as its table lists it, or
+    /// as its launch alone tells of it once it has retired.
+    fn session(record: &str, role: &str, launch: u64, state: &str) -> Crew {
+        let address = format!("host:h1/convoy:{}/role:{role}/session:s%23{launch}", encode(record));
+        let mut row = addressed(&address);
+        if state != "Retired" {
+            row.insert("inbox".to_owned(), format!("project:app/convoy:{}/role:{role}", encode(record)).into());
+        }
+        let process = Row::from_iter([("holder".to_owned(), Value::from(format!("vessel:{}-work#{launch}", launch_of(record))))]);
+        Crew { ended: (state != "Live").then_some(address), ..Crew::read(&process, &row) }
+    }
+
+    // A crew's retired sessions tell less of it than the one that is listed,
+    // and are its own still; another convoy's aren't.
+    #[test]
+    fn a_crews_retired_sessions_count_as_its_own_and_no_other_convoys() {
+        for later in ["Live", "Ended"] {
+            let crew = [session("convoy-7#9", "coder", 42, "Retired"), session("convoy-7#9", "coder", 50, later)];
+            for crew in [crew.to_vec(), crew.iter().rev().cloned().collect()] {
+                assert!(crew.iter().all(|crew| crew.is_named("convoy-7#9/coder")));
+                let last = last(crew);
+                assert_eq!(last.iter().map(|crew| crew.session.as_str()).collect::<Vec<_>>(), ["s#50"], "{later}");
+            }
+        }
+        let two = vec![session("convoy-7#9", "coder", 42, "Retired"), session("convoy-8#3", "coder", 50, "Retired")];
+        let mut named: Vec<String> = last(two.clone()).iter().map(Crew::address).collect();
+        named.sort();
+        assert_eq!(named, ["convoy-7#9/work/coder", "convoy-8#3/work/coder"]);
+        assert!(named.iter().zip(&two).all(|(name, crew)| crew.is_named(name)), "each is named by what it is listed as");
     }
 
     // A crew is found by every form its address is written in, whole or down to

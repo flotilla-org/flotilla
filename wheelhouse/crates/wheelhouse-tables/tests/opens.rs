@@ -7,6 +7,7 @@ mod support;
 
 use serde_json::json;
 use support::*;
+use wheelhouse_core::managed::ContentState;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::suggested_layout::{AgentOpensAs, CommandLine, LocalRecipe};
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, WorkspaceId};
@@ -297,6 +298,133 @@ fn a_seat_shows_its_latest_launch_while_both_run() {
     let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
     assert_eq!(keys, [member("coder")]);
     assert_eq!(opens(&mut fleet, workspace, &member("coder")), conversing());
+}
+
+/// A session's row once its agent has begun a conversation.
+fn conversed(name: &str, role: &str, state: &str) -> serde_json::Value {
+    let mut row = session(name, "c1", role, state);
+    row["thread_id"] = json!("thread-1");
+    row
+}
+
+fn saved(name: &str, role: &str, daemon: &str) -> LocalRecipe {
+    LocalRecipe::SavedConversation { daemon: daemon.into(), session: session_address(name, "c1", role) }
+}
+
+/// A crew's panel, its own workspace's and its convoy's, goes over to the
+/// conversation flotillad kept once the crew has ended, whether it had a
+/// terminal or a feeder; the next launch takes the seat back.
+#[test]
+fn a_finished_crew_opens_on_its_saved_conversation() {
+    for state in ["Ended", "Retired"] {
+        let mut fleet = crewed();
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Live"), conversed("s2", "reviewer", "Live")]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+        fleet.rows("process", vec![feeder("p1", "s2", "Realised")]);
+        let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+        let workspace = open(&mut fleet, &convoy);
+        assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+        assert_eq!(opens(&mut fleet, workspace, &member("reviewer")), conversing());
+
+        fleet.rows("agent_session", vec![conversed("s1", "coder", state), conversed("s2", "reviewer", state)]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Gone")]);
+        fleet.rows("process", vec![feeder("p1", "s2", "Gone")]);
+        for (name, role) in [("s1", "coder"), ("s2", "reviewer")] {
+            assert_eq!(opens(&mut fleet, workspace, &member(role)), saved(name, role, ""), "{role} {state}");
+        }
+
+        let mut next = conversed("s1#2", "coder", "Live");
+        next["address"] = json!("host:feta/convoy:c1/role:coder/session:s1%232");
+        fleet.upsert("agent_session", json!(["feta", "s1#2"]), next);
+        fleet.upsert("terminal_session", json!(["feta", "t2"]), terminal("t1", "s1#2", "Realised"));
+        assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+
+        // Opened directly, in place of the convoy's.
+        for (name, role) in [("s1", "coder"), ("s2", "reviewer")] {
+            let subject = fleet.entity("session", &session_address(name, "c1", role));
+            let direct = open(&mut fleet, &subject);
+            assert_eq!(opened(&mut fleet, direct).1, saved(name, role, ""), "{role} {state}");
+        }
+    }
+}
+
+/// flotillad drops a finished crew's session from its table once nothing holds
+/// it, which may be as it ends. Whoever has its panel open keeps it, through
+/// its convoy or by itself, whether or not its end was seen first.
+#[test]
+fn a_finished_crews_panel_outlives_its_sessions_row() {
+    let drop_row = |fleet: &mut Fleet| fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s1"]}));
+    for (end_seen, through_convoy) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut fleet = crewed();
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Live"), conversed("s2", "reviewer", "Live")]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+        let (subject, slot) = match through_convoy {
+            true => (fleet.entity("convoy", "project:wheelhouse/convoy:c1"), member("coder")),
+            false => (fleet.entity("session", &session_address("s1", "c1", "coder")), "primary".to_owned()),
+        };
+        let workspace = open(&mut fleet, &subject);
+        assert_eq!(opens(&mut fleet, workspace, &slot), binding());
+        if end_seen {
+            fleet.upsert("agent_session", json!(["feta", "s1"]), conversed("s1", "coder", "Ended"));
+        }
+        drop_row(&mut fleet);
+        assert_eq!(opens(&mut fleet, workspace, &slot), saved("s1", "coder", ""), "end seen {end_seen}, convoy {through_convoy}");
+        fleet.rows("terminal_session", vec![]);
+        fleet.upsert("convoys", json!(["c1"]), convoy("c1", "wheelhouse", "coder", "Landed"));
+        assert_eq!(opens(&mut fleet, workspace, &slot), saved("s1", "coder", ""), "end seen {end_seen}, convoy {through_convoy}");
+    }
+
+    // Its seat's next launch takes the panel, and nothing is left of the one before.
+    let mut fleet = crewed();
+    fleet.rows("agent_session", vec![conversed("s1", "coder", "Live")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    drop_row(&mut fleet);
+    let mut next = conversed("s1#2", "coder", "Live");
+    next["address"] = json!("host:feta/convoy:c1/role:coder/session:s1%232");
+    let patches = fleet.upsert("agent_session", json!(["feta", "s1#2"]), next);
+    fleet.upsert("terminal_session", json!(["feta", "t2"]), terminal("t1", "s1#2", "Realised"));
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+    let first = session_address("s1", "c1", "coder");
+    let unset = |patch: &&MetadataPatch| {
+        matches!(&patch.target, MetadataTarget::Entity(entity) if entity.id == first) && patch.unset.iter().any(|key| key == "entity.kind")
+    };
+    assert!(patches.iter().any(|patch| unset(&patch)), "{patches:?}");
+
+    // One listed again is as its table says.
+    fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s1#2"]}));
+    fleet.rows("agent_session", vec![conversed("s1", "coder", "Live")]);
+    drop_row(&mut fleet);
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), saved("s1", "coder", ""));
+    fleet.upsert("agent_session", json!(["feta", "s1"]), conversed("s1", "coder", "Live"));
+    fleet.upsert("terminal_session", json!(["feta", "t1"]), terminal("t1", "s1", "Realised"));
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+    drop_row(&mut fleet);
+
+    // Its convoy's row goes too, once that is over: the panel stays, with what it shows.
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), saved("s1", "coder", ""));
+    fleet.send("convoys", json!({"type": "delete", "key": ["c1"]}));
+    let slots: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(slots, [member("coder")]);
+    assert_eq!(fleet.sidebar.plan_slot(workspace, &member("coder"), "").unwrap().state, ContentState::Unavailable);
+}
+
+/// It is read where its fleet is: a fleet read through Tender by its
+/// publication, and this machine's own by none.
+#[test]
+fn a_saved_conversation_is_read_from_its_own_fleet() {
+    let published = "tender/ab12:flotilla/http/f/h";
+    for (daemon, from) in [(["--daemon", published], published), (["--socket", "/run/flotilla.sock"], "")] {
+        let mut fleet = Fleet::new();
+        fleet.subjects = std::mem::replace(&mut fleet.subjects, wheelhouse_tables::Subjects::new(&listing()))
+            .read_from(daemon.map(str::to_owned).to_vec());
+        fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+        fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Landed")]);
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Ended")]);
+        let subject = fleet.entity("session", &session_address("s1", "c1", "coder"));
+        let workspace = open(&mut fleet, &subject);
+        assert_eq!(opened(&mut fleet, workspace).1, saved("s1", "coder", from));
+    }
 }
 
 /// A crew that is over says so where its terminal would be, a failed one

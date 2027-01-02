@@ -120,9 +120,11 @@ pub struct ViewSpecView {
     pub cleat_runtime_root: Text,
     pub cleat_daemon: Text,
     pub agent_thread: Text,
-    /// WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender", or "ssh",
-    /// which a saved View may still name and nothing reads; and the ssh
-    /// destination, empty for any other.
+    /// WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender",
+    /// "flotillad" (a session's saved conversation: agent_thread is the
+    /// session's address, endpoint the flotillad's publication, or "local"),
+    /// or "ssh", which a saved View may still name and nothing reads; and the
+    /// ssh destination, empty for any other.
     pub agent_transport: Text,
     pub agent_host: Text,
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
@@ -212,6 +214,7 @@ impl ViewSpecView {
             WHEELHOUSE_SLOT_AGENT_SESSION => {
                 let thread = self.agent_thread.read()?;
                 Content::Local(match agent_endpoint(&self.agent_transport.read()?, self.endpoint.read()?)? {
+                    AgentEndpoint::Flotillad(daemon) => LocalRecipe::SavedConversation { daemon, session: thread },
                     AgentEndpoint::Published(id) => LocalRecipe::AgentBinding { scope: id.scope.0, name: id.name, thread },
                     AgentEndpoint::At(transport, endpoint) => {
                         LocalRecipe::AgentSession { transport, host: self.agent_host.read()?, endpoint, thread }
@@ -229,6 +232,7 @@ impl ViewSpecView {
             WHEELHOUSE_SLOT_AGENT_DOCUMENT => {
                 let (thread, key) = (self.agent_thread.read()?, self.document_key.read()?);
                 Content::Local(match agent_endpoint(&self.agent_transport.read()?, self.endpoint.read()?)? {
+                    AgentEndpoint::Flotillad(_) => return Err(NO_DOCUMENTS.to_owned()),
                     AgentEndpoint::Published(id) => LocalRecipe::AgentBindingDocument { scope: id.scope.0, name: id.name, thread, key },
                     AgentEndpoint::At(transport, endpoint) => {
                         LocalRecipe::AgentDocument { transport, host: self.agent_host.read()?, endpoint, thread, key }
@@ -329,6 +333,12 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
             out.agent_transport = Text::borrowed(TENDER);
             out.agent_thread = Text::borrowed(thread);
         }
+        LocalRecipe::SavedConversation { daemon, session } => {
+            out.content = WHEELHOUSE_SLOT_AGENT_SESSION;
+            out.agent_transport = Text::borrowed(FLOTILLAD);
+            out.endpoint = Text::borrowed(if daemon.is_empty() { THIS_MACHINE } else { daemon });
+            out.agent_thread = Text::borrowed(session);
+        }
         LocalRecipe::AgentBindingDocument { scope, name, thread, key } => {
             out.content = WHEELHOUSE_SLOT_AGENT_DOCUMENT;
             storage.publication = PublicationId::new(scope, name).to_string();
@@ -352,8 +362,19 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
 /// The agent transport whose endpoint is a Tender publication.
 const TENDER: &str = "tender";
 
+/// The agent transport whose endpoint is a flotillad and whose thread is a
+/// session's address: a crew's conversation once the crew has ended.
+const FLOTILLAD: &str = "flotillad";
+/// This machine's own flotillad as that endpoint, which a host may not leave
+/// empty.
+const THIS_MACHINE: &str = "local";
+const NO_DOCUMENTS: &str = "a saved conversation has no checklist or tasks: they aren't kept once its crew has ended";
+
 /// Where an agent session is, as a host names it.
 pub(crate) enum AgentEndpoint {
+    /// A saved conversation, at the flotillad published so, or this
+    /// machine's own when empty.
+    Flotillad(String),
     Published(PublicationId),
     At(CleatTransport, String),
 }
@@ -363,6 +384,8 @@ pub(crate) enum AgentEndpoint {
 pub(crate) fn agent_endpoint(transport: &str, endpoint: String) -> Result<AgentEndpoint, String> {
     let transport = match transport {
         TENDER => return endpoint.parse().map(AgentEndpoint::Published).map_err(|error| format!("{error}")),
+        FLOTILLAD if endpoint == THIS_MACHINE => return Ok(AgentEndpoint::Flotillad(String::new())),
+        FLOTILLAD => return Ok(AgentEndpoint::Flotillad(endpoint)),
         "" => CleatTransport::Local,
         text => CleatTransport::parse(text).ok_or_else(|| format!("unknown agent transport {text:?}"))?,
     };

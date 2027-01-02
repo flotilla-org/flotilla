@@ -29,6 +29,7 @@ wheelhouse-suite.workspace = true
 binnacle-core.workspace = true
 binnacle-group.workspace = true
 binnacle-memory.workspace = true
+binnacle-described-http.workspace = true
 binnacle-ffi.workspace = true
 image = {workspace = true, features = ["jpeg", "png", "webp"]}
 png.workspace = true

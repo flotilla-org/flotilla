@@ -770,13 +770,14 @@ uishell_store_unshown(Arena *arena, String8 key, UIShell_ViewSpec *spec)
     case WHEELHOUSE_SLOT_AGENT_SESSION:
     {
       // The Agent View client reaches a Local Endpoint here (a Unix socket,
-      // or a named pipe on Windows) or a Tender publication. One saved over
+      // or a named pipe on Windows), a Tender publication, or a flotillad's
+      // saved conversation. One saved over
       // ssh isn't read any more, and a transport Wheelhouse doesn't know is
       // never guessed at.
       if(spec->endpoint.size == 0) { return push_str8f(arena, "agent thread %S names no endpoint", spec->agent_thread); }
       if(str8_match(spec->agent_transport, str8_lit("ssh"), 0))
       { return push_str8f(arena, "agent thread %S on %S, over ssh and not through Tender", spec->agent_thread, spec->agent_host); }
-      if(spec->agent_transport.size && !str8_match(spec->agent_transport, str8_lit("tender"), 0))
+      if(spec->agent_transport.size && !str8_match(spec->agent_transport, str8_lit("tender"), 0) && !uishell_rt_saved(spec->agent_transport))
       { return push_str8f(arena, "agent thread %S over transport \"%S\"", spec->agent_thread, spec->agent_transport); }
       return str8_zero();
     }
@@ -1844,6 +1845,7 @@ uishell_store_recipe_text(Arena *arena, UIShell_ViewSpec *recipe)
     case WHEELHOUSE_SLOT_AGENT_SESSION:
     {
       if(recipe->agent_host.size) { return push_str8f(arena, "agent thread %S on %S", recipe->agent_thread, recipe->agent_host); }
+      if(uishell_rt_saved(recipe->agent_transport)) { return push_str8f(arena, "the saved conversation of %S", recipe->agent_thread); }
       return push_str8f(arena, "agent thread %S", recipe->agent_thread);
     }
     case WHEELHOUSE_SLOT_AGENT_DOCUMENT: return push_str8f(arena, "the %S of agent thread %S", recipe->document_key, recipe->agent_thread);

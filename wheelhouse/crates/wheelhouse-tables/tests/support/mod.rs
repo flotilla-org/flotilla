@@ -59,7 +59,7 @@ pub fn description(table: &str) -> Json {
         }),
         "agent_session" => json!({
             "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("convoy", &[]), field("role", &["caption"]),
-                field("state", &["state"]), field("activity", &["badge"]), field("address", &[])],
+                field("state", &["state"]), field("activity", &["badge"]), field("address", &[]), field("thread_id", &[])],
             "primaryKey": ["resource.home", "resource.name"],
             "subject": {"kind": "session", "field": "address"},
             "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],

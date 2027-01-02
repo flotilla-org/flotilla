@@ -86,6 +86,7 @@ fn flat(spec: &ViewSpec) -> Flat {
         // The C had these as sessions at a computed socket; its View now
         // holds the publication.
         Content::Local(LocalRecipe::AgentBinding { scope, name, thread }) => ("agent", vec!["tender", scope, name, thread], false),
+        Content::Local(LocalRecipe::SavedConversation { daemon, session }) => ("agent", vec!["flotillad", daemon, session], false),
         Content::Local(LocalRecipe::AgentBindingDocument { scope, name, thread, key }) => {
             ("agent-document", vec!["tender", scope, name, thread, key], false)
         }

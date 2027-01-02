@@ -17,8 +17,10 @@ use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use conversation_events::{Event, Hello, Page, RunFinished, RunStarted, Snapshot, StateSnapshot, TextMessageContent, CONTRACT, STATUS};
-use fearnought_client::{Connection, Endpoint, Moment, PostStatus, Route, Step, Tail, Update, Watch, MOST_PENDING};
+use conversation_events::{
+    Event, Hello, Page, RunError, RunFinished, RunStarted, Snapshot, StateSnapshot, TextMessageContent, CONTRACT, STATUS,
+};
+use fearnought_client::{Connection, Endpoint, Moment, PostStatus, Route, Step, Subject, Tail, Update, Watch, MOST_PENDING};
 use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::Encoding;
 use serde::Deserialize;
@@ -192,11 +194,11 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn open(endpoint: &Endpoint, thread: &str) -> Watcher {
+    fn open(endpoint: &Endpoint, subject: impl Into<Subject>) -> Watcher {
         let (wake, woken) = mpsc::channel();
         let wake = Mutex::new(wake);
         let watch = endpoint.watch(
-            thread,
+            subject,
             Arc::new(move || {
                 let _ = wake.lock().unwrap().send(());
             }),
@@ -572,4 +574,200 @@ fn a_tail_across_a_restart_never_stands_at_a_moment_long_past() {
     }
     assert_eq!(seqs, (1000..=last).collect::<Vec<_>>());
     assert_eq!(stood, [Moment::Running]);
+}
+
+/// An ended session's address, with the escapes flotilla writes in one.
+const SESSION: &str = "host:h1/convoy:fix%231/role:coder/session:fix-coder%2342";
+
+/// What flotillad's route answers next.
+#[derive(Clone)]
+enum Answer {
+    /// The stream from a snapshot of the newest two events, or past `after`, then its end.
+    Whole,
+    /// The same, its end not kept.
+    CutShort,
+    /// As far as the event `seq`, then lost: in the middle of an event, or with a broken body.
+    Lost {
+        seq: u64,
+        mid_event: bool,
+    },
+    Refused(u16, &'static str),
+}
+
+/// flotillad's side of `GET /v1/conversations/{session}/events` (`flotilla/docs/conversations.md`).
+struct Flotillad {
+    /// Taken in turn by streams; the last stays.
+    answers: Mutex<Vec<Answer>>,
+    /// Given to pages before this.
+    renumbered_from: u64,
+    queries: Mutex<Vec<String>>,
+}
+
+const SAID: &str = "As flotillad says it.";
+
+fn refused(headers: &HeaderMap, status: u16, code: &str) -> Response {
+    Encoding::for_errors(headers).error_code(StatusCode::from_u16(status).unwrap(), code, SAID)
+}
+
+async fn session_events(
+    State(f): State<Arc<Flotillad>>,
+    Path(session): Path<String>,
+    Query(q): Query<Params>,
+    headers: HeaderMap,
+) -> Response {
+    assert_eq!(session, SESSION);
+    let all: Vec<Event> = (1..=6).map(content).collect();
+    if let Some(before) = q.before {
+        f.queries.lock().unwrap().push(format!("before={before}"));
+        if before >= f.renumbered_from {
+            return refused(&headers, 500, "renumbered");
+        }
+        let events = all.into_iter().filter(|event| event.seq() < before).collect();
+        return Encoding::negotiate(&headers).unwrap().render(StatusCode::OK, Page { events, earlier_items: 0, oldest_seq: 1 });
+    }
+    f.queries.lock().unwrap().push(q.after.map(|n| format!("after={n}")).unwrap_or_default());
+    let answer = {
+        let mut answers = f.answers.lock().unwrap();
+        if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        }
+    };
+    if let Answer::Refused(status, code) = answer {
+        return refused(&headers, status, code);
+    }
+    let encoding = Encoding::negotiate_sequence(&headers).unwrap();
+    let snapshot = q.after.is_none().then_some(Snapshot { earlier_items: 4, oldest_seq: 5 });
+    let mut events = vec![Event::Hello(Hello { contract: CONTRACT, snapshot, ..Hello::default() })];
+    events.extend(all.into_iter().filter(|event| event.seq() > q.after.unwrap_or(4)));
+    let mut parts: Vec<Result<Bytes, std::io::Error>> = vec![];
+    let mut send = |event: &Event| parts.push(Ok(encoding.encode_item(event).unwrap().into()));
+    match answer {
+        Answer::Lost { seq, mid_event } => {
+            events.iter().filter(|event| event.seq() <= seq).for_each(&mut send);
+            parts.push(if mid_event {
+                Ok(encoding.encode_item(&content(seq + 1)).unwrap()[..5].to_vec().into())
+            } else {
+                Err(std::io::Error::other("fallen behind"))
+            });
+        }
+        _ => events.iter().for_each(&mut send),
+    }
+    if matches!(answer, Answer::CutShort) {
+        let error = RunError { seq: 7, message: "Not saved.".into(), code: Some("log_not_closed".into()), ..RunError::default() };
+        parts.push(Ok(encoding.encode_item(&Event::RunError(error)).unwrap().into()));
+    }
+    ([("content-type", encoding.sequence_type())], Body::from_stream(stream::iter(parts).then(after_the_rest))).into_response()
+}
+
+/// A body that breaks at once takes what came before it along.
+async fn after_the_rest(part: Result<Bytes, std::io::Error>) -> Result<Bytes, std::io::Error> {
+    if part.is_err() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    part
+}
+
+fn flotillad(answers: Vec<Answer>, renumbered_from: u64) -> (tempfile::TempDir, Endpoint, Arc<Flotillad>) {
+    let served = Arc::new(Flotillad { answers: Mutex::new(answers), renumbered_from, queries: Mutex::default() });
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("flotilla.sock");
+    serve_at(socket.clone(), Router::new().route("/v1/conversations/{session}/events", get(session_events)).with_state(served.clone()));
+    (dir, Endpoint::open(&Route::Local(socket)).unwrap(), served)
+}
+
+fn session() -> Subject {
+    Subject::Session(SESSION.to_owned())
+}
+
+fn is_finished(update: &Update) -> bool {
+    matches!(update, Update::Connection(Connection::Finished { .. }))
+}
+
+/// Long enough for a watch that would ask again to have done so.
+const AGAIN: Duration = Duration::from_millis(600);
+
+#[test]
+fn a_session_whose_stream_closes_is_finished_and_not_asked_for_again() {
+    for (answer, cut_short, last) in [(Answer::Whole, false, 6), (Answer::CutShort, true, 7)] {
+        let (_dir, endpoint, served) = flotillad(vec![answer], u64::MAX);
+        let mut watcher = Watcher::open(&endpoint, session());
+        watcher.until("its end", |seen| seen.iter().any(is_finished));
+        assert_eq!(watcher.seqs(), (5..=last).collect::<Vec<_>>());
+        assert_eq!(watcher.seen.last(), Some(&Update::Connection(Connection::Finished { cut_short })));
+        watcher.watch.older(5, 10, Duration::ZERO);
+        watcher.until("an older page", |seen| seen.iter().any(|u| matches!(u, Update::Page(Ok(page)) if page.events.len() == 4)));
+        thread::sleep(AGAIN);
+        assert_eq!(*served.queries.lock().unwrap(), ["", "before=5"]);
+    }
+}
+
+#[test]
+fn a_session_whose_stream_is_lost_goes_on_from_its_last_event() {
+    for mid_event in [false, true] {
+        let (_dir, endpoint, served) = flotillad(vec![Answer::Lost { seq: 5, mid_event }, Answer::Whole], u64::MAX);
+        let mut watcher = Watcher::open(&endpoint, session());
+        watcher.until("its end", |seen| seen.iter().any(is_finished));
+        assert_eq!(watcher.seqs(), [5, 6]);
+        assert_eq!(*served.queries.lock().unwrap(), ["", "after=5"], "mid event: {mid_event}");
+    }
+}
+
+// Many of flotillad's refusals that stand are a 5xx.
+#[test]
+fn a_sessions_refusal_is_asked_again_by_its_code_and_says_why() {
+    let (_dir, endpoint, _) = flotillad(vec![Answer::Refused(503, "unavailable"), Answer::Whole], u64::MAX);
+    let mut watcher = Watcher::open(&endpoint, session());
+    watcher.until("its end", |seen| seen.iter().any(is_finished));
+    assert_eq!(watcher.seen[0], Update::Connection(Connection::Retrying { attempt: 1, why: SAID.into() }));
+    let final_ones = [
+        (404, "no_conversation"),
+        (404, "unknown_session"),
+        (501, "not_served"),
+        (500, "not_saved"),
+        (500, "unreadable"),
+        (500, "renumbered"),
+        (401, "unauthorized"),
+    ];
+    for (status, code) in final_ones {
+        // At first, and once some of it has been read.
+        for read in [vec![], vec![Answer::Lost { seq: 5, mid_event: false }]] {
+            let asked = read.len() + 1;
+            let (_dir, endpoint, served) = flotillad([read, vec![Answer::Refused(status, code)]].concat(), u64::MAX);
+            let mut watcher = Watcher::open(&endpoint, session());
+            watcher.until("its refusal", |seen| seen.last() == Some(&Update::Connection(Connection::Failed(SAID.into()))));
+            thread::sleep(AGAIN);
+            assert_eq!(served.queries.lock().unwrap().len(), asked, "{code}");
+        }
+    }
+}
+
+#[test]
+fn a_page_refused_as_renumbered_says_why_and_starts_nothing_over() {
+    let (_dir, endpoint, served) = flotillad(vec![Answer::Whole], 100);
+    let mut watcher = Watcher::open(&endpoint, session());
+    watcher.until("its end", |seen| seen.iter().any(is_finished));
+    // As the first `seq` it had while it ran.
+    watcher.watch.older(1000, 10, Duration::ZERO);
+    watcher.until("its refusal", |seen| seen.last() == Some(&Update::Page(Err(SAID.into()))));
+    thread::sleep(AGAIN);
+    assert_eq!(*served.queries.lock().unwrap(), ["", "before=1000"]);
+}
+
+#[test]
+fn an_ended_sessions_newest_page_and_tail_come_from_its_stream() {
+    let (_dir, endpoint, served) = flotillad(vec![Answer::Whole], 100);
+    let seqs = |page: &Page| page.events.iter().map(Event::seq).collect::<Vec<_>>();
+    let page = endpoint.page(session(), None, 10).unwrap();
+    assert_eq!((seqs(&page), page.earlier_items, page.oldest_seq), (vec![5, 6], 4, 5));
+    let page = endpoint.page(session(), None, 60).unwrap();
+    assert_eq!((seqs(&page), page.earlier_items), ((1..=6).collect(), 0), "more than a snapshot holds");
+    let mut tail = Tail::open(&endpoint, session(), 10).unwrap();
+    assert_eq!(tail.next(None).unwrap(), Step::Opened);
+    assert_eq!(tail.next(None).unwrap(), Step::Finished);
+    assert!(tail.finished());
+    assert!(!served.queries.lock().unwrap().iter().any(|query| query.starts_with("before=9")));
+    let (_dir, endpoint, _) = flotillad(vec![Answer::Refused(500, "not_saved")], 100);
+    assert_eq!(endpoint.page(session(), None, 10), Err(SAID.to_owned()));
 }

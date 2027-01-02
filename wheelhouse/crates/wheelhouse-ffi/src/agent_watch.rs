@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use ::rich_text::{RichText, SubscriptionId};
 use conversation_events::Event;
-use fearnought_client::{retry_after, Connection, Endpoint, Route, Update, Watch};
+use fearnought_client::{retry_after, Connection, Endpoint, Route, Subject, Update, Watch};
 use wheelhouse_core::suggested_layout::{invalid_agent_field, CleatTransport};
+use wheelhouse_tables_http::{route as daemon_route, Route as DaemonRoute};
 
 use crate::rich_text::WheelhouseRichText;
 use crate::slots::{agent_endpoint, AgentEndpoint};
@@ -26,9 +27,13 @@ pub const WHEELHOUSE_AGENT_OPEN: u32 = 1;
 pub const WHEELHOUSE_AGENT_RETRYING: u32 = 2;
 /// Refused for good, as for a thread the producer doesn't have.
 pub const WHEELHOUSE_AGENT_FAILED: u32 = 3;
+/// The crew has ended, and all that was kept of its conversation is here.
+pub const WHEELHOUSE_AGENT_FINISHED: u32 = 4;
 
 /// Completed items asked for at a time.
 const PAGE_ITEMS: u32 = 50;
+/// Said of a saved conversation whose last part is missing.
+const CUT_SHORT: &str = "its end wasn't kept";
 
 pub struct WheelhouseAgentWatch {
     watch: Watch,
@@ -62,7 +67,10 @@ impl Handle for WheelhouseAgentWatch {
 
 /// Watches `thread` at `endpoint`: a Local Endpoint's socket on this machine
 /// (`transport` "local" or empty), or over "tender" the publication
-/// <scope>:<name>, whichever host carries it. `host` is empty for both; an
+/// <scope>:<name>, whichever host carries it. Over "flotillad" `thread` is an
+/// agent session's address, and its conversation is read as the flotillad at
+/// `endpoint` (its publication, or "local" for this machine's) keeps it: when
+/// it closes it is finished. `host` is empty for all three; an
 /// endpoint saved over "ssh" is refused, saying so. It shares its connection
 /// with every other watch and post of it. `wake` (if not NULL) is called from
 /// another thread whenever updates wait. Free it with
@@ -78,9 +86,13 @@ pub unsafe extern "C" fn wheelhouse_agent_watch_open(
 ) -> *mut WheelhouseAgentWatch {
     pure(error_out, || {
         let thread = thread.read()?;
-        let route = route(&transport.read()?, host.read()?, endpoint.read()?, &thread)?;
+        let (transport, endpoint) = (transport.read()?, endpoint.read()?);
+        let (route, subject) = match agent_endpoint(&transport, endpoint.clone())? {
+            AgentEndpoint::Flotillad(daemon) => (flotillad(&daemon)?, Subject::Session(thread)),
+            _ => (route(&transport, host.read()?, endpoint, &thread)?, Subject::Thread(thread)),
+        };
         let endpoint = Endpoint::shared(&route).map_err(|error| error.to_string())?;
-        let watch = endpoint.watch(&thread, Arc::new(move || wake.map_or((), |wake| wake())));
+        let watch = endpoint.watch(subject, Arc::new(move || wake.map_or((), |wake| wake())));
         Ok(Box::into_raw(Box::new(WheelhouseAgentWatch { watch, pump: Pump::default(), connection: None, poisoned: false })))
     })
     .unwrap_or(ptr::null_mut())
@@ -88,6 +100,20 @@ pub unsafe extern "C" fn wheelhouse_agent_watch_open(
 
 /// What an agent session saved over ssh shows: Wheelhouse no longer reads one.
 const OVER_SSH: &str = "an agent reached over ssh isn't read any more: publish it through Tender, and open its publication";
+
+/// What sending to a saved conversation's agent says.
+const ENDED: &str = "this crew has finished, and only its conversation was kept";
+
+/// The flotillad published as `daemon`, or this machine's own when empty.
+fn flotillad(daemon: &str) -> Result<Route, String> {
+    let tender = || tender_types::paths::runtime_dir_from_env().map_err(|error| error.to_string());
+    let runtime = tender();
+    match daemon_route("", daemon, |name| std::env::var_os(name), || runtime.clone())? {
+        DaemonRoute::Local(binnacle_described_http::Endpoint::Unix(socket)) => Ok(Route::Local(socket)),
+        DaemonRoute::Local(endpoint) => Err(format!("flotillad can't be read at {endpoint:?}")),
+        DaemonRoute::Binding(binding) => Ok(Route::Publication { tender: runtime?, publication: binding.publication }),
+    }
+}
 
 /// Where a View's agent session is, if a host can reach it: its settings
 /// are the user's to edit, so they are checked as a Suggested Layout's are.
@@ -101,6 +127,7 @@ pub(crate) fn route(transport: &str, host: String, endpoint: String, thread: &st
                 tender_types::paths::runtime_dir_from_env().map_err(|error| format!("no Tender runtime directory here ({error})"))?;
             return Ok(Route::Publication { tender, publication });
         }
+        AgentEndpoint::Flotillad(_) => return Err(ENDED.to_owned()),
         AgentEndpoint::At(CleatTransport::Ssh, _) => return Err(OVER_SSH.to_owned()),
         AgentEndpoint::At(transport, endpoint) => match invalid_agent_field(transport, &host, &endpoint, thread) {
             Some(field) => return Err(format!("the agent session's {field} can't be reached over {}", transport.as_str())),
@@ -212,27 +239,25 @@ fn flush(events: &mut Vec<Event>, rich: &mut RichText) -> u32 {
     }
 }
 
-/// The watch's WHEELHOUSE_AGENT_CONNECTING..FAILED state; why it is
-/// retrying or failed goes to `why_out`.
+/// The watch's WHEELHOUSE_AGENT_CONNECTING..FINISHED state; why it is
+/// retrying or failed, or what a finished one lacks, goes to `why_out`, which the watch keeps
+/// until its next pump.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_agent_watch_connection(
     w: *mut WheelhouseAgentWatch,
-    why_out: *mut Bytes,
+    why_out: *mut Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(w, error_out, |w| {
-        Ok(match &w.connection {
-            None => WHEELHOUSE_AGENT_CONNECTING,
-            Some(Connection::Open) => WHEELHOUSE_AGENT_OPEN,
-            Some(Connection::Retrying { why, .. }) => {
-                write_bytes(why_out, why.clone().into_bytes())?;
-                WHEELHOUSE_AGENT_RETRYING
-            }
-            Some(Connection::Failed(why)) => {
-                write_bytes(why_out, why.clone().into_bytes())?;
-                WHEELHOUSE_AGENT_FAILED
-            }
-        })
+        let (state, why) = match &w.connection {
+            None => (WHEELHOUSE_AGENT_CONNECTING, ""),
+            Some(Connection::Open) => (WHEELHOUSE_AGENT_OPEN, ""),
+            Some(Connection::Retrying { why, .. }) => (WHEELHOUSE_AGENT_RETRYING, why.as_str()),
+            Some(Connection::Failed(why)) => (WHEELHOUSE_AGENT_FAILED, why.as_str()),
+            Some(Connection::Finished { cut_short }) => (WHEELHOUSE_AGENT_FINISHED, if *cut_short { CUT_SHORT } else { "" }),
+        };
+        *why_out.as_mut().ok_or("null output")? = Text::borrowed(why);
+        Ok(state)
     })
     .unwrap_or(WHEELHOUSE_AGENT_FAILED)
 }

@@ -356,7 +356,9 @@ pub fn content_kind(spec: &ViewSpec) -> String {
         Content::Local(LocalRecipe::Command { .. } | LocalRecipe::CleatBinding { .. }) => "terminal".into(),
         Content::Local(LocalRecipe::Jackstay { .. }) => "jackstay".into(),
         Content::Local(LocalRecipe::File { .. } | LocalRecipe::Text { .. }) => "text".into(),
-        Content::Local(LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. }) => "conversation".into(),
+        Content::Local(LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. } | LocalRecipe::SavedConversation { .. }) => {
+            "conversation".into()
+        }
         Content::Variable { .. } => "selection".into(),
         Content::HostDocument { .. } | Content::Local(LocalRecipe::AgentDocument { .. } | LocalRecipe::AgentBindingDocument { .. }) => {
             "document".into()

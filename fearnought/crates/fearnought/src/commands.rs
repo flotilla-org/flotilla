@@ -9,7 +9,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use conversation_events::{
     write as write_events, Event, Hello, Interrupt, Outcome, Page, ResumeEntry, ResumeStatus, RunFinished, Snapshot, CONTRACT,
 };
-use fearnought_client::{Endpoint, Moment, Route, Standing, Step, Tail, Thread};
+use fearnought_client::{Endpoint, Moment, Route, Standing, Step, Subject, Tail, Thread};
 use fearnought_tui::{run as run_screen, Choice, Opened, Source};
 use serde_json::{from_slice, json, to_value, Value};
 use uuid::Uuid;
@@ -18,7 +18,7 @@ mod crew;
 mod questions;
 mod transcript;
 
-use crew::{running, Crew};
+use crew::{ended, running, Crew};
 use transcript::{clean, cut_to, Transcript};
 
 const NEEDS_INPUT: u8 = 3;
@@ -66,7 +66,8 @@ struct Target {
     ///
     /// An address as `flotilla message contacts` shows it, or a part that names one crew:
     /// [PROJECT/]CONVOY[/VESSEL][/ROLE], CONVOY@PROJECT or project:P/convoy:C/role:R. A convoy
-    /// goes by the name it was started with, as `flotilla convoy` takes it, or its record's.
+    /// goes by the name it was started with, as `flotilla convoy` takes it, or its record's. Where
+    /// none it names runs, the last conversation of one that has finished is read.
     target: String,
     /// The conversation, where the server has several
     #[arg(long)]
@@ -300,19 +301,18 @@ fn open(route: Route) -> Result<Endpoint, String> {
     Endpoint::open(&route).map_err(|error| error.to_string())
 }
 
-/// The running crews `target` names, or why there is none.
-fn crews(target: Option<&str>) -> Result<Vec<Crew>, String> {
+/// The running crews `target` names.
+fn crews(target: &str) -> Result<Vec<Crew>, String> {
     let mut crews = running()?;
-    if let Some(target) = target {
-        crews.retain(|crew| crew.is_named(target));
-        if crews.is_empty() {
-            return Err(format!(
-                "no running conversation is of {target}. `fearnought list` names those there are; a crew in a terminal has none, and `flotilla attach` opens it"
-            ));
-        }
-    }
+    crews.retain(|crew| crew.is_named(target));
     crews.sort_by_key(Crew::address);
     Ok(crews)
+}
+
+fn none(target: &str) -> String {
+    format!(
+        "no conversation is of {target}. `fearnought list` names those running; a running crew in a terminal has none, and `flotilla attach` opens it"
+    )
 }
 
 /// A conversation and where it is served.
@@ -322,7 +322,27 @@ struct Conversation {
     crew: Option<Crew>,
 }
 
+impl Conversation {
+    fn subject(&self) -> Subject {
+        let ended = self.crew.as_ref().is_some_and(|crew| crew.ended.is_some());
+        if ended {
+            Subject::Session(self.thread.clone())
+        } else {
+            Subject::Thread(self.thread.clone())
+        }
+    }
+}
+
 impl Target {
+    /// Its conversation, to drive it: one that has ended only reads.
+    fn running(&self) -> Result<Conversation, String> {
+        let conversation = self.conversation()?;
+        match conversation.crew.as_ref().filter(|crew| crew.ended.is_some()) {
+            Some(crew) => Err(format!("{} has finished, and takes nothing more; `{}` shows it", crew.address(), self.command("open"))),
+            None => Ok(conversation),
+        }
+    }
+
     fn conversation(&self) -> Result<Conversation, String> {
         if let Some(socket) = socket(&self.target) {
             let endpoint = open(Route::Local(socket))?;
@@ -332,11 +352,25 @@ impl Target {
             };
             return Ok(Conversation { endpoint, thread, crew: None });
         }
-        let crews = crews(Some(&self.target))?;
+        let mut crews = crews(&self.target)?;
+        // Ended ones only where none runs, so that a name goes on finding the one that does.
+        if crews.is_empty() {
+            crews = ended(&self.target)?;
+            crews.sort_by_key(Crew::address);
+        }
+        if crews.is_empty() {
+            return Err(none(&self.target));
+        }
         let [crew] = &crews[..] else {
             let addresses: Vec<String> = crews.iter().map(|crew| format!("\n  {}", crew.address())).collect();
             return Err(format!("{} names several conversations; name one:{}", self.target, addresses.concat()));
         };
+        if let Some(session) = &crew.ended {
+            if self.thread.is_some() {
+                return Err(format!("{} has finished: only its main conversation was kept, so leave out --thread", crew.address()));
+            }
+            return Ok(Conversation { endpoint: open(crew.route()?)?, thread: session.clone(), crew: Some(crew.clone()) });
+        }
         let thread = self.thread.clone().or_else(|| crew.thread.clone());
         let thread = thread.ok_or_else(|| format!("{}'s conversation is still starting", crew.address()))?;
         Ok(Conversation { endpoint: open(crew.route()?)?, thread, crew: Some(crew.clone()) })
@@ -344,7 +378,7 @@ impl Target {
 
     fn tail(&self, items: u32) -> Result<(Conversation, Tail), String> {
         let conversation = self.conversation()?;
-        let tail = Tail::open(&conversation.endpoint, &conversation.thread, items).map_err(refusal)?;
+        let tail = Tail::open(&conversation.endpoint, conversation.subject(), items).map_err(refusal)?;
         Ok((conversation, tail))
     }
 
@@ -395,7 +429,7 @@ struct Listed {
 
 impl Listed {
     fn read(endpoint: &Endpoint, crew: Option<Crew>, thread: Thread, subagents: usize) -> Listed {
-        let stands = endpoint.page(&thread.thread_id, None, 1).map_err(refusal).map(|page| {
+        let stands = endpoint.page(thread.thread_id.as_str(), None, 1).map_err(refusal).map(|page| {
             let (mut standing, mut transcript) = (Standing::default(), Transcript::default());
             for event in &page.events {
                 standing.push(event);
@@ -509,7 +543,17 @@ fn found(target: Option<&str>, all: bool) -> Result<Vec<Listed>, String> {
             Ok(mains.flat_map(|main| listed(&endpoint, None, &threads, main, all)).collect())
         }
         None => {
-            let crews = crews(target)?;
+            let crews = match target {
+                Some(target) => crews(target)?,
+                None => {
+                    let mut crews = running()?;
+                    crews.sort_by_key(Crew::address);
+                    crews
+                }
+            };
+            if let Some(target) = target.filter(|_| crews.is_empty()) {
+                return Err(none(target));
+            }
             // At once, so one that doesn't answer holds up no other.
             Ok(scope(|scope| {
                 let asked: Vec<_> = crews.iter().map(|crew| scope.spawn(move || list_crew(crew, all))).collect();
@@ -526,8 +570,9 @@ fn open_screen(args: Open) -> Done {
     };
     let source = match args.target {
         Some(target) => {
-            let Conversation { endpoint, thread, crew } = Target { target, thread: args.thread, json: false }.conversation()?;
-            Source::Conversation(Opened { endpoint, thread, name: crew.as_ref().map(titled).unwrap_or_default() })
+            let conversation = Target { target, thread: args.thread, json: false }.conversation()?;
+            let (subject, name) = (conversation.subject(), conversation.crew.as_ref().map(titled).unwrap_or_default());
+            Source::Conversation(Opened { endpoint: conversation.endpoint, subject, name })
         }
         None => {
             let found = found(None, false)?;
@@ -542,7 +587,7 @@ fn open_screen(args: Open) -> Done {
                 if thread.thread_id.is_empty() {
                     return Err(format!("{}'s conversation is still starting", crew.address()));
                 }
-                Ok(Opened { endpoint: open(crew.route()?)?, thread: thread.thread_id.clone(), name: titled(crew) })
+                Ok(Opened { endpoint: open(crew.route()?)?, subject: Subject::Thread(thread.thread_id.clone()), name: titled(crew) })
             };
             Source::Pick(choices, Box::new(opening))
         }
@@ -574,7 +619,7 @@ fn say_page(page: &Page, thread: &str) -> io::Result<()> {
 
 fn read(args: &ReadArgs) -> Done {
     let conversation = args.target.conversation()?;
-    let mut page = conversation.endpoint.page(&conversation.thread, args.before, args.shown.items).map_err(refusal)?;
+    let mut page = conversation.endpoint.page(conversation.subject(), args.before, args.shown.items).map_err(refusal)?;
     let mut standing = Standing::default();
     page.events.iter().for_each(|event| standing.push(event));
     let cut = cut_to(&mut page, args.shown.items);
@@ -585,7 +630,8 @@ fn read(args: &ReadArgs) -> Done {
     let mut transcript = Transcript::new(args.shown.full);
     let mut text = page_text(&mut transcript, &cut, &page);
     text.push_str(&transcript.open());
-    let status = args.before.is_none().then(|| word(standing.moment()));
+    let ended = matches!(conversation.subject(), Subject::Session(_)) && standing.moment() != Moment::Failed;
+    let status = args.before.is_none().then(|| if ended { FINISHED } else { word(standing.moment()) });
     let older = (page.earlier_items > 0)
         .then(|| format!("{} earlier: {} --before {}", page.earlier_items, args.target.command("read"), page.oldest_seq));
     let last = status.map(str::to_owned).into_iter().chain(older).collect::<Vec<_>>().join("; ");
@@ -635,6 +681,15 @@ fn follow(args: &Follow) -> Done {
     };
     match until(&mut tail, deadline, reached, step)? {
         Some(moment) => Ok(moment.exit()),
+        None if tail.finished() => {
+            if !args.until.is_empty() {
+                return Err(UNREACHED.to_owned().into());
+            }
+            if !json {
+                say(&format!("== {FINISHED}\n"))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         None => Ok(ExitCode::from(TIMED_OUT)),
     }
 }
@@ -644,8 +699,12 @@ fn at(standing: &Standing, wanted: &[Until]) -> Option<Until> {
     Until::of(standing.moment()).filter(|moment| wanted.is_empty() || wanted.contains(moment))
 }
 
+/// What a conversation is whose session has ended.
+const FINISHED: &str = "finished";
+const UNREACHED: &str = "the conversation has finished, and didn't come to that";
+
 /// Follows `tail`, each event to `step`, until `reached`; None once
-/// `deadline` passes.
+/// `deadline` passes, or the session has ended.
 fn until<T>(
     tail: &mut Tail,
     deadline: Option<Instant>,
@@ -666,7 +725,7 @@ fn until<T>(
                 eprintln!("fearnought: lost its server, and trying again: {}", clean(&why));
             }
             Step::Lost(_) => {}
-            Step::TimedOut => return Ok(None),
+            Step::TimedOut | Step::Finished => return Ok(None),
         }
     }
 }
@@ -691,6 +750,9 @@ fn wait(args: &Wait) -> Done {
 /// Says the moment `tail` came to, and exits with its code.
 fn arrived(target: &Target, tail: &Tail, transcript: &Transcript, reached: Option<Until>) -> Done {
     let (Some(moment), Some(standing)) = (reached, tail.standing()) else {
+        if tail.finished() {
+            return Err(UNREACHED.to_owned().into());
+        }
         if !target.json {
             say("timed out\n")?;
         }
@@ -749,8 +811,12 @@ fn send(args: &Send) -> Done {
     let deadline = args.timeout.deadline();
     // Before the message goes, so nothing that follows it is missed.
     let (conversation, mut tail) = match args.wait || mode.is_some() {
-        true => args.target.tail(1).map(|(conversation, tail)| (conversation, Some(tail)))?,
-        false => (args.target.conversation()?, None),
+        true => {
+            let conversation = args.target.running()?;
+            let tail = Tail::open(&conversation.endpoint, conversation.subject(), 1).map_err(refusal)?;
+            (conversation, Some(tail))
+        }
+        false => (args.target.running()?, None),
     };
     let transcript = RefCell::new(Transcript::default());
     tail.iter().flat_map(|tail| &tail.page().events).for_each(|event| drop(transcript.borrow_mut().push(event)));
@@ -802,7 +868,7 @@ fn send(args: &Send) -> Done {
 }
 
 fn stop(args: &Stop) -> Done {
-    let conversation = args.target.conversation()?;
+    let conversation = args.target.running()?;
     let reply = conversation.endpoint.stop(&conversation.thread).wait().map_err(refusal)?;
     let reply: Value = from_slice(&reply).map_err(|error| format!("the server's answer: {error}"))?;
     say(&match (args.target.json, reply["stopped"].as_bool()) {
@@ -814,8 +880,8 @@ fn stop(args: &Stop) -> Done {
 }
 
 fn answer(args: &Answer) -> Done {
-    let conversation = args.target.conversation()?;
-    let page = conversation.endpoint.page(&conversation.thread, None, 1).map_err(refusal)?;
+    let conversation = args.target.running()?;
+    let page = conversation.endpoint.page(conversation.subject(), None, 1).map_err(refusal)?;
     let mut standing = Standing::default();
     page.events.iter().for_each(|event| standing.push(event));
     let interrupt = asked(standing.interrupts(), args.id.as_deref())?;
