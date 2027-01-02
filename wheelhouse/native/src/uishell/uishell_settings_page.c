@@ -738,7 +738,9 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim, B32 listed)
   // It is for reading what each thing is, so it stays solid.
   ui_push_fill(0);
   p->root = uishell_page_begin(l, dim, str8_lit("settings"));
-  p->root->background_color = l->on_ground ? l->ground : l->surface;
+  // Beside its list the page fills the panel; with a list of its own it is a
+  // card next to that.
+  p->root->background_color = listed ? l->background : l->on_ground ? l->ground : l->surface;
   if(v->open && uishell_menu_dismissed(&v->menu, p->root, &v->focus, str8_lit("settings"))) { v->open = UIShell_SettingsMenu_None; }
 
   uishell_settings_show(v, &p->shown);
@@ -752,7 +754,7 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim, B32 listed)
   {
     F32 search_w = Min(floor_f32(l->px*18), dim.x - 2*pad);
     F32 search_h = uishell_settings_search(p, r2f32p(dim.x - pad - search_w, pad, dim.x - pad, 0));
-    content = r2f32p(pad, 2*pad + search_h, dim.x - pad, dim.y - pad);
+    content = r2f32p(0, 2*pad + search_h, dim.x, dim.y);
   }
   else if(narrow)
   {
@@ -778,7 +780,7 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim, B32 listed)
     p->content = uishell_scroll_box(p->root, content, UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground,
                                     push_str8f(scratch.arena, "###settings_content_%S", uishell_sidebar_string(p->shown.title)));
   }
-  for EachIndex(c, Corner_COUNT) { p->content->corner_radii[c] = l->radius_card; }
+  if(!listed) { for EachIndex(c, Corner_COUNT) { p->content->corner_radii[c] = l->radius_card; } }
   Vec2F32 content_dim = dim_2f32(content);
   Rng2F32 column = uishell_page(l, r2f32p(0, 0, content_dim.x, content_dim.y), 0).column;
   p->x0 = column.x0, p->x1 = column.x1, p->y = column.y0;
