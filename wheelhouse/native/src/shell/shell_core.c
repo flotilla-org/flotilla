@@ -11007,7 +11007,7 @@ rd_window_frame(void)
         if(box->flags & UI_BoxFlag_DrawHotEffects)
         {
           B32 is_hot = (!ui_key_match(box->key, ui_key_zero()) &&
-                        (ui_key_match(box->key, ui_hot_key()) || (ws->ui->menus[1].open && ui_menu_opened_from(box->key))));
+                        (ui_key_match(box->key, ui_hot_key()) || ui_menu_opened_from(box->key)));
           Vec4F32 hover_color = ui_color_from_tags_key_name(box->tags_key, str8_lit("hover"));
           
           // rjf: brighten

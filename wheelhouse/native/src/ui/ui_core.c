@@ -1627,7 +1627,7 @@ ui_end_build(void)
         // rjf: grab states informing animation
         B32 is_hot            = (ui_key_match(box->key, ui_state->hot_box_key) ||
                                  ui_key_match(box->key, ui_state->drop_hot_box_key) ||
-                                 (ui_state->menus[1].open && ui_menu_opened_from(box->key)));
+                                 ui_menu_opened_from(box->key));
         B32 is_active         = ui_key_match(box->key, ui_state->active_box_key[UI_MouseButtonKind_Left]);
         B32 is_disabled       = !!(box->flags & UI_BoxFlag_Disabled) && (box->first_disabled_build_index+2 < ui_state->build_index ||
                                                                          box->first_touched_build_index == box->first_disabled_build_index);
