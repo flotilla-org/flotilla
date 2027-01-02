@@ -183,7 +183,7 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
     let clone = checkout.clone.as_ref().expect("the checkout's clone is explained");
     assert_eq!(clone.name, launch);
     assert!(
-        matches!(&clone.reading, flotilla_protocol::LifecycleReading::GaveUp { cause } if cause.contains("repository not found")),
+        matches!(&clone.reading, flotilla_protocol::LifecycleReading::GaveUp { cause, .. } if cause.contains("repository not found")),
         "explain shows the clone's cause: {:?}",
         clone.reading
     );

@@ -56,12 +56,16 @@ async fn waits(daemon: &TestDaemon, third: &str) {
     assert!(stall.evidence.contains("no room on host"), "{stall:?}");
 }
 
-/// The coder of `convoy`, as `flotilla crew list` shows it.
-async fn coder(daemon: &TestDaemon, convoy: &str) -> CrewListMember {
+/// The coder of `convoy`, aboard its newest vessel, as `flotilla crew list` shows it.
+pub(crate) async fn coder(daemon: &TestDaemon, convoy: &str) -> CrewListMember {
+    let mut vessels = daemon.rows("vessel", "").await;
+    vessels.retain(|row| text(row, "convoy") == convoy);
+    let number = |row: &Row| text(row, "resource.name").rsplit_once('#').and_then(|(_, number)| number.parse::<u64>().ok());
+    let newest = vessels.iter().max_by_key(|row| number(row)).expect("its vessel");
     let context = CrewCommandContext {
         namespace: Some("flotilla".into()),
         convoy: Some(convoy.into()),
-        vessel_ref: Some(text(&vessel(daemon, convoy).await, "resource.name").into()),
+        vessel_ref: Some(text(newest, "resource.name").into()),
         role: Some("coder".into()),
         ..Default::default()
     };

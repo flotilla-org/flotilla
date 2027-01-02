@@ -294,8 +294,12 @@ where
             Err(EnvironmentProvisionError::Unanswered(message) | EnvironmentProvisionError::NotUp(message)) => {
                 return Err(tried_again(message));
             }
+            // Asked again under the same name, it is refused: its holder's next launch may be up.
+            Err(EnvironmentProvisionError::Went(message)) => {
+                return Err(ProviderFailure::new(Cause::new(CauseCategory::Transient, message), false));
+            }
             Err(error) if spec.docker.is_some() && error.to_string().starts_with("waiting on build:") => {
-                return Err(failed(error.to_string(), true))
+                return Err(ProviderFailure::new(Cause::new(CauseCategory::External, error.to_string()), true))
             }
             Err(error) => return Err(failed(error.to_string(), false)),
         };

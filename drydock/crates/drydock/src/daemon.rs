@@ -914,6 +914,23 @@ impl Daemon {
                 && d.ports.exec
         })
     }
+    /// `error`, of a provision that failed on an environment its provider made: unavailable where
+    /// that environment is gone by now, or no longer runs though it `ran`. Nothing asked of it was
+    /// refused then, and another may be up.
+    async fn unless_it_went(&self, provider: &str, error: ProvisionError, ran: bool) -> ProvisionError {
+        let Left::Made { id, .. } = &error.left else { return error };
+        let Ok(runtime) = self.runtime(provider) else { return error };
+        let went = match runtime.inspect(provider, id).await {
+            Ok(environment) => ran && matches!(environment.state, Observation::Stopped { .. } | Observation::Gone { .. }),
+            Err(Error::Protocol(ProtocolError::NotFound { .. })) => true,
+            Err(_) => false,
+        };
+        if !went || matches!(error.error, Error::Protocol(ProtocolError::Unavailable { .. })) {
+            return error;
+        }
+        let reason = format!("the environment ended as it was made: {}", error.error);
+        ProvisionError { error: ProtocolError::unavailable(reason, None).into(), left: error.left }
+    }
     /// Upload bootstrap, for a running vessel of a provider that takes it:
     /// its agent put in place (a re-adopted or resumed vessel's only when
     /// absent) and started. Launch, a client's provision and resume all come
@@ -1141,6 +1158,7 @@ impl ProviderApi for Daemon {
         let provisioned = match provisioned {
             Ok(provisioned) => provisioned,
             Err(error) => {
+                let error = self.unless_it_went(p, error, false).await;
                 let full = matches!(error.error, Error::Protocol(ProtocolError::QuotaExhausted { .. }));
                 if reserved.is_some() && !full {
                     drop(reserved);
@@ -1151,9 +1169,14 @@ impl ProviderApi for Daemon {
         };
         if self.uploads(p) {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
-            let left = |error| ProvisionError::made(error, p, &environment.id);
-            let build = self.build_for(environment, Some(&request.prepared.platform)).await.map_err(left)?;
-            self.bootstrap(&self.runtime(p).map_err(left)?, p, &provisioned, build).await.map_err(left)?;
+            let begun = async {
+                let build = self.build_for(environment, Some(&request.prepared.platform)).await?;
+                self.bootstrap(&self.runtime(p)?, p, &provisioned, build).await
+            };
+            if let Err(error) = begun.await {
+                let ran = matches!(environment.state, Observation::Running);
+                return Err(self.unless_it_went(p, ProvisionError::made(error, p, &environment.id), ran).await);
+            }
         }
         use crate::api::Provisioned::{Created, Existing};
         Ok(match provisioned {
