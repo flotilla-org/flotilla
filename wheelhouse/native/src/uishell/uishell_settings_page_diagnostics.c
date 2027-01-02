@@ -35,7 +35,7 @@ uishell_settings_diag_event(UIShell_SettingsDiag *d, UI_Event *event)
   ui_begin_build(d->ws->os, &events, &d->ws->ui->icon_info, rd_theme_from_name_and_colors(theme, (RD_ThemeColorArray){0}, 1), &d->animation, 1.f/60, 1.f/60);
   ui_state->mouse = d->mouse;
   ui_state->root->fixed_size = d->dim;
-  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12) { uishell_settings_page(&d->view, d->dim); }
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12) { uishell_settings_page(&d->view, d->dim, 0); }
   ui_end_build();
   scratch_end(scratch);
 }

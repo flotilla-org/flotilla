@@ -305,6 +305,63 @@ uishell_tab_step(UI_Event *evt)
   return 0;
 }
 
+// A box at `rect` of `parent` that scrolls down what is taller than it, with
+// a scroll bar at its right edge while it is. The bar lies over the edge, so
+// nothing moves when it comes. Build what it holds in it, then
+// uishell_scroll_box_end.
+internal UI_Box *
+uishell_scroll_box(UI_Box *parent, Rng2F32 rect, UI_BoxFlags flags, String8 id)
+{
+  UI_Key key = ui_key_zero();
+  UI_Parent(parent) { key = ui_key_from_string(ui_active_seed_key(), id); }
+  // By what it held in the last frame.
+  UI_Box *was = ui_box_from_key(key);
+  F32 length = was->view_bounds.y, view = dim_2f32(rect).y;
+  UI_ScrollRegionParams params = ui_scroll_region_params(rect, UI_ScrollAxisPolicy_Off, UI_ScrollAxisPolicy_Auto);
+  params.content_dim_px.y = length;
+  params.content_under_gutters = 1;
+  params.overlay_reserve = 0;
+  UI_ScrollRegion region = ui_scroll_region_layout(params);
+  // A thin bar stays up too: at rest it says there is more below.
+  region.params.overlay_reserve = 1;
+  F32 range = Max(1.f, length - view), off = Clamp(0.f, was->view_off.y, range);
+  UI_ScrollRegionThumbAxis axes[Axis2_COUNT] = {0};
+  axes[Axis2_Y] = (UI_ScrollRegionThumbAxis){{off/range, length > view + 0.5f ? view/length : 1}, off, &off, sizeof(off)};
+  UI_ScrollRegionThumbSignal sig = {0};
+  UI_Parent(parent)
+  {
+    // The bar is the pointer's: Tab doesn't stop at it.
+    ui_push_flags(ui_top_flags()|UI_BoxFlag_FocusNavSkip);
+    sig = ui_scroll_region_build_thumbs(parent, key, &region, axes,
+                                        flags|UI_BoxFlag_Scroll|UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|UI_BoxFlag_AllowOverflowY);
+    ui_pop_flags();
+  }
+  UI_Box *box = sig.content_box;
+  box->flags &= ~UI_BoxFlag_FocusNavSkip;
+  box->child_layout_axis = Axis2_Y;
+  UI_ScrollBarSignal bar = sig.bar[Axis2_Y];
+  B32 dragged = bar.kind == UI_ScrollBarActionKind_Drag && bar.drag_moved;
+  if(dragged || bar.step)
+  {
+    F32 to = dragged ? *(F32 *)bar.drag_origin + bar.drag_pct*range
+                     : box->view_off_target.y + bar.step*(bar.page ? view : floor_f32(ui_top_font_size()*3));
+    box->view_off.y = box->view_off_target.y = floor_f32(Clamp(0.f, to, range));
+  }
+  return box;
+}
+
+// Ends what a scrolling box holds, `height` tall.
+internal void
+uishell_scroll_box_end(UI_Box *box, F32 height)
+{
+  UI_Parent(box) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(height, 1)) { ui_spacer(ui_px(height, 1)); }
+  // Its bar is by the last frame's height, so a new height takes another.
+  B32 fresh = box->first_touched_build_index == ui_state->build_index;
+  F32 before = ui_scroll_region_previous(ui_key_from_string(box->key, str8_lit("height")), height, 0);
+  if(fresh || abs_f32(before - height) > 0.5f) { rd_request_frame(); }
+  ui_signal_from_box(box);
+}
+
 // The page itself, filling a pane of `dim`: it scrolls when what is on it is
 // taller, and Tab and the arrow keys go through its boxes. Build its parts
 // in it, then uishell_page_end.
@@ -312,11 +369,17 @@ internal UI_Box *
 uishell_page_begin(UIShell_Look *l, Vec2F32 dim, String8 id)
 {
   UI_Box *root = &ui_nil_box;
-  UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) UI_BackgroundColor(l->background) UI_Focus(UI_FocusKind_On) UI_ChildLayoutAxis(Axis2_Y)
+  UI_BackgroundColor(l->background) UI_Focus(UI_FocusKind_On)
   {
-    root = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_Scroll|UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|
-                                     UI_BoxFlag_AllowOverflowY|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
-                                     "###%S_page", id);
+    Temp scratch = scratch_begin(0, 0);
+    // The scroll box is placed by rect; this takes its room in the parent's
+    // layout, which a menu sizes itself by.
+    UI_Box *room = &ui_nil_box;
+    UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) { room = ui_build_box_from_stringf(0, "###%S_room", id); }
+    root = uishell_scroll_box(room, r2f32p(0, 0, dim.x, dim.y),
+                              UI_BoxFlag_DrawBackground|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
+                              push_str8f(scratch.arena, "###%S_page", id));
+    scratch_end(scratch);
   }
   // Each box shows whether it has the page's focus, not the page's own.
   ui_push_focus_hot(UI_FocusKind_Null);
@@ -363,7 +426,6 @@ uishell_page_focus(UIShell_PageFocus *focus, UI_Key key)
 internal void
 uishell_page_end(UIShell_Look *l, UI_Box *root, UIShell_PageFocus *focus, F32 height)
 {
-  UI_Parent(root) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(height, 1)) { ui_spacer(ui_px(height, 1)); }
   ui_pop_focus_active();
   ui_pop_focus_hot();
   if(focus->step)
@@ -413,7 +475,7 @@ uishell_page_end(UIShell_Look *l, UI_Box *root, UIShell_PageFocus *focus, F32 he
     rd_request_frame();
   }
   focus->hot = hot;
-  ui_signal_from_box(root);
+  uishell_scroll_box_end(root, height);
 }
 
 ////////////////////////////////

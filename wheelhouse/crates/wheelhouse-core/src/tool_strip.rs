@@ -50,6 +50,8 @@ pub enum ItemDefinition {
     /// State document `key` of the agent in front, which is listed whether
     /// or not it has one.
     Document { key: String },
+    /// The places of the View in `slot`, or the slot while it has none.
+    Places { slot: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -76,6 +78,14 @@ impl StripDefinition {
     fn documents(&self) -> impl Iterator<Item = &str> {
         self.sections.iter().flat_map(|section| &section.items).filter_map(|item| match item {
             ItemDefinition::Document { key } => Some(key.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The slots whose Views' places it lists.
+    pub(crate) fn place_slots(&self) -> impl Iterator<Item = &str> {
+        self.sections.iter().flat_map(|section| &section.items).filter_map(|item| match item {
+            ItemDefinition::Places { slot } => Some(slot.as_str()),
             _ => None,
         })
     }
@@ -116,6 +126,22 @@ pub struct ShownView {
     /// The state documents of the agent's thread it shows, once it has read
     /// them.
     pub documents: Option<Vec<DocumentTally>>,
+    /// The places it has, in order.
+    pub places: Vec<Place>,
+}
+
+/// Somewhere within a View that it can be asked to go to, such as a page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// Which place it is, whatever it is called.
+    pub key: String,
+    pub name: String,
+    /// A symbolic name or a glyph; empty for none.
+    pub icon: String,
+    /// What the places from here are under; empty for the same as the last.
+    pub heading: String,
+    /// It is the one the View is showing.
+    pub current: bool,
 }
 
 /// How far what a state document lists has come.
@@ -138,6 +164,9 @@ pub struct Strip {
     /// showing, a second layout to choose, or a rearranged one to reset (no
     /// other menu offers that).
     pub shown: bool,
+    /// The slots whose Views' places are listed. While the host shows the
+    /// strip, such a View needs no picker of its own.
+    pub place_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +195,7 @@ pub struct StripEntry {
     pub count: Option<u32>,
     /// There is nothing in it yet, or it isn't on screen.
     pub weak: bool,
+    /// Its View has the focus, or it is the place showing.
     pub focused: bool,
     /// What its card and its menu are of.
     pub entity: Option<EntityRef>,
@@ -183,6 +213,8 @@ pub enum Opens {
     Document { host: String, key: String },
     /// Takes the entity's own primary action.
     Entity,
+    /// Shows this slot's View and has it go to its place `key`.
+    Place { slot: String, key: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,11 +362,20 @@ pub(crate) fn parse_kdl_strip(node: &KdlNode, kind: Option<&str>) -> Result<Stri
                             icon: optional(item, "icon", &at)?,
                         },
                         "for" => ItemDefinition::For(crate::template_config::parse_kdl_placement_loop(item, &scope)?),
+                        "places" => {
+                            only(item, 0, &["key"], &at)?;
+                            let slot = optional(item, "key", &at)?.ok_or_else(|| invalid(format!("{at}: places needs a slot's key")))?;
+                            ItemDefinition::Places { slot }
+                        }
                         "document" => {
                             only(item, 1, &[], &at)?;
                             ItemDefinition::Document { key: text(item, 0, &at)? }
                         }
-                        other => return Err(invalid(format!("{at} section {title:?} only accepts slots, for and document, not {other}"))),
+                        other => {
+                            return Err(invalid(format!(
+                                "{at} section {title:?} only accepts slots, for, document and places, not {other}"
+                            )))
+                        }
                     });
                 }
                 strip.sections.push(SectionDefinition { title, items });
@@ -366,7 +407,8 @@ pub(crate) fn parse_kdl_strip(node: &KdlNode, kind: Option<&str>) -> Result<Stri
 
 /// A strip's loops list entities and nothing else: they nest no loops and
 /// declare no fields, templates or presentation, which a strip would ignore.
-/// Each section has a title of its own, and each document is listed once.
+/// Each section has a title of its own, and each document and each slot's
+/// places are listed once.
 pub(crate) fn validate(kind: Option<&str>, strip: &StripDefinition) -> Result<(), TemplateConfigError> {
     let at = place(kind);
     let scope: BTreeSet<String> = kind.map(str::to_owned).into_iter().collect();
@@ -393,6 +435,10 @@ pub(crate) fn validate(kind: Option<&str>, strip: &StripDefinition) -> Result<()
     let mut documents = BTreeSet::new();
     if let Some(key) = strip.documents().find(|key| !documents.insert(*key)) {
         return Err(invalid(format!("{at} lists document {key} twice")));
+    }
+    let mut places = BTreeSet::new();
+    if let Some(slot) = strip.place_slots().find(|slot| !places.insert(*slot)) {
+        return Err(invalid(format!("{at} lists the places of {slot} twice")));
     }
     Ok(())
 }

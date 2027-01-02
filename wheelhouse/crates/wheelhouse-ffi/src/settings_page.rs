@@ -32,6 +32,8 @@ pub struct WheelhouseSettingsTab {
     pub open: u32,
     /// Whose the pages from here on are; empty for the same as the last.
     pub whose: Text,
+    /// A symbolic name or a glyph.
+    pub icon: Text,
 }
 
 #[repr(C)]
@@ -162,6 +164,7 @@ impl Shown {
                     label: Text::borrowed(&tab.label),
                     open: tab.open as u32,
                     whose: Text::borrowed(if n == 0 { whose.title } else { "" }),
+                    icon: Text::borrowed(tab.icon),
                 });
             }
         }

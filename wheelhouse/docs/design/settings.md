@@ -43,8 +43,18 @@ An empty value is no value.
 
 ## The pages
 
-Settings is a tab, opened from the sidebar's foot, the menu and Cmd+comma
-(Ctrl+Alt+S elsewhere). Its pages are arranged by whose they are: You, then the
+Settings opens in a workspace of its own, from the sidebar's foot, the menu and
+Cmd+comma (Ctrl+Alt+S elsewhere), and the sidebar takes you back. There its
+pages are listed in the [tool strip](../core/sidebar-design/tool-strip.md#a-views-places),
+and the search stays at the top of the page. A project's settings are the same
+workspace at the project's page.
+
+It is an ordinary View all the same: one put beside a terminal, or saved in a
+workspace before Settings had its own, stays where it is and picks its pages
+itself. The connecting screen has a workspace of
+its own too, and no places.
+
+Its pages are arranged by whose they are: You, then the
 project. A fleet has nothing to set yet, so none is there. Under You are Theme,
 Text, Window and panels, Sidebar and tabs, Terminal, Keys, Overview, and Privacy
 and access. A search looks on every page.

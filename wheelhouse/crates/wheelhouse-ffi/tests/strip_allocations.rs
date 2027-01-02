@@ -68,8 +68,16 @@ unsafe fn crew() -> (*mut WheelhouseCore, WorkspaceIdView) {
 
 /// One frame's read, as C walks it: how many entries it has.
 unsafe fn frame(h: *mut WheelhouseCore, workspace: WorkspaceIdView, title: &str) -> usize {
-    let view =
-        WheelhouseStripView { slot: text("u:1"), kind: text("terminal"), title: text(title), showing: 1, focused: 1, thread: ptr::null() };
+    let view = WheelhouseStripView {
+        slot: text("u:1"),
+        kind: text("terminal"),
+        title: text(title),
+        showing: 1,
+        focused: 1,
+        thread: ptr::null(),
+        places: ptr::null(),
+        place_count: 0,
+    };
     let mut error = ptr::null_mut();
     let strip = &*wheelhouse_strip_get(h, workspace, &view, 1, &mut error);
     assert!(error.is_null());
@@ -126,6 +134,66 @@ fn a_strip_says_what_changed() {
         let agents = &*strip.sections;
         let entry = (0..agents.entry_count).map(|at| &*agents.entries.add(at)).find(|entry| read(entry.name) == "s1").unwrap();
         assert_eq!((read(entry.says), entry.flags & WHEELHOUSE_STRIP_ATTENTION), ("Waiting".into(), WHEELHOUSE_STRIP_ATTENTION));
+        wheelhouse_destroy(h);
+    }
+}
+
+/// The bundled Settings workspace, whose strip lists its View's places.
+unsafe fn places_listed() -> (*mut WheelhouseCore, WorkspaceIdView) {
+    let mut error = ptr::null_mut();
+    let h = wheelhouse_create(CONFIG.as_ptr(), CONFIG.len(), &mut error);
+    let workspace = WorkspaceIdView { bytes: [8; 16] };
+    let mut open: IntentView = std::mem::zeroed();
+    open.kind = WHEELHOUSE_INTENT_OPEN_TEMPLATE;
+    open.workspace_id = workspace;
+    open.name = text("settings");
+    assert_eq!(wheelhouse_apply_intent(h, &open, ptr::null_mut(), &mut error), WHEELHOUSE_INTENT_ACCEPTED);
+    assert!(error.is_null());
+    (h, workspace)
+}
+
+/// A frame of it with `current` the place showing; how many entries it has.
+unsafe fn places_frame(h: *mut WheelhouseCore, workspace: WorkspaceIdView, names: &[String], current: usize) -> usize {
+    let places: [WheelhouseStripPlace; 9] = std::array::from_fn(|at| WheelhouseStripPlace {
+        key: text(&names[at]),
+        name: text(&names[at]),
+        icon: text("lock"),
+        heading: text(if at == 0 { "You" } else { "" }),
+        current: (at == current) as u32,
+    });
+    let view = WheelhouseStripView {
+        slot: text("t:settings"),
+        kind: text("user_settings"),
+        title: text(""),
+        showing: 1,
+        focused: 1,
+        thread: ptr::null(),
+        places: places.as_ptr(),
+        place_count: places.len(),
+    };
+    let strip = &*wheelhouse_strip_get(h, workspace, &view, 1, ptr::null_mut());
+    let sections = std::slice::from_raw_parts(strip.sections, strip.section_count);
+    sections.iter().map(|section| section.entry_count).sum()
+}
+
+#[test]
+fn listing_places_allocates_nothing_when_idle_and_the_same_each_time_one_changes() {
+    unsafe {
+        let (h, workspace) = places_listed();
+        let names: Vec<String> = (0..9).map(|at| format!("page {at}")).collect();
+        assert_eq!(places_frame(h, workspace, &names, 0), 9);
+        let idle = allocations(|| {
+            for _ in 0..1000 {
+                places_frame(h, workspace, &names, 0);
+            }
+        });
+        eprintln!("1000 idle frames reading a strip of 9 places: {idle} allocations");
+        assert_eq!(idle, 0);
+        let busy: Vec<u64> = (1..200).map(|n| allocations(|| assert_eq!(places_frame(h, workspace, &names, n % 9), 9))).collect();
+        let (min, max) = (busy.iter().min().unwrap(), busy.iter().max().unwrap());
+        eprintln!("a frame after another place is current: {min} to {max} allocations over {} frames", busy.len());
+        let settled = &busy[20..];
+        assert_eq!(settled[..settled.len() / 2].iter().max(), settled[settled.len() / 2..].iter().max(), "{busy:?}");
         wheelhouse_destroy(h);
     }
 }

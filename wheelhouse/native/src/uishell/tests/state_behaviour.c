@@ -320,6 +320,34 @@ state_window_frame(RD_WindowState *ws)
   rd_dock_restore_layouts();
 }
 
+internal void
+state_show_workspace(RD_WindowState *ws, CFG_ID workspace)
+{
+  uishell_cmd("select_workspace", .window = ws->cfg_id, .cfg = workspace);
+  state_pump();
+  state_frame(ws);
+}
+
+internal String8
+state_place_showing(RD_ViewState *vs)
+{
+  for(U64 i = 0; i < vs->place_count; i += 1) { if(vs->places[i].current) { return vs->places[i].key; } }
+  return str8_zero();
+}
+
+internal String8
+state_strip_entries(Arena *arena, CFG_Node *workspace)
+{
+  String8List keys = {0};
+  const WheelhouseStrip *strip = uishell_store_strip(workspace);
+  for(U64 s = 0; strip && s < strip->section_count; s += 1)
+  {
+    for(U64 i = 0; i < strip->sections[s].entry_count; i += 1)
+    { str8_list_pushf(arena, &keys, "%S;", uishell_sidebar_string(strip->sections[s].entries[i].key)); }
+  }
+  return str8_list_join(arena, &keys, 0);
+}
+
 // A window's first frame: a new window state and the core (fixture
 // facts, and the window's records imported), what the producer reports now,
 // then the sidebar's first build: observe and reconcile docked sections.
@@ -4642,33 +4670,93 @@ entry_point(CmdLine *cmdline)
     state_flotillad_stop(daemon);
   }
 
-  //- The connecting screen opens as a tab, and the one open is the one shown.
+  //- The connecting screen and Settings each open in a workspace of their own,
+  // and the one open is the one shown.
   {
     window = cfg_node_from_id(ws->cfg_id);
-    RD_ViewAddress screen = rd_nil_view_address;
-    RD_PanelAddress panel = rd_nil_panel_address;
-    for(U64 time = 0; time < 2; time += 1)
+    CFG_ID before = ws->root_controlled_split_selected_workspace_id;
+    char *pages[] = {"connect", "user_settings"};
+    CFG_ID workspaces[2] = {0};
+    for EachElement(i, pages)
     {
-      uishell_cmd("connect", .window = window->id);
-      state_pump();
-      U64 open = 0;
-      CFG_Node *workspace = uishell_root_controlled_split_from_window(scratch.arena, window).inventory.selected->mount.owner_cfg;
-      RD_PanelTree tree = state_panels(scratch.arena, workspace);
-      for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+      for(U64 time = 0; time < 2; time += 1)
       {
-        for(RD_ViewAddressNode *t = p->tabs.first; t; t = t->next)
+        state_show_workspace(ws, before);
+        if(i == 0) { uishell_cmd("connect", .window = window->id); }
+        else       { uishell_cmd("user_settings", .window = window->id); }
+        for(U64 f = 0; f < 3; f += 1) { state_window_frame(ws); }
+        CFG_Node *workspace = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
+        StateCheck(workspace->id != before && (!workspaces[i] || workspace->id == workspaces[i]));
+        workspaces[i] = workspace->id;
+        RD_PanelTree tree = state_panels(scratch.arena, workspace);
+        U64 open = 0;
+        for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
         {
-          if(!str8_match(rd_cfg_from_view(t->v)->string, str8_lit("connect"), 0)) { continue; }
-          open += 1;
-          screen = t->v;
-          panel = p->address;
-          StateCheck(rd_view_address_match(p->selected_tab, t->v));
+          for(RD_ViewAddressNode *t = p->tabs.first; t; t = t->next)
+          {
+            if(!str8_match(rd_cfg_from_view(t->v)->string, str8_cstring(pages[i]), 0)) { continue; }
+            open += 1;
+            StateCheck(rd_view_address_match(p->selected_tab, t->v));
+          }
         }
+        StateCheck(open == 1);
       }
-      StateCheck(open == 1);
     }
-    uishell_cmd("close_tab", .window = window->id, .panel = panel, .tab = screen, .view = screen);
+
+    // The Settings workspace's strip lists its pages: the View has no list of
+    // its own, and goes to the one chosen there.
+    CFG_Node *settings = cfg_node_from_id(workspaces[1]);
+    RD_ViewAddress view = uishell_store_placed_view(settings, str8_lit("t:settings"));
+    StateCheck(!rd_view_address_is_nil(view));
+    for(U64 i = 0; i < 3; i += 1) { state_window_frame(ws); }
+    RD_ViewState *vs = rd_view_state_from_view(view);
+    StateCheck(ws->tool_strip_shown && vs->places_listed && vs->place_count > 1);
+    StateCheck(str8_match(state_place_showing(vs), str8_lit("theme"), 0));
+    uishell_tool_strip_request(ws, str8_lit("place/t:settings/keys"));
+    for(U64 i = 0; i < 3; i += 1) { state_window_frame(ws); }
+    StateCheck(str8_match(state_place_showing(vs), str8_lit("keys"), 0));
+
+    // Beside something else it has its own picker, and clicking between the
+    // two leaves the strip as it was.
+    state_show_workspace(ws, before);
+    CFG_Node *workspace = cfg_node_from_id(before);
+    RD_PanelTree tree = state_panels(scratch.arena, workspace);
+    RD_PanelNode *leaf = tree.root;
+    while(leaf->first != &rd_nil_panel_node) { leaf = leaf->first; }
+    RD_ViewAddress other = leaf->selected_tab;
+    RD_PanelAddress panel = leaf->address;
+    uishell_cmd("build_tab", .window = window->id, .panel = panel, .string = str8_lit("user_settings"));
     state_pump();
+    for(U64 i = 0; i < 3; i += 1) { state_window_frame(ws); }
+    RD_ViewAddress beside = rd_nil_view_address;
+    tree = state_panels(scratch.arena, workspace);
+    for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+    {
+      for(RD_ViewAddressNode *t = p->tabs.first; t; t = t->next)
+      { if(str8_match(rd_cfg_from_view(t->v)->string, str8_lit("user_settings"), 0)) { beside = t->v; } }
+    }
+    StateCheck(!rd_view_address_is_nil(beside) && !rd_view_state_from_view(beside)->places_listed);
+    String8 listed = {0};
+    RD_ViewAddress each[] = {beside, other};
+    for EachElement(i, each)
+    {
+      UIShell_RegsScope(.window = window->id, .panel = panel, .view = each[i], .tab = each[i]) { uishell_cmd("focus_tab"); }
+      state_pump();
+      for(U64 f = 0; f < 2; f += 1) { state_window_frame(ws); }
+      String8 now = state_strip_entries(scratch.arena, workspace);
+      StateCheck(i == 0 || str8_match(now, listed, 0));
+      listed = now;
+    }
+    uishell_cmd("close_tab", .window = window->id, .panel = panel, .tab = beside, .view = beside);
+    state_pump();
+
+    for EachElement(i, workspaces)
+    {
+      uishell_cmd("close_workspace", .window = window->id, .cfg = workspaces[i]);
+      state_pump();
+      state_frame(ws);
+    }
+    state_show_workspace(ws, before);
   }
 
   //- A View's state lives as long as its Slot does in a materialized

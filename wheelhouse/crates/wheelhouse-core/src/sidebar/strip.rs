@@ -7,7 +7,7 @@ use crate::managed::{DesiredContent, SlotSource};
 use crate::slots::{flag, SlotInfo};
 use crate::suggested_layout::Content;
 use crate::tool_strip::{
-    document_entry, is_over, kind_icon, kind_title, recipe_kind, sentence, ItemDefinition, Opens, Reports, ShownView, Strip,
+    document_entry, is_over, kind_icon, kind_title, recipe_kind, sentence, ItemDefinition, Opens, Place, Reports, ShownView, Strip,
     StripDefinition, StripEntry, StripLayout, StripSection, AGENT_ROLE,
 };
 use crate::workspace::WorkspaceRecord;
@@ -95,8 +95,14 @@ impl Sidebar {
         let mut matches = matches.iter();
         let mut sections = Vec::new();
         for (section, declaration) in definition.sections.iter().enumerate() {
+            let declared_title = declaration.title.as_str();
+            // Places' headings start sections of their own.
+            let mut title = declared_title;
             let mut entries = Vec::new();
             for (item, declaration) in declaration.items.iter().enumerate() {
+                if !matches!(declaration, ItemDefinition::Places { .. }) {
+                    start_section(&mut sections, &mut title, declared_title, &mut entries);
+                }
                 match declaration {
                     ItemDefinition::Slots { .. } => {
                         let here = (shown.slots.iter().zip(&taken))
@@ -109,10 +115,29 @@ impl Sidebar {
                         entries.extend(matched.filter(|entity| listed.insert(entity)).map(|entity| self.entity_entry(words, entity)));
                     }
                     ItemDefinition::Document { key } => entries.push(self.document_entry(&shown, key)),
+                    ItemDefinition::Places { slot: key } => {
+                        let Some(slot) = shown.slot(key) else { continue };
+                        let view = shown.view(key);
+                        let places = view.map_or(&[][..], |view| &view.places);
+                        if places.is_empty() {
+                            start_section(&mut sections, &mut title, declared_title, &mut entries);
+                            let taken = Taken { section, item, title: None, icon: None };
+                            entries.push(self.slot_entry(words, &shown, slot, &taken));
+                        }
+                        let showing = view.is_some_and(|view| view.showing);
+                        let mut heading = declared_title;
+                        for place in places {
+                            if !place.heading.is_empty() {
+                                heading = &place.heading;
+                            }
+                            start_section(&mut sections, &mut title, heading, &mut entries);
+                            entries.push(place_entry(key, place, showing));
+                        }
+                    }
                 }
             }
             if !entries.is_empty() {
-                sections.push(StripSection { title: declaration.title.clone(), entries });
+                sections.push(StripSection { title: title.to_owned(), entries });
             }
         }
 
@@ -129,14 +154,21 @@ impl Sidebar {
             says: says.to_owned(),
         });
         let hidden = || shown.slots.iter().any(|slot| !shown.view(&slot.key).is_some_and(|view| view.showing));
-        Strip { sections, layout, shown: declared.is_some() || layouts.len() >= 2 || !says.is_empty() || hidden() }
+        Strip {
+            sections,
+            layout,
+            shown: declared.is_some() || layouts.len() >= 2 || !says.is_empty() || hidden(),
+            place_slots: definition.place_slots().map(str::to_owned).collect(),
+        }
     }
 
     /// The item of `strip` that lists `slot`: the first whose matcher names
     /// it, else the first `rest`. None for one it doesn't list, such as a
     /// document it lists by itself.
     fn takes<'a>(&self, strip: &'a StripDefinition, shown: &Shown<'_>, slot: &SlotInfo) -> Option<Taken<'a>> {
-        if matches!(&slot.spec.content, Content::HostDocument { key, .. } if strip.lists_document(key)) {
+        if matches!(&slot.spec.content, Content::HostDocument { key, .. } if strip.lists_document(key))
+            || strip.place_slots().any(|listed| listed == slot.key)
+        {
             return None;
         }
         let (entity, facet) = match &slot.spec.content {
@@ -256,6 +288,25 @@ impl Sidebar {
     /// Whether `source` resolves to something that is no agent's thread.
     fn terminal_only(&self, source: &SlotSource) -> bool {
         matches!(self.managed.desired(source), Some(DesiredContent::Ready(_)))
+    }
+}
+
+/// Ends the section being gathered where `next` is another's title.
+fn start_section<'a>(sections: &mut Vec<StripSection>, title: &mut &'a str, next: &'a str, entries: &mut Vec<StripEntry>) {
+    if *title != next && !entries.is_empty() {
+        sections.push(StripSection { title: (*title).to_owned(), entries: std::mem::take(entries) });
+    }
+    *title = next;
+}
+
+fn place_entry(slot: &str, place: &Place, showing: bool) -> StripEntry {
+    StripEntry {
+        key: format!("place/{slot}/{}", place.key),
+        name: place.name.clone(),
+        icon: (!place.icon.is_empty()).then(|| place.icon.clone()),
+        focused: place.current && showing,
+        opens: Opens::Place { slot: slot.to_owned(), key: place.key.clone() },
+        ..StripEntry::default()
     }
 }
 
