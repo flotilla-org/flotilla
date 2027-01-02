@@ -102,20 +102,22 @@ fn a_busy_directorys_other_folders_are_not_opened() {
     let before = open_below(&home);
     assert!(before.iter().any(|open| Path::new(open) == home), "lsof lists what a watch holds open: {before:?}");
 
-    let mut told = Vec::new();
+    let (mut made, mut told) = (Vec::new(), Vec::new());
     for round in 0..5 {
         let (file, folder) = (home.join(format!("file{round}")), home.join(format!("folder{round}")));
         fs::write(&file, "").expect("a file in it");
-        told.extend(heard.until(&name(&file)));
+        told.extend(heard.rest());
         replace(&file, "replaced");
         fs::create_dir(&folder).expect("a folder in it");
-        told.extend(heard.until(&name(&folder)));
+        told.extend(heard.rest());
         fs::remove_dir(&folder).expect("the folder goes");
-        told.extend(heard.until(&name(&folder)));
+        told.extend(heard.rest());
+        made.extend([name(file), name(folder)]);
     }
-    told.extend(heard.rest());
 
-    assert_eq!(open_below(&home), before);
+    let after = open_below(&home);
+    assert_eq!(after, before, "{} files held open before the writes and {} after", before.len(), after.len());
+    assert_eq!(made.iter().find(|made| !told.contains(made)), None, "not told of: {told:?}");
     let others = ["editor", "music", "library"].map(|folder| home.join(folder));
     let of_another = |told: &&Told| matches!(told, Told::Name(path) if others.iter().any(|other| path.starts_with(other)));
     assert_eq!(told.iter().find(of_another), None, "told of a folder nothing happened to");
