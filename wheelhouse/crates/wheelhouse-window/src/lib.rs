@@ -42,7 +42,6 @@ pub struct Event {
 }
 
 struct Shell {
-    host: Host,
     /// A turn's events, kept for its room.
     events: Vec<Event>,
     input: host::Input,
@@ -55,7 +54,7 @@ impl App for Shell {
         // Until `wheelhouse_window_text_acted`.
         wm.hold_presses(true);
         TURN.set(wm);
-        let end = (self.host.turn)(self.events.as_ptr(), self.events.len());
+        let end = self.input.turn(&self.events);
         TURN.set(ptr::null_mut());
         if end != 0 {
             Wait::Exit(0)
@@ -65,7 +64,7 @@ impl App for Shell {
     }
 
     fn text(&mut self, window: WindowId) -> Option<&mut dyn TextInput> {
-        self.input.of(&self.host, window.number()).then_some(&mut self.input as _)
+        self.input.of(window.number()).then_some(&mut self.input as _)
     }
 }
 
@@ -195,7 +194,7 @@ pub unsafe extern "C" fn wheelhouse_window_start(host: *const Host) -> u32 {
     let host = *host;
     let Ok(stepper) = Stepper::new(Options::default(), |wm| {
         let _ = WAKER.set(wm.waker());
-        Shell { host, events: vec![], input: host::Input::new(host) }
+        Shell { events: vec![], input: host::Input::new(host) }
     }) else {
         return 0;
     };

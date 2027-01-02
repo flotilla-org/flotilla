@@ -103,14 +103,18 @@ const EMPTY: TextState =
     TextState { input: 0, len: 0, selected: Range::NONE, marked: Range::NONE, caret: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } };
 
 impl Input {
+    pub fn turn(&self, events: &[Event]) -> u32 {
+        (self.host.turn)(events.as_ptr(), events.len())
+    }
+
     pub fn new(host: Host) -> Input {
         Input { host, window: 0 }
     }
 
     /// Whether the window has one.
-    pub fn of(&mut self, host: &Host, window: u32) -> bool {
+    pub fn of(&mut self, window: u32) -> bool {
         self.window = window;
-        (host.text_state)(window, &mut { EMPTY }) != 0
+        (self.host.text_state)(window, &mut { EMPTY }) != 0
     }
 }
 

@@ -15,6 +15,13 @@ internal U64 mac_request_file(NSWindow *parent, String8 initial_path);
 internal B32 mac_show_in_filesystem_ui(String8 path);
 internal B32 mac_open_in_browser(String8 url);
 
+// Whether anything on the screen can be seen: not while it is locked or asleep,
+// or another user's. A change calls `wake`, once it is watched.
+internal void mac_wm_watch_screen(VoidProc *wake);
+internal B32 mac_wm_screen_is_seen(void);
+// wm_on_battery: watched from the first call on.
+internal B32 mac_wm_on_battery(VoidProc *wake);
+
 // WHEELHOUSE_WINDOW_BACKGROUND=x,y: for checks on a Mac someone is using. The
 // app never comes forward or takes the keyboard, its windows stay under every
 // other app's, each opening with its bottom left at x,y on AppKit's desktop,

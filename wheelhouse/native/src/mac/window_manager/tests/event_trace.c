@@ -27,12 +27,47 @@ trace_focus(U64 index)
   mac_wm_test_focus(trace_windows[index]);
 }
 
-// Posted positions go through the window server, which hears of a window's
-// new place a little later.
-internal void
-trace_settle(void)
+// An event of the trace's own marks the end of what came before it. The window
+// managers are told there is nothing more when it is reached.
+#define trace_end_subtype 0x7472
+global B32 trace_ended;
+global U64 trace_events_taken;
+global U64 trace_events_left = UINT64_MAX;
+global NSEvent *(*trace_ns_next_event)(NSApplication *, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+
+internal NSEvent *
+trace_next_event(NSApplication *self, SEL _cmd, NSEventMask mask, NSDate *limit, NSRunLoopMode mode, BOOL dequeue)
 {
-  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.5]];
+  if(trace_events_left == 0) { return 0; }
+  NSEvent *event = trace_ns_next_event(self, _cmd, mask, limit, mode, dequeue);
+  trace_events_left -= 1;
+  if([event type] != NSEventTypeApplicationDefined || [event subtype] != trace_end_subtype)
+  {
+    trace_events_taken += event != 0;
+    return event;
+  }
+  trace_ended = 1;
+  return 0;
+}
+
+// All there is up to now.
+internal WM_EventList
+trace_take(Arena *arena)
+{
+  // A wake is a run loop source, which posts its event when it runs.
+  while(CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, 1) == kCFRunLoopRunHandledSource) {}
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+    windowNumber:0 context:0 subtype:trace_end_subtype data1:0 data2:0] atStart:NO];
+  trace_ended = 0;
+  WM_EventList result = {0};
+  while(!trace_ended)
+  {
+    WM_EventList events = wm_get_events(arena, 0);
+    if(events.count == 0) { continue; }
+    if(result.last != 0) { result.last->next = events.first; events.first->prev = result.last; result.last = events.last; result.count += events.count; }
+    else { result = events; }
+  }
+  return result;
 }
 
 internal WM_TextInputState
@@ -65,12 +100,11 @@ trace_step(char *name)
 {
   Temp scratch = scratch_begin(0, 0);
   printf("- %s\n", name);
-  // What is posted is not always all there at once, in either.
-  for(U64 empty = 0; empty < 3;)
+  // What is taken can ask for more, and keys wait for an earlier one's frame.
+  for(U64 taken = max_U64; taken != trace_events_taken;)
   {
-    WM_EventList events = wm_get_events(scratch.arena, 0);
-    if(events.count == 0) { empty += 1; sleep_ms(2); continue; }
-    empty = 0;
+    taken = trace_events_taken;
+    WM_EventList events = trace_take(scratch.arena);
     for(WM_Event *e = events.first; e != 0; e = e->next)
     {
       char window = wm_window_match(e->window, wm_window_zero()) ? '-' : wm_window_match(e->window, trace_windows[0]) ? 'A' : 'B';
@@ -118,12 +152,15 @@ trace_system(Arena *arena)
   printf("  writes bad=%d nowhere=%d clear=%d, then clipboard \"%.*s\"\n", bad, nowhere, clear, str8_varg(wm_get_clipboard_text(arena)));
 }
 
-// The Mac's own mouse counts too, and someone may be moving it.
+// The move it posts is the only event there is: the Mac's own mouse counts too,
+// and someone may be moving it.
 internal B32
-trace_popup_takes(WM_Window popup, F64 x, F64 y, B32 expected)
+trace_popup_takes(WM_Window popup, F64 x, F64 y)
 {
-  for(U64 i = 0; i < 10; i += 1) { if(!!mac_wm_test_popup_pointer(popup, NSMakePoint(x, y)) == expected) { return expected; } }
-  return !expected;
+  trace_events_left = 1;
+  B32 result = !!mac_wm_test_popup_pointer(popup, NSMakePoint(x, y));
+  trace_events_left = UINT64_MAX;
+  return result;
 }
 
 internal void
@@ -137,7 +174,7 @@ trace_popup(void)
   NSRect at = [mac_wm_test_ns_window(popup) frame], owner = [mac_wm_test_ns_window(trace_windows[0]) frame];
   printf("  popup placed=%d at %.0f,%.0f %.0fx%.0f of its owner, takes the pointer inside %d and on its edge %d\n", placed,
          at.origin.x - owner.origin.x, at.origin.y - owner.origin.y, at.size.width, at.size.height,
-         trace_popup_takes(popup, NSMidX(at), NSMidY(at), 1), trace_popup_takes(popup, at.origin.x + 5, NSMidY(at), 0));
+         trace_popup_takes(popup, NSMidX(at), NSMidY(at)), trace_popup_takes(popup, at.origin.x + 5, NSMidY(at)));
   wm_window_popup_place(popup, 0, rect, rect, 0);
   trace_facts("popup hidden", popup);
   wm_window_close(popup);
@@ -176,6 +213,7 @@ entry_point(CmdLine *cmdline)
   {
     method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(isKeyWindow)), (IMP)trace_is_key);
     method_setImplementation(class_getInstanceMethod([NSApplication class], @selector(keyWindow)), (IMP)trace_get_key);
+    trace_ns_next_event = (void *)method_setImplementation(class_getInstanceMethod([NSApplication class], @selector(nextEventMatchingMask:untilDate:inMode:dequeue:)), (IMP)trace_next_event);
     trace_windows[0] = wm_window_open(r2f32p(200, 200, 840, 600), WM_WindowFlag_CustomBorder, str8_lit("Trace A"));
     trace_windows[1] = wm_window_open(r2f32p(260, 160, 900, 560), WM_WindowFlag_CustomBorder, str8_lit("Trace B"));
     for EachElement(i, trace_windows)
@@ -187,9 +225,7 @@ entry_point(CmdLine *cmdline)
     for EachElement(i, trace_windows) { wm_window_first_paint(trace_windows[i]); }
     NSWindow *a = mac_wm_test_ns_window(trace_windows[0]);
     Temp scratch = scratch_begin(0, 0);
-    wm_get_events(scratch.arena, 0);
-    trace_settle();
-    wm_get_events(scratch.arena, 0);
+    trace_take(scratch.arena);
     scratch_end(scratch);
     WM_Window framed = wm_window_open(r2f32p(300, 300, 700, 600), 0, str8_lit("Framed"));
     trace_facts("framed", framed);
@@ -201,7 +237,7 @@ entry_point(CmdLine *cmdline)
     scratch = scratch_begin(0, 0);
     trace_system(scratch.arena);
     trace_popup();
-    wm_get_events(scratch.arena, 0);
+    trace_take(scratch.arena);
     scratch_end(scratch);
     trace_focus(1);
     trace_step("then B");
@@ -271,11 +307,12 @@ entry_point(CmdLine *cmdline)
     mac_wm_test_set_content_size(trace_windows[0], 660, 420);
     trace_step("resized");
     trace_facts("A", trace_windows[0]);
-    trace_settle();
-    [a setFrameOrigin:NSMakePoint([a frame].origin.x + 10, [a frame].origin.y)];
-    trace_step("moved");
-    trace_facts("A", trace_windows[0]);
-    trace_settle();
+    NSNotificationCenter *workspace = [[NSWorkspace sharedWorkspace] notificationCenter];
+    [workspace postNotificationName:NSWorkspaceScreensDidSleepNotification object:0];
+    trace_step("the screens sleep");
+    printf("  visible=%d\n", wm_window_facts(trace_windows[0])->visible);
+    [workspace postNotificationName:NSWorkspaceScreensDidWakeNotification object:0];
+    trace_step("and wake");
     [[a delegate] windowShouldClose:a];
     trace_step("A's close button, with two windows");
     [[NSApp delegate] applicationShouldTerminate:NSApp];
@@ -309,6 +346,11 @@ entry_point(CmdLine *cmdline)
     trace_step("a menu's command, over a held press");
     trace_mouse(0, NSEventTypeLeftMouseUp, 100, 100, 0);
     trace_step("which ends");
+    // After the last of the mouse: what is posted goes by the window server's
+    // idea of where the window is, which follows a little later.
+    [a setFrameOrigin:NSMakePoint([a frame].origin.x + 10, [a frame].origin.y)];
+    trace_step("moved");
+    trace_facts("A", trace_windows[0]);
 
     trace_text = [NSMutableString new];
     trace_marked = NSMakeRange(NSNotFound, 0);

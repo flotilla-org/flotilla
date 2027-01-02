@@ -63,7 +63,7 @@ rig_wm_facts_from_layer(RIG_WM_Window *window, WheelhouseWindowFacts *from)
   to->focused = from->focused;
   to->minimized = from->minimized;
   to->shown = from->shown;
-  to->visible = from->visible;
+  to->visible = from->visible && mac_wm_screen_is_seen();
   to->corner_radius = from->corner_radius;
   to->fullscreen = from->fullscreen;
   to->maximized = from->maximized;
@@ -640,6 +640,7 @@ wm_init(CmdLine *cmdln)
     .text_finish = rig_wm_text_finish,
   };
   if(!wheelhouse_window_start(&host)) { return 0; }
+  mac_wm_watch_screen(wm_send_wakeup_event);
   rig_wm_read_facts();
   wm_set_main_menu((WM_MenuArray){0});
   return 1;
@@ -662,6 +663,7 @@ internal WM_SystemInfo *wm_get_system_info(void) { return &rig_wm_state->system_
 internal B32 wm_reduce_motion(void)              { return !!rig_wm_state->system.reduce_motion; }
 internal B32 wm_reduce_transparency(void)        { return !!rig_wm_state->system.reduce_transparency; }
 internal B32 wm_increase_contrast(void)          { return !!rig_wm_state->system.increase_contrast; }
+internal B32 wm_on_battery(void)                 { return mac_wm_on_battery(wm_send_wakeup_event); }
 
 ////////////////////////////////
 //~ @os_hooks Clipboards (Implemented Per-OS)

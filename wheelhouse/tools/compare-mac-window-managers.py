@@ -2,36 +2,30 @@
 """Compare the Mac's own window manager with rigging-window's (ADR 0015).
 
     tools/compare-mac-window-managers.py events HARNESS   # the same made-up input, event by event
-    tools/compare-mac-window-managers.py ui APP [FLAG...]  # every macOS UI check, or those named
     tools/compare-mac-window-managers.py cost APP [--runs 5]  # frames, wake-ups and CPU, 25 s a run
 
-HARNESS is //wheelhouse:mac-event-trace-harness, APP //wheelhouse:wheelhouse. The UI
-checks' terminals need WHEELHOUSE_CLEAT_BIN, //cleat:cleat-bin-cleat.
+HARNESS is //wheelhouse:mac-event-trace-harness, APP //wheelhouse:wheelhouse.
+The UI checks run over both as //wheelhouse:ui-diagnostics and :ui-diagnostics-rigging.
 Build the APP for `cost` with `-c flotilla.release=true`: in any other, the C is
 optimized and the Rust is not, and it checks the types of each message to AppKit.
 
 --background X,Y keeps everything it starts behind every other app's windows and away
 from the keyboard and the clipboard, for a Mac someone is using. Choose a place where no
 other window covers all of a 900x760 one with its bottom left there: a covered window
-gets no frames from the display, which the checks and the counts need.
+gets no frames from the display, which the counts need.
 
 Exits with 1 if the two differ in more than what `events` lists as known.
 """
 
 import argparse
-import importlib.util
 import os
-import pathlib
 import re
-import shlex
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
 LAYERS = ("cocoa", "rigging")
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 LIMIT_SECONDS = 120
 
 
@@ -93,56 +87,6 @@ def events(args):
     return 1 if unknown else 0
 
 
-def runner():
-    spec = importlib.util.spec_from_file_location("run_ui_diagnostics", ROOT / "ci/run-ui-diagnostics.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def check(runner, entry, app, layer, background, task_dir):
-    prefix = os.path.join(task_dir, entry.get("prefix", ""))
-    os.makedirs(prefix, exist_ok=True)
-    fill = lambda text: text.replace(runner.TASK_DIR, task_dir).replace(runner.BINARY_WORD, app)
-    argv = shlex.split(fill(runner.command_line(entry, "macos", app)))
-    env = layer_env(layer, background, ((key, fill(value)) for key, value in entry.get("env", {}).items()))
-    log = pathlib.Path(task_dir, "log")
-    begin = time.monotonic()
-    with open(log, "wb") as out, subprocess.Popen(argv, env=env, cwd=ROOT, stdout=out, stderr=out, start_new_session=True) as process:
-        try:
-            status = process.wait(timeout=LIMIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, 9)
-            status = "timed out"
-    failures = [line for line in log.read_text(errors="replace").splitlines() if re.search(r"\bFAIL(ED)?\b", line)]
-    return status, failures, time.monotonic() - begin
-
-
-def ui(args):
-    module = runner()
-    entries = module.for_os(module.load(module.DEFAULT_LIST), "macos")
-    if args.flags:
-        entries = [entry for entry in entries if entry.get("flag", entry.get("command")) in args.flags]
-    differ = 0
-    with tempfile.TemporaryDirectory(prefix="wh-compare-") as base:
-        dirs = {layer: os.path.join(base, layer) for layer in LAYERS}
-        for path in dirs.values():
-            os.makedirs(path)
-        for entry in entries:
-            name = entry.get("flag") or entry["command"]
-            name += "".join(f" {arg}" for arg in entry.get("args", []) if "task_dir" not in arg)
-            results = [check(module, entry, args.program, layer, args.background, dirs[layer]) for layer in LAYERS]
-            same = results[0][0] == results[1][0]
-            differ += not same
-            seconds = " and ".join(f"{result[2]:.0f} s" for result in results)
-            print(f"{'same  ' if same else 'DIFFER'} {results[0][0]} {results[1][0]}  {name} ({seconds})", flush=True)
-            for layer, (status, failures, _) in zip(LAYERS, results):
-                for line in failures if status != 0 else []:
-                    print(f"         {layer:8}{line[:200]}")
-    print(f"{len(entries)} checks, {differ} differ")
-    return 1 if differ else 0
-
-
 def counts(app, layer, background):
     with tempfile.TemporaryDirectory(prefix="wh-compare-") as base:
         argv = [app, f"--user:{base}/user", f"--project:{base}/project", "--window_manager_diagnostics"]
@@ -182,12 +126,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--background", metavar="X,Y")
     modes = parser.add_subparsers(dest="mode", required=True)
-    for name, run in (("events", events), ("ui", ui), ("cost", cost)):
+    for name, run in (("events", events), ("cost", cost)):
         mode = modes.add_parser(name)
         mode.set_defaults(run=run)
         mode.add_argument("program")
-        if name == "ui":
-            mode.add_argument("flags", nargs="*")
         if name == "cost":
             mode.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()

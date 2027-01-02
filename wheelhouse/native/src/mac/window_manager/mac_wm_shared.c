@@ -86,6 +86,88 @@ mac_open_in_browser(String8 url)
 }
 
 ////////////////////////////////
+//~ Screen and Battery
+
+// Each keeps every window from being seen. A window's occlusion state can still
+// say visible once the screen has locked.
+global B32 mac_wm_screen_locked, mac_wm_screens_asleep, mac_wm_session_inactive;
+global VoidProc *mac_wm_screen_wake;
+
+internal void
+mac_wm_screen_lock_changed(CFNotificationCenterRef center, void *observer, CFNotificationName name, void const *object, CFDictionaryRef info)
+{
+  mac_wm_screen_locked = CFEqual(name, CFSTR("com.apple.screenIsLocked"));
+  mac_wm_screen_wake();
+}
+
+internal void
+mac_wm_watch_screen(VoidProc *wake)
+{
+  mac_wm_screen_wake = wake;
+  // Distributed notifications are held back from an app that isn't active, as
+  // none is behind the lock screen.
+  CFNotificationCenterRef distributed = CFNotificationCenterGetDistributedCenter();
+  CFStringRef locks[] = {CFSTR("com.apple.screenIsLocked"), CFSTR("com.apple.screenIsUnlocked")};
+  for EachElement(i, locks)
+  { CFNotificationCenterAddObserver(distributed, 0, mac_wm_screen_lock_changed, locks[i], 0, CFNotificationSuspensionBehaviorDeliverImmediately); }
+  struct { NSNotificationName name; B32 *flag; B32 to; } changes[] =
+  {
+    {NSWorkspaceScreensDidSleepNotification, &mac_wm_screens_asleep, 1},
+    {NSWorkspaceScreensDidWakeNotification, &mac_wm_screens_asleep, 0},
+    {NSWorkspaceSessionDidResignActiveNotification, &mac_wm_session_inactive, 1},
+    {NSWorkspaceSessionDidBecomeActiveNotification, &mac_wm_session_inactive, 0},
+  };
+  for EachElement(i, changes)
+  {
+    B32 *flag = changes[i].flag, to = changes[i].to;
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserverForName:changes[i].name object:0 queue:0
+                                                                usingBlock:^(NSNotification *note) { *flag = to; mac_wm_screen_wake(); }];
+  }
+}
+
+internal B32 mac_wm_screen_is_seen(void) { return !mac_wm_screen_locked && !mac_wm_screens_asleep && !mac_wm_session_inactive; }
+
+global B32 mac_wm_battery;
+global VoidProc *mac_wm_battery_wake;
+
+internal B32
+mac_wm_battery_read(void)
+{
+  CFTypeRef info = IOPSCopyPowerSourcesInfo();
+  if(info == 0) { return 0; }
+  CFStringRef source = IOPSGetProvidingPowerSourceType(info);
+  B32 result = source != 0 && CFStringCompare(source, CFSTR(kIOPMBatteryPowerKey), 0) == kCFCompareEqualTo;
+  CFRelease(info);
+  return result;
+}
+
+internal void
+mac_wm_power_changed(void *user_data)
+{
+  B32 now = mac_wm_battery_read();
+  if(now == mac_wm_battery) { return; }
+  mac_wm_battery = now;
+  mac_wm_battery_wake();
+}
+
+internal B32
+mac_wm_on_battery(VoidProc *wake)
+{
+  if(mac_wm_battery_wake == 0)
+  {
+    mac_wm_battery_wake = wake;
+    mac_wm_battery = mac_wm_battery_read();
+    CFRunLoopSourceRef source = IOPSNotificationCreateRunLoopSource(mac_wm_power_changed, 0);
+    if(source != 0)
+    {
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+      CFRelease(source);
+    }
+  }
+  return mac_wm_battery;
+}
+
+////////////////////////////////
 //~ Background Runs
 
 global NSPoint mac_wm_background_at;

@@ -209,12 +209,6 @@
   [self finishMenuTracking];
   MemoryZeroArray(mac_wm_state->menu_key_held);
 }
-- (void)screenDidLock:(NSNotification *)notification          { mac_wm_state->screen_locked = 1; wm_send_wakeup_event(); }
-- (void)screenDidUnlock:(NSNotification *)notification        { mac_wm_state->screen_locked = 0; wm_send_wakeup_event(); }
-- (void)screensDidSleep:(NSNotification *)notification        { mac_wm_state->screens_asleep = 1; wm_send_wakeup_event(); }
-- (void)screensDidWake:(NSNotification *)notification         { mac_wm_state->screens_asleep = 0; wm_send_wakeup_event(); }
-- (void)sessionDidResignActive:(NSNotification *)notification { mac_wm_state->session_inactive = 1; wm_send_wakeup_event(); }
-- (void)sessionDidBecomeActive:(NSNotification *)notification { mac_wm_state->session_inactive = 0; wm_send_wakeup_event(); }
 - (void)menuItemSelected:(id)sender
 {
   if(![sender isEnabled]) { return; }
@@ -350,9 +344,7 @@ mac_wm_read_window_facts(MAC_WM_Window *window)
   facts->focused = [ns_window isKeyWindow];
   facts->minimized = [ns_window isMiniaturized];
   facts->shown = [ns_window isVisible];
-  // The occlusion state can still say visible once the screen has locked.
-  facts->visible = !!([ns_window occlusionState] & NSWindowOcclusionStateVisible) &&
-                   !mac_wm_state->screen_locked && !mac_wm_state->screens_asleep && !mac_wm_state->session_inactive;
+  facts->visible = !!([ns_window occlusionState] & NSWindowOcclusionStateVisible) && mac_wm_screen_is_seen();
   if(window->owner == 0)
   {
     facts->corner_radius = mac_wm_window_corner_radius(window);
@@ -979,24 +971,7 @@ wm_init(CmdLine *cmdln)
                         name:NSMenuDidEndTrackingNotification object:0];
   [notifications addObserver:mac_wm_state->menu_target selector:@selector(applicationDidResignActive:)
                         name:NSApplicationDidResignActiveNotification object:NSApp];
-  // AppKit holds distributed notifications back from an app that isn't active,
-  // as none is behind the lock screen.
-  NSDistributedNotificationCenter *distributed = [NSDistributedNotificationCenter defaultCenter];
-  [distributed addObserver:mac_wm_state->menu_target selector:@selector(screenDidLock:)
-                      name:@"com.apple.screenIsLocked" object:0
-        suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-  [distributed addObserver:mac_wm_state->menu_target selector:@selector(screenDidUnlock:)
-                      name:@"com.apple.screenIsUnlocked" object:0
-        suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-  NSNotificationCenter *workspace = [[NSWorkspace sharedWorkspace] notificationCenter];
-  [workspace addObserver:mac_wm_state->menu_target selector:@selector(screensDidSleep:)
-                    name:NSWorkspaceScreensDidSleepNotification object:0];
-  [workspace addObserver:mac_wm_state->menu_target selector:@selector(screensDidWake:)
-                    name:NSWorkspaceScreensDidWakeNotification object:0];
-  [workspace addObserver:mac_wm_state->menu_target selector:@selector(sessionDidResignActive:)
-                    name:NSWorkspaceSessionDidResignActiveNotification object:0];
-  [workspace addObserver:mac_wm_state->menu_target selector:@selector(sessionDidBecomeActive:)
-                    name:NSWorkspaceSessionDidBecomeActiveNotification object:0];
+  mac_wm_watch_screen(wm_send_wakeup_event);
   [NSApp setDelegate:mac_wm_state->menu_target];
   [NSApp finishLaunching];
   // After finishLaunching, which installs AppKit's own handler for it.
@@ -2375,39 +2350,4 @@ wm_increase_contrast(void)
   return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast];
 }
 
-internal B32
-mac_wm_battery_read(void)
-{
-  CFTypeRef info = IOPSCopyPowerSourcesInfo();
-  if(info == 0) { return 0; }
-  CFStringRef source = IOPSGetProvidingPowerSourceType(info);
-  B32 result = source != 0 && CFStringCompare(source, CFSTR(kIOPMBatteryPowerKey), 0) == kCFCompareEqualTo;
-  CFRelease(info);
-  return result;
-}
-
-internal void
-mac_wm_power_changed(void *user_data)
-{
-  B32 now = mac_wm_battery_read();
-  if(now == mac_wm_state->on_battery) { return; }
-  mac_wm_state->on_battery = now;
-  wm_send_wakeup_event();
-}
-
-internal B32
-wm_on_battery(void)
-{
-  if(!mac_wm_state->power_watched)
-  {
-    mac_wm_state->power_watched = 1;
-    mac_wm_state->on_battery = mac_wm_battery_read();
-    CFRunLoopSourceRef source = IOPSNotificationCreateRunLoopSource(mac_wm_power_changed, 0);
-    if(source != 0)
-    {
-      CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
-      CFRelease(source);
-    }
-  }
-  return mac_wm_state->on_battery;
-}
+internal B32 wm_on_battery(void) { return mac_wm_on_battery(wm_send_wakeup_event); }
