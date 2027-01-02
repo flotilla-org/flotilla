@@ -51,9 +51,11 @@ enum Stored {
     RolledUp,
     /// In files, its chunks not yet deleted.
     Both,
+    /// In files, its first chunk deleted and the others not yet.
+    Changing,
 }
 
-const WAYS: [Stored; 4] = [Stored::Chunks, Stored::Live, Stored::RolledUp, Stored::Both];
+const WAYS: [Stored; 5] = [Stored::Chunks, Stored::Live, Stored::RolledUp, Stored::Both, Stored::Changing];
 
 /// The thread as three launches left it, in chunks, the last one still running.
 async fn three_launches() -> Arc<InMemory> {
@@ -100,8 +102,10 @@ async fn store_as(store: &Arc<InMemory>, generation: &Generation, stored: Stored
     if stored == Stored::RolledUp {
         roll_up(store.clone(), &stream(), generation.number).await.unwrap().delete_live().await.unwrap();
     }
-    if stored != Stored::Both {
-        delete_chunks(store, generation.number).await;
+    match stored {
+        Stored::Both => {}
+        Stored::Changing => store.delete(&Path::from(key().chunk(generation.number, 0))).await.unwrap(),
+        _ => delete_chunks(store, generation.number).await,
     }
 }
 
@@ -130,7 +134,7 @@ async fn a_stream_in_both_formats_reads_as_one() {
     let expected = generations(&original).await;
     assert_eq!(expected.len(), 3);
     for mix in 0..WAYS.len().pow(3) {
-        let ways = [WAYS[mix % 4], WAYS[mix / 4 % 4], WAYS[mix / 16]];
+        let ways = [WAYS[mix % 5], WAYS[mix / 5 % 5], WAYS[mix / 25]];
         let store = copied(&original).await;
         for (generation, stored) in expected.iter().zip(ways) {
             store_as(&store, generation, stored).await;
