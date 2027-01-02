@@ -933,21 +933,22 @@ impl Daemon {
     }
     /// `error`, of a provision that failed on an environment its provider made: unavailable where
     /// that environment is gone or going by now, or no longer runs though it `ran`, and where the
-    /// step was killed, which its provider may tell of before the environment's own end. Nothing
-    /// asked of it was refused then, and another may be up.
+    /// step was killed or its exit was never told: its provider may tell of that before the
+    /// environment's own end. Nothing asked of it was refused then, and another may be up.
     async fn unless_it_went(&self, provider: &str, error: ProvisionError, ran: bool) -> ProvisionError {
         let Left::Made { id, .. } = &error.left else { return error };
         let Ok(runtime) = self.runtime(provider) else { return error };
-        let killed = matches!(error.error, Error::Protocol(ProtocolError::CommandFailed { exit_code: KILLED, .. }));
+        let cut_off = matches!(error.error, Error::Protocol(ProtocolError::CommandFailed { exit_code: KILLED | ..0, .. }));
         let ended = match runtime.inspect(provider, id).await {
             Ok(environment) => !environment.live() || ran && matches!(environment.state, Observation::Stopped { .. }),
             Err(Error::Protocol(ProtocolError::NotFound { .. })) => true,
             Err(_) => false,
         };
-        if !(killed || ended) || matches!(error.error, Error::Protocol(ProtocolError::Unavailable { .. })) {
+        if !(cut_off || ended) || matches!(error.error, Error::Protocol(ProtocolError::Unavailable { .. })) {
             return error;
         }
-        let reason = format!("the environment ended as it was made: {}", error.error);
+        let what = if ended { "the environment ended" } else { "a step was cut off" };
+        let reason = format!("{what} as it was made: {}", error.error);
         ProvisionError { error: ProtocolError::unavailable(reason, None).into(), left: error.left }
     }
     /// Upload bootstrap, for a running vessel of a provider that takes it:
@@ -1421,9 +1422,9 @@ pub(crate) async fn open_host(option: &HostOption, socket: &FsPath, masker: &Mas
         }
     }
 }
-/// Why a host that speaks another protocol version is not used.
 /// The exit status of a process that SIGKILL ended.
 const KILLED: i32 = 128 + 9;
+/// Why a host that speaks another protocol version is not used.
 const VERSION_MISMATCH: &str = "host protocol version mismatch";
 #[derive(Deserialize)]
 #[serde(untagged)]

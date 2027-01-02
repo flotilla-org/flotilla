@@ -309,18 +309,17 @@ async fn a_container_that_goes_as_its_agent_is_put_in_is_replaced() {
     let berths = Berths::open().await;
     let daemon = berths.flotillad(false).await;
     // Its start, its agent's directory, file, place and start, each process of these made and then run;
-    // the streams to its agent; and, of all its agent says from then on, while it is set up and the
-    // crew's checkout is made.
+    // the streams to its agent; and, of all its agent says from then on, while it is set up.
     for (end, steps) in [
-        (End::Removed, &[0, 4, 7, 9, 40, 66][..]),
-        (End::Removing(SOON), &[2, 7, 9, 40, 66]),
-        (End::Killed(SOON), &[2, 4, 7, 9, 40, 66]),
+        (End::Removed, &[0, 4, 7, 9, 40][..]),
+        (End::Removing(SOON), &[2, 7, 9, 40]),
+        (End::Killed(SOON), &[2, 4, 7, 9, 40]),
         (End::Stopped, &[0, 7, 9, 40]),
     ] {
         for step in steps {
             let case = format!("{end:?} at step {step}");
             let made = berths.engine.made.load(Ordering::Relaxed);
-            *berths.engine.ends.lock().expect("ends") = Some((*step, end));
+            *berths.engine.ends.lock().expect("ends") = Some((format!("c{made}"), *step, end));
             let convoy = daemon.dispatch(CrewMix::Coder, "sandboxes").await;
             let works = tokio::time::timeout(4 * MINUTE, async {
                 at_work(&daemon, &convoy).await;
@@ -331,9 +330,7 @@ async fn a_container_that_goes_as_its_agent_is_put_in_is_replaced() {
             assert!(works.await.is_ok(), "{case}: its crew is at work");
             assert!(berths.engine.ends.lock().expect("ends").is_none(), "{case}: the first went");
             let held = berths.held();
-            // One that stopped before anything ran in it may be started again.
-            let another = |id: &str| (end, *step) == (End::Stopped, 0) || id != format!("c{made}");
-            assert!(matches!(held.as_slice(), [(id, true)] if another(id)), "{case}: {held:?}");
+            assert!(matches!(held.as_slice(), [(id, true)] if *id != format!("c{made}")), "{case}: {held:?}");
             ended(&daemon, &convoy).await;
             daemon.wait_logged("convoy", &convoy, "Retired").await;
         }

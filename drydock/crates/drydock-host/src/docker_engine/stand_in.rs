@@ -53,6 +53,8 @@ pub enum End {
     /// Its processes are killed, and the engine states it running for this
     /// long still, before it is removed.
     Killed(Duration),
+    /// As [`Self::Killed`], and the exits of its processes are never told.
+    Untold(Duration),
 }
 
 /// A process run in a container.
@@ -78,12 +80,10 @@ pub struct Engine {
     pub owner: (u64, u64),
     /// A delete is answered, the container already gone, once one is free.
     pub deletes: Arc<Semaphore>,
-    /// How many of the next starts it fails, leaving the container made and not started.
-    pub failed_starts: Arc<Mutex<usize>>,
-    /// How a container ends at a step of a provision, and how many steps come
-    /// before: its start, each process made and run in it, the file put in it,
-    /// and each piece of what its agent says.
-    pub ends: Arc<Mutex<Option<(usize, End)>>>,
+    /// Which container ends at a step of its provision, how many steps come
+    /// before, and how. The steps are its start, each process made and run in
+    /// it, the file put in it, and each piece of what its agent says.
+    pub ends: Arc<Mutex<Option<(String, usize, End)>>>,
     /// What it fails, of which container: its `start`, or the making of a process in it, `exec`.
     pub fails: Arc<Mutex<BTreeSet<(&'static str, &'static str)>>>,
     /// The containers whose agents' streams carry nothing.
@@ -108,7 +108,6 @@ impl Default for Engine {
             stats: json!({}),
             owner: (0, 0),
             deletes: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
-            failed_starts: Default::default(),
             ends: Default::default(),
             fails: Default::default(),
             silent: Default::default(),
@@ -171,8 +170,9 @@ impl Engine {
                 held[n]["State"] = json!({"Status": "removing", "Lingers": true});
                 return;
             }
-            End::Killed(takes) => {
+            End::Killed(takes) | End::Untold(takes) => {
                 held[n]["Killed"] = json!(true);
+                held[n]["Untold"] = json!(matches!(end, End::Untold(_)));
                 self.ended(id);
                 takes
             }
@@ -216,7 +216,7 @@ impl Engine {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"message": format!("no {asked} now")}))).into_response();
         }
         let end = match parts.method {
-            Method::POST | Method::PUT if ["start", "exec", "run", "archive"].contains(&asked) => self.ending(),
+            Method::POST | Method::PUT if ["start", "exec", "run", "archive"].contains(&asked) => self.ending(&container),
             _ => None,
         };
         if let Some(end) = end {
@@ -240,12 +240,17 @@ impl Engine {
             }
         }
     }
-    /// How a container ends at this step, which is counted.
-    fn ending(&self) -> Option<End> {
+    /// How container `id` ends at this step, which is counted.
+    fn ending(&self, id: &str) -> Option<End> {
         let mut ends = self.ends.lock().unwrap();
-        let (before, end) = (*ends)?;
-        *ends = before.checked_sub(1).map(|before| (before, end));
-        ends.is_none().then_some(end)
+        let (_, before, end) = ends.as_mut().filter(|(ending, ..)| ending == id)?;
+        let end = *end;
+        if let Some(fewer) = before.checked_sub(1) {
+            *before = fewer;
+            return None;
+        }
+        *ends = None;
+        Some(end)
     }
     /// Runs exec `n` on `connection`, its output framed as the engine frames it, unless its container ended.
     async fn run(self, n: usize, connection: hyper::upgrade::Upgraded) {
@@ -269,7 +274,7 @@ impl Engine {
                 let answers = async {
                     let mut piece = vec![0; 1 << 16];
                     while let Ok(read @ 1..) = said.read(&mut piece).await {
-                        if let Some(end) = self.ending() {
+                        if let Some(end) = self.ending(&container) {
                             self.end(&container, end);
                             break;
                         }
@@ -359,11 +364,6 @@ impl Engine {
             }
             ("POST", ["containers", id, "start"]) => {
                 let Some(n) = at(&held, id) else { return missing() };
-                let mut failed = self.failed_starts.lock().unwrap();
-                if *failed > 0 {
-                    *failed -= 1;
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"message": "not started"}))).into_response();
-                }
                 if held[n]["State"]["Status"] == "running" {
                     return StatusCode::NOT_MODIFIED.into_response();
                 }
@@ -427,7 +427,11 @@ impl Engine {
                 let exec = self.execs.lock().unwrap()[n.parse::<usize>().unwrap()].clone();
                 // The engine forgets a container's processes with it.
                 match at(&held, &exec.container) {
-                    Some(_) => Json(json!({"Running": exec.exit.is_none(), "ExitCode": exec.exit})).into_response(),
+                    Some(n) => Json({
+                        let exit = exec.exit.filter(|_| held[n]["Untold"] != true);
+                        json!({"Running": exit.is_none(), "ExitCode": exit})
+                    })
+                    .into_response(),
                     None => missing(),
                 }
             }

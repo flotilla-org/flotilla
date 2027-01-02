@@ -382,12 +382,14 @@ async fn conformance_checks_who_owns_a_mount() {
 // never ran. The next provision of its label starts that container, and makes no second one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_container_made_and_never_started_is_started_by_the_next_provision() {
-    let engine = Engine { failed_starts: Arc::new(Mutex::new(1)), ..Default::default() };
+    let engine = Engine::default();
+    engine.fails.lock().unwrap().insert(("c0", "start"));
     let (drydock, _dir) = over(&engine, "").await;
     let client = drydock.local();
     let status = || engine.containers.lock().unwrap().iter().map(|c| c["State"]["Status"].clone()).collect::<Vec<_>>();
     make(&client, "crew", json!([])).await;
     assert_eq!(status(), ["created"]);
+    engine.fails.lock().unwrap().clear();
     make(&client, "crew", json!([])).await;
     assert_eq!(status(), ["running"], "the container it had made");
 
@@ -426,11 +428,11 @@ async fn made(client: &Client) -> Result<Environment, ProvisionError> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_container_that_goes_at_any_step_of_being_made_is_unavailable() {
     const SOON: Duration = Duration::from_millis(300);
-    for end in [End::Stopped, End::Removed, End::Removing(SOON), End::Lingering, End::Killed(SOON)] {
+    for end in [End::Stopped, End::Removed, End::Removing(SOON), End::Lingering, End::Killed(SOON), End::Untold(SOON * 5)] {
         let mut steps = 0;
         loop {
             let case = format!("{end:?} at step {steps}");
-            let engine = Engine { ends: Arc::new(Mutex::new(Some((steps, end)))), ..crewed() };
+            let engine = Engine { ends: Arc::new(Mutex::new(Some(("c0".to_owned(), steps, end)))), ..crewed() };
             let (drydock, _dir) = over(&engine, "").await;
             let client = drydock.local();
             let first = made(&client).await;

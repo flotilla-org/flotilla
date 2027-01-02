@@ -1254,7 +1254,7 @@ impl GuestFiles for DockerEngine {
 
 /// The engine's own stop and start. The container runs nothing but the `sleep`
 /// it was made with, so a start runs none of what ran in it before: drydockd
-/// puts the agent back, and the agent starts no service again.
+/// starts the agent, and the agent starts no service again.
 #[async_trait]
 impl SuspendResume for DockerEngine {
     async fn suspend(&self, id: &str, c: &Credentials) -> Result<ResumeToken> {
