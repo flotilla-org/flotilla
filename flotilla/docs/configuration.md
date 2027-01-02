@@ -350,7 +350,9 @@ layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
 host's PATH; `opencode` needs `fearnought-acp-feeder` there too, whose absence
 fails its launch. The fleet release installs `fearnought` alone. A vessel's server starts
-before its first feeder and stops after its last, and the socket it serves
+before its first feeder, after the image's preludes as a terminal crew's agent does, and
+stops after its last, with what the preludes left running (a display, a database) unless
+another live crew there may use it. The socket it serves
 conversations on is published to the account's Tender as
 `agent-view/fearnought` in the vessel's scope, for the
 [fleet's homes and people](#the-fleets-homes-and-people) alone; its feeders'

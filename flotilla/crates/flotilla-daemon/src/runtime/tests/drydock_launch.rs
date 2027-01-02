@@ -27,6 +27,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::environment_tools::{
     EnvironmentToolContext, EnvironmentToolFactory, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND,
 };
+#[cfg(target_os = "linux")]
+use crate::runtime::fearnought::FearnoughtServers;
 use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::server::environment_sockets::{directory_name, EnvironmentSocketRegistry, EnvironmentSocketService, SocketReach};
 
@@ -1544,6 +1546,193 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
     assert!(["s", "c", "log"].iter().all(|left| guest.join(left).exists()), "nothing was removed");
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+/// A vessel whose image has Fearnought and preludes, its feeders' display a process one of them
+/// starts where it does not run, as the `display-x11` layer's does.
+#[cfg(target_os = "linux")]
+struct Preluded {
+    servers: FearnoughtServers,
+    /// The vessel's server's directory.
+    dir: PathBuf,
+    stand_in: StandIn,
+    image: TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl Preluded {
+    async fn start() -> Self {
+        use flotilla_daemon_testkit::fearnought::{binaries, feeder_running};
+
+        let image = TempDir::short("fp-").expect("a directory");
+        let root = image.path().display().to_string();
+        let (_, server) = binaries().iter().find(|(name, _)| name == "fearnought").expect("the server is built");
+        std::os::unix::fs::symlink(server, image.path().join("fearnought")).expect("the server");
+        feeder_running(image.path(), &format!("sh -c 'echo \"$FLOTILLA_TEST_DISPLAY\"' >>'{root}/seen'"));
+        fs::create_dir(image.path().join("prelude.d")).expect("the preludes' directory");
+        let display = format!(
+            r#"state=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$(cat '{root}/display')/status") 2>/dev/null || :
+case "$state" in '' | [ZX]*)
+    sleep 600 &
+    echo $! >'{root}/display' ;;
+esac
+FLOTILLA_TEST_DISPLAY=$(cat '{root}/display')
+export FLOTILLA_TEST_DISPLAY
+"#
+        );
+        fs::write(image.path().join("prelude.d/50-display.sh"), display).expect("a prelude");
+
+        let path = format!("{root}:{}", std::env::var("PATH").expect("PATH"));
+        let mut stand_in = stand_in(Some(&path), true).await;
+        let preludes = image.path().join("prelude.d").display().to_string();
+        stand_in.spec.cloud_sandbox.as_mut().expect("a sandbox").env.insert("FLOTILLA_PRELUDE_DIR".into(), preludes);
+        let state = Arc::clone(&stand_in.state);
+        held(DockerControllerRuntime { state: Arc::clone(&state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+            .await
+            .expect("provision");
+        let base = held(stand_in.handle().await.expect("its handle").agent().writable_base()).await.expect("its base");
+        let dir = base.join("fearnought").join(&format!("{:x}", sha2::Sha256::digest(stand_in.vessel.as_bytes()))[..16]);
+        let servers = FearnoughtServers::new(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
+        Self { servers, dir, stand_in, image }
+    }
+
+    /// Launches the crew's feeder the `number`th time: its record, as the server runs it, or why not.
+    async fn launch(&self, number: u8) -> Result<flotilla_resources::feeder_records::FeederRecord, String> {
+        use flotilla_provisioning::engine::feeder_actuator::FeederProvider as _;
+
+        let mut record = super::environments::feeder_record(self.stand_in.env_id.as_str(), "dummy", "feeder");
+        record.name = format!("feeder-{}-coder#{number}", self.stand_in.vessel);
+        record.vessel = self.stand_in.vessel.clone();
+        record.cwd = self.stand_in.root().join("skill-source").display().to_string();
+        let started = held(self.servers.launch(&record)).await.map_err(|refused| refused.message)?;
+        record.reading = flotilla_protocol::LifecycleReading::Ready { identity: started.feeder };
+        Ok(record)
+    }
+
+    /// Stops the vessel's last feeder, and its server with it.
+    async fn stop(&self, record: &flotilla_resources::feeder_records::FeederRecord) {
+        use flotilla_provisioning::engine::feeder_actuator::FeederProvider as _;
+
+        held(self.servers.stop(record, record.feeder_id().expect("it runs"))).await.expect("it is stopped");
+        assert!(!self.dir.exists(), "its server went with its last feeder");
+    }
+
+    /// Kills the vessel's server outright, and returns once it is gone.
+    fn lose_server(&self) {
+        let lock = fs::File::open(self.dir.join("s.lock")).expect("the lock it holds while it serves");
+        kill(&fs::read_to_string(self.dir.join("pid")).expect("its process id"));
+        lock.lock().expect("it is gone");
+    }
+
+    /// The display a prelude last started.
+    fn display(&self) -> String {
+        fs::read_to_string(self.image.path().join("display")).unwrap_or_default().trim().to_owned()
+    }
+
+    /// The display each feeder's command found in its environment, in the order they started.
+    fn seen(&self) -> Vec<String> {
+        fs::read_to_string(self.image.path().join("seen")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Preluded {
+    fn drop(&mut self) {
+        flotilla_daemon_testkit::fearnought::stop_server(&self.dir);
+        flotilla_test_support::remove_dir(&self.dir);
+        if runs(&self.display()) {
+            kill(&self.display());
+        }
+    }
+}
+
+/// Kills process `pid` outright.
+#[cfg(target_os = "linux")]
+fn kill(pid: &str) {
+    assert!(std::process::Command::new("kill").args(["-KILL", pid.trim()]).status().expect("kill").success(), "process {pid:?} ran");
+}
+
+/// Whether process `pid` runs: one that has exited, though nothing has collected it, does not.
+#[cfg(target_os = "linux")]
+fn runs(pid: &str) -> bool {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    status.lines().find_map(|line| line.strip_prefix("State:")).is_some_and(|state| !state.trim().starts_with(['Z', 'X']))
+}
+
+// Behaviour (#6222): a vessel's server starts after the image's preludes, as its terminal crews'
+// agents do, and a feeder's commands have what they export. What one leaves running outlives the
+// start and a lost server, whose successor's preludes find it, or start another where it is gone
+// too. It ends as the server is stopped, unless a terminal crew aboard, which found it there, goes on.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn a_vessels_server_has_its_images_preludes_and_what_they_leave_running() {
+    use flotilla_daemon_testkit::engine::runtime_terminals;
+    use flotilla_provisioning_testkit::TerminalsFixture;
+
+    let vessel = Preluded::start().await;
+    vessel.launch(1).await.expect("the feeder starts");
+    let first = vessel.display();
+    assert!(runs(&first), "the display outlives the start");
+    assert_eq!(vessel.seen(), [first.as_str()], "the feeder's command has it");
+
+    vessel.lose_server();
+    assert!(runs(&first), "it outlives a lost server");
+    vessel.launch(2).await.expect("the feeder starts again");
+    assert_eq!((vessel.display(), vessel.seen().len()), (first.clone(), 2), "the next server's preludes find it");
+
+    vessel.lose_server();
+    kill(&first);
+    let third = vessel.launch(3).await.expect("the feeder starts again");
+    let second = vessel.display();
+    assert!(second != first && runs(&second), "a display that is gone is started again");
+    assert_eq!(vessel.seen(), [first.clone(), first, second.clone()]);
+
+    let terminals = runtime_terminals(&vessel.stand_in.state.daemon);
+    let reviewer = terminals.request(&TerminalsFixture::agent(&vessel.stand_in.vessel, "reviewer", vessel.stand_in.env_id.as_str()));
+    vessel.stop(&third).await;
+    assert!(runs(&second), "a terminal crew aboard keeps it");
+
+    let fourth = vessel.launch(4).await.expect("the feeder starts again");
+    assert_eq!(vessel.display(), second);
+    terminals.release(&reviewer);
+    vessel.stop(&fourth).await;
+    assert!(!runs(&second), "it ends with the server");
+    held(vessel.stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// Behaviour (#6222): a prelude that fails refuses the launch with its own words, and so does a
+// directory of preludes that cannot be read, as they do a terminal crew's. No server is left, nor
+// anything an earlier prelude started, and the launch after the image is mended starts.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn a_failing_prelude_refuses_a_feeder_in_its_own_words() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let vessel = Preluded::start().await;
+    let preludes = vessel.image.path().join("prelude.d");
+    let failing = preludes.join("60-database.sh");
+    fs::write(&failing, "echo 'the database has no room' >&2\nfalse\n").expect("a prelude");
+    let refused = vessel.launch(1).await.expect_err("it is refused");
+    for said in ["the database has no room", &format!("Flotilla prelude failed: {} (exit 1)", failing.display())] {
+        assert!(refused.contains(said), "{refused}");
+    }
+    let display = vessel.display();
+    assert!(!display.is_empty() && !runs(&display), "the display started before it is ended");
+    assert!(!vessel.dir.exists() && vessel.seen().is_empty(), "no server or feeder started");
+    fs::remove_file(&failing).expect("mend the image");
+
+    // Root reads any directory.
+    if !this_user().starts_with("0:") {
+        fs::set_permissions(&preludes, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let refused = vessel.launch(2).await.expect_err("it is refused");
+        fs::set_permissions(&preludes, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(refused.contains("Flotilla prelude directory is not readable or searchable"), "{refused}");
+    }
+
+    let started = vessel.launch(3).await.expect("the feeder starts");
+    assert_eq!(vessel.seen(), [vessel.display()]);
+    vessel.stop(&started).await;
+    held(vessel.stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }
 
 // A feeder crew's transcript is followed in its vessel through the vessel's agent and shipped to
