@@ -213,8 +213,12 @@ impl Shared {
     /// Opens a stream; with `ask`, on a connection that may have been lost
     /// with nobody looking, so that an answer is wanted soon.
     async fn open(self: &Arc<Self>, ask: bool) -> io::Result<ByteStream> {
-        if ask && let Some(line) = &mut *self.line.lock().expect("line lock") {
-            line.pulse.ask();
+        if ask {
+            // What came while nobody looked is no answer.
+            self.drive();
+            if let Some(line) = &mut *self.line.lock().expect("line lock") {
+                line.pulse.ask();
+            }
         }
         let turn = self.turn();
         let mut requests = self.requests.clone();

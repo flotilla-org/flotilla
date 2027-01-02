@@ -255,16 +255,20 @@ async fn a_way_that_goes_silent_right_after_a_word_ends_all_its_streams_in_time(
 // With no stream in use nobody sees the way die, so the next dial must.
 #[tokio::test(start_paused = true)]
 async fn a_dial_over_a_way_that_died_unseen_makes_another_within_tenders_limit() {
-    let (way, mut wires, mut streams) = way();
-    drop(way.open().await.expect("opened"));
-    drop(streams.recv().await);
-    wires.recv().await.expect("a wire").hush();
-    sleep(Duration::from_secs(5)).await;
-    let start = Instant::now();
-    let mut near = way.open().await.expect("another");
-    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
-    echo(&mut near, &mut streams.recv().await.expect("arrived")).await;
-    assert_eq!(way.dials(), 2);
+    // After the longer time the machine has asked, which nobody has read.
+    for idle in [0, 75] {
+        let (way, mut wires, mut streams) = way();
+        drop(way.open().await.expect("opened"));
+        drop(streams.recv().await);
+        sleep(Duration::from_secs(idle)).await;
+        wires.recv().await.expect("a wire").hush();
+        sleep(Duration::from_secs(5)).await;
+        let start = Instant::now();
+        let mut near = way.open().await.expect("another");
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        echo(&mut near, &mut streams.recv().await.expect("arrived")).await;
+        assert_eq!(way.dials(), 2);
+    }
 }
 
 #[tokio::test(start_paused = true)]
