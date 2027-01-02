@@ -38,9 +38,14 @@ impl Crew {
     /// The crew of `convoy`, homed at `home`, once its session on `host` has written its thread's
     /// transcript.
     pub(crate) async fn of(host: &TestDaemon, home: &str, convoy: &str) -> Self {
+        Self::after(host, home, convoy, "").await
+    }
+
+    /// As [`Self::of`], of its launch after session `before`.
+    async fn after(host: &TestDaemon, home: &str, convoy: &str, before: &str) -> Self {
         let session = host
             .wait_row("the crew's session identified", "agent_session", "", |row| {
-                text(row, "convoy") == convoy && !text(row, "thread_id").is_empty()
+                text(row, "convoy") == convoy && !text(row, "thread_id").is_empty() && text(row, "resource.name") != before
             })
             .await;
         let name = format!("{}.jsonl", text(&session, "thread_id"));
@@ -403,16 +408,52 @@ async fn fearnoughts_client_follows_a_terminal_crew_to_its_end_and_reads_it_afte
     let whole: Vec<Event> = page.events.iter().cloned().chain(events(&read)).collect();
     assert_eq!(texts(&items(&whole)), said(0..21));
 
-    let (code, page, why) = fearnought(&door, &["read", &convoy]).await;
+    // By its own address, as its convoy may have launched another since.
+    let (code, page, why) = fearnought(&door, &["read", crew.address.as_str()]).await;
     assert!(code == Some(0) && page.contains("Answer 20.") && page.contains("finished"), "{page}{why}");
     for verb in ["follow", "wait"] {
-        let (code, _, why) = fearnought(&door, &[verb, &convoy]).await;
+        let (code, _, why) = fearnought(&door, &[verb, crew.address.as_str()]).await;
         assert_eq!(code, Some(0), "{verb} returns: {why}");
     }
-    let (code, _, why) = fearnought(&door, &["send", &convoy, "More."]).await;
+    let (code, _, why) = fearnought(&door, &["send", crew.address.as_str(), "More."]).await;
     assert!(code != Some(0) && why.contains("finished"), "{why}");
     let (code, listed, why) = fearnought(&door, &["list"]).await;
     assert!(code == Some(0) && !listed.contains(&convoy), "{listed}{why}");
+}
+
+// A session leaves its table once nothing holds it, and its launch then tells less of it than of one
+// still there. It is its own crew's still: `fearnought` opens no earlier conversation of a crew that
+// runs, and the last one of a crew that has finished; a name that two finished crews have is refused.
+#[tokio::test(start_paused = true)]
+async fn fearnought_takes_a_retired_session_for_its_own_crews() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").session_log_store(true).start().await;
+    let door = Door::of(&daemon);
+    let gone = async |session: &str| {
+        daemon.wait_logged("agent_session", session, "Retired").await;
+        assert!(!daemon.rows("agent_session", "").await.iter().any(|row| text(row, "resource.name") == session));
+    };
+    let mut convoys = Vec::new();
+    for _ in 0..2 {
+        let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        let first = Crew::of(&daemon, &daemon.home(), &convoy).await;
+        first.writes(&daemon, &turn(0));
+        assert!(daemon.end_crew(&convoy, "coder"));
+        let second = Crew::after(&daemon, &daemon.home(), &convoy, &first.session).await;
+        gone(&first.session).await;
+        for name in [convoy.clone(), format!("{convoy}/coder")] {
+            let (code, read, why) = fearnought(&door, &["read", &name]).await;
+            assert!(code != Some(0) && why.contains("no conversation is of"), "{name} runs in a terminal: {read}{why}");
+        }
+        second.writes(&daemon, &turn(1));
+        daemon.wait_convoy_named(&convoy, "Landed", |found| found.phase == flotilla_resources::ConvoyPhase::Landed).await;
+        gone(&second.session).await;
+        let (code, read, why) = fearnought(&door, &["read", &format!("{convoy}/coder")]).await;
+        assert!(code == Some(0) && read.contains("Answer 1."), "its last: {read}{why}");
+        convoys.push(convoy);
+    }
+    let (code, read, why) = fearnought(&door, &["read", "coder"]).await;
+    assert!(code != Some(0) && why.contains("names several conversations"), "{read}{why}");
+    assert!(convoys.iter().all(|convoy| why.contains(&format!("{convoy}/"))), "{why}");
 }
 
 // A crew placed on another host is read through its convoy's home,

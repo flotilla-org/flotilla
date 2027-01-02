@@ -1895,7 +1895,10 @@ impl Sidebar {
                 // its kind was a subject, whose terminal is the user's slot.
                 // The Facets it publishes of itself are what that primary
                 // switches among, not Slots beside it.
-                let baseline = record.subject().and_then(|subject| {
+                // A subject published no more leaves its open workspace as it was:
+                // someone may be reading what a slot of its shows.
+                let gone = |subject: &&EntityRef| record.slots.get().baseline.is_some() && !self.state.published(subject);
+                let baseline = record.subject().filter(|subject| !gone(subject)).and_then(|subject| {
                     let primary = match record.has_user_slot("u:primary") {
                         true => PrimarySlot::IfPublished,
                         false => self.state.primary_slot(subject),

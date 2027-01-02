@@ -12,10 +12,11 @@ use crate::{Connection, Endpoint, Subject, Update, REQUEST_TIMEOUT};
 const SNAPSHOT_ITEMS: u32 = 50;
 
 /// Whether asking again may get what was refused. flotillad's own refusals go by
-/// their code: many that stand for good are a 5xx.
+/// their code: many that stand for good are a 5xx. One that ended before it
+/// began a conversation never has one.
 pub(crate) fn may_pass(status: StatusCode, code: Option<&str>) -> bool {
     match code {
-        Some(code) => matches!(code, "no_conversation" | "unavailable"),
+        Some(code) => code == "unavailable",
         None => matches!(status.as_u16(), 408 | 429 | 502..=504),
     }
 }

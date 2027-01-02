@@ -77,8 +77,8 @@ pub enum Route {
 pub enum Subject {
     /// A thread of an Agent View server's own.
     Thread(String),
-    /// An agent session by its address, as flotillad serves it while it runs and
-    /// once it has ended (`flotilla/docs/conversations.md`). It is there to read:
+    /// An agent session by its address, as flotillad serves it once it has begun
+    /// a conversation, while it runs and after (`flotilla/docs/conversations.md`). It is there to read:
     /// nothing is posted to it.
     Session(String),
 }

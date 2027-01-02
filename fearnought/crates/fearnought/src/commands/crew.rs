@@ -77,9 +77,11 @@ impl Crew {
         (!self.name.is_empty() && !self.project.is_empty()).then(|| format!("{}@{}", self.name, self.project))
     }
 
-    /// `project/convoy/vessel/role`, as its address book shows it.
+    /// `project/convoy/vessel/role`, as its address book shows it. Of a retired
+    /// session only the convoy's record is known.
     pub fn address(&self) -> String {
-        [&self.project, &self.convoy, &self.vessel, &self.role]
+        let convoy = if self.convoy.is_empty() { &self.record } else { &self.convoy };
+        [&self.project, convoy, &self.vessel, &self.role]
             .into_iter()
             .filter(|part| !part.is_empty())
             .cloned()
@@ -204,17 +206,10 @@ pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
     };
     let mut crews = named(&socket, sessions.iter().map(read).collect())?;
     crews.extend(retired(&socket, &crews)?);
-    let mut last: HashMap<String, Crew> = HashMap::new();
-    for crew in crews.into_iter().filter(|crew| crew.is_named(reference)) {
-        // One that runs has no conversation to open, or it would have been found running.
-        let current = |crew: &Crew| (crew.ended.is_none(), crew.launch());
-        match last.get(&crew.address()) {
-            Some(newer) if current(newer) >= current(&crew) => {}
-            _ => drop(last.insert(crew.address(), crew)),
-        }
-    }
-    let unlisted = last.is_empty();
-    let ended: Vec<Crew> = last.into_values().filter(|crew| crew.ended.is_some()).collect();
+    crews.retain(|crew| crew.is_named(reference));
+    let unlisted = crews.is_empty();
+    // One that runs has no conversation to open, or it would have been found running.
+    let ended: Vec<Crew> = last(crews).into_iter().filter(|crew| crew.ended.is_some()).collect();
     if unlisted && segments(reference).last().is_some_and(|(kind, _)| kind == "session") {
         return Ok(vec![Crew::read(&Row::new(), &addressed(reference))]
             .into_iter()
@@ -222,6 +217,22 @@ pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
             .collect());
     }
     Ok(ended)
+}
+
+/// The last session of each crew in `sessions`: the one that runs, else its
+/// newest launch. A crew is a role of a convoy's vessel, by what all its
+/// sessions tell of it, retired ones too.
+fn last(sessions: Vec<Crew>) -> Vec<Crew> {
+    let mut last: HashMap<[String; 4], Crew> = HashMap::new();
+    let current = |crew: &Crew| (crew.ended.is_none(), crew.launch());
+    for crew in sessions {
+        let seat = [&crew.home, launch_of(&crew.record), &crew.vessel, &crew.role].map(str::to_owned);
+        match last.get(&seat) {
+            Some(newer) if current(newer) >= current(&crew) => {}
+            _ => drop(last.insert(seat, crew)),
+        }
+    }
+    last.into_values().collect()
 }
 
 fn addressed(session: &str) -> Row {
@@ -342,6 +353,37 @@ mod tests {
             "address": "host:h1/convoy:convoy-7%239/role:coder/session:s%2342", "inbox": "project:my%20app/convoy:convoy-7%239/role:coder",
         }));
         Crew::read(&process, &session)
+    }
+
+    /// Session `launch` of `role` in convoy `record`, as its table lists it, or
+    /// as its launch alone tells of it once it has retired.
+    fn session(record: &str, role: &str, launch: u64, state: &str) -> Crew {
+        let address = format!("host:h1/convoy:{}/role:{role}/session:s%23{launch}", encode(record));
+        let mut row = addressed(&address);
+        if state != "Retired" {
+            row.insert("inbox".to_owned(), format!("project:app/convoy:{}/role:{role}", encode(record)).into());
+        }
+        let process = Row::from_iter([("holder".to_owned(), Value::from(format!("vessel:{}-work#{launch}", launch_of(record))))]);
+        Crew { ended: (state != "Live").then_some(address), ..Crew::read(&process, &row) }
+    }
+
+    // A crew's retired sessions tell less of it than the one that is listed,
+    // and are its own still; another convoy's aren't.
+    #[test]
+    fn a_crews_retired_sessions_count_as_its_own_and_no_other_convoys() {
+        for later in ["Live", "Ended"] {
+            let crew = [session("convoy-7#9", "coder", 42, "Retired"), session("convoy-7#9", "coder", 50, later)];
+            for crew in [crew.to_vec(), crew.iter().rev().cloned().collect()] {
+                assert!(crew.iter().all(|crew| crew.is_named("convoy-7#9/coder")));
+                let last = last(crew);
+                assert_eq!(last.iter().map(|crew| crew.session.as_str()).collect::<Vec<_>>(), ["s#50"], "{later}");
+            }
+        }
+        let two = vec![session("convoy-7#9", "coder", 42, "Retired"), session("convoy-8#3", "coder", 50, "Retired")];
+        let mut named: Vec<String> = last(two.clone()).iter().map(Crew::address).collect();
+        named.sort();
+        assert_eq!(named, ["convoy-7#9/work/coder", "convoy-8#3/work/coder"]);
+        assert!(named.iter().zip(&two).all(|(name, crew)| crew.is_named(name)), "each is named by what it is listed as");
     }
 
     // A crew is found by every form its address is written in, whole or down to

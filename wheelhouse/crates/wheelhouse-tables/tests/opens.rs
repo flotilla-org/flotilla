@@ -7,6 +7,7 @@ mod support;
 
 use serde_json::json;
 use support::*;
+use wheelhouse_core::managed::ContentState;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::suggested_layout::{AgentOpensAs, CommandLine, LocalRecipe};
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, WorkspaceId};
@@ -345,6 +346,65 @@ fn a_finished_crew_opens_on_its_saved_conversation() {
             assert_eq!(opened(&mut fleet, direct).1, saved(name, role, ""), "{role} {state}");
         }
     }
+}
+
+/// flotillad drops a finished crew's session from its table once nothing holds
+/// it, which may be as it ends. Whoever has its panel open keeps it, through
+/// its convoy or by itself, whether or not its end was seen first.
+#[test]
+fn a_finished_crews_panel_outlives_its_sessions_row() {
+    let drop_row = |fleet: &mut Fleet| fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s1"]}));
+    for (end_seen, through_convoy) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut fleet = crewed();
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Live"), conversed("s2", "reviewer", "Live")]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+        let (subject, slot) = match through_convoy {
+            true => (fleet.entity("convoy", "project:wheelhouse/convoy:c1"), member("coder")),
+            false => (fleet.entity("session", &session_address("s1", "c1", "coder")), "primary".to_owned()),
+        };
+        let workspace = open(&mut fleet, &subject);
+        assert_eq!(opens(&mut fleet, workspace, &slot), binding());
+        if end_seen {
+            fleet.upsert("agent_session", json!(["feta", "s1"]), conversed("s1", "coder", "Ended"));
+        }
+        drop_row(&mut fleet);
+        assert_eq!(opens(&mut fleet, workspace, &slot), saved("s1", "coder", ""), "end seen {end_seen}, convoy {through_convoy}");
+        fleet.rows("terminal_session", vec![]);
+        fleet.upsert("convoys", json!(["c1"]), convoy("c1", "wheelhouse", "coder", "Landed"));
+        assert_eq!(opens(&mut fleet, workspace, &slot), saved("s1", "coder", ""), "end seen {end_seen}, convoy {through_convoy}");
+    }
+
+    // Its seat's next launch takes the panel, and nothing is left of the one before.
+    let mut fleet = crewed();
+    fleet.rows("agent_session", vec![conversed("s1", "coder", "Live")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    drop_row(&mut fleet);
+    let mut next = conversed("s1#2", "coder", "Live");
+    next["address"] = json!("host:feta/convoy:c1/role:coder/session:s1%232");
+    let patches = fleet.upsert("agent_session", json!(["feta", "s1#2"]), next);
+    fleet.upsert("terminal_session", json!(["feta", "t2"]), terminal("t1", "s1#2", "Realised"));
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+    let first = session_address("s1", "c1", "coder");
+    let unset = |patch: &&MetadataPatch| matches!(&patch.target, MetadataTarget::Entity(entity) if entity.id == first) && patch.unset.iter().any(|key| key == "entity.kind");
+    assert!(patches.iter().any(|patch| unset(&patch)), "{patches:?}");
+
+    // One listed again is as its table says.
+    fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s1#2"]}));
+    fleet.rows("agent_session", vec![conversed("s1", "coder", "Live")]);
+    drop_row(&mut fleet);
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), saved("s1", "coder", ""));
+    fleet.upsert("agent_session", json!(["feta", "s1"]), conversed("s1", "coder", "Live"));
+    fleet.upsert("terminal_session", json!(["feta", "t1"]), terminal("t1", "s1", "Realised"));
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+    drop_row(&mut fleet);
+
+    // Its convoy's row goes too, once that is over: the panel stays, with what it shows.
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), saved("s1", "coder", ""));
+    fleet.send("convoys", json!({"type": "delete", "key": ["c1"]}));
+    let slots: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(slots, [member("coder")]);
+    assert_eq!(fleet.sidebar.plan_slot(workspace, &member("coder"), "").unwrap().state, ContentState::Unavailable);
 }
 
 /// It is read where its fleet is: a fleet read through Tender by its

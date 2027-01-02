@@ -110,6 +110,7 @@ struct Table {
 }
 
 /// What a row said when it was last read.
+#[derive(Clone)]
 struct Read {
     identity: Vec<u8>,
     subject: Option<Subject>,
@@ -147,6 +148,10 @@ pub struct Subjects {
     /// The rows to read again, and the entities to give again.
     changed: BTreeSet<RowId>,
     touched: BTreeSet<Subject>,
+    /// The rows of finished crews' last sessions that their table has dropped
+    /// while it lists their convoys. flotillad drops one once nothing holds
+    /// it, which may be at once, and its conversation may be open here.
+    kept: BTreeSet<RowId>,
     published: BTreeMap<Subject, Facts>,
     /// Counts the rounds of changes to the rows.
     revision: u64,
@@ -168,6 +173,7 @@ impl Subjects {
             referred: BTreeMap::new(),
             changed: BTreeSet::new(),
             touched: BTreeSet::new(),
+            kept: BTreeSet::new(),
             published: BTreeMap::new(),
             revision: 0,
             daemon: Vec::new(),
@@ -210,6 +216,7 @@ impl Subjects {
                     if table.name == FORGES {
                         self.touch_paged();
                     }
+                    self.kept.retain(|(id, _)| *id != table.id);
                     gone.push(table.id);
                 }
             }
@@ -349,7 +356,8 @@ impl Subjects {
     /// which removes it.
     pub fn changes(&mut self) -> Vec<MetadataPatch> {
         let mut rows: Vec<RowId> = std::mem::take(&mut self.changed).into_iter().collect();
-        self.revision += !rows.is_empty() as u64;
+        let moved = !rows.is_empty();
+        self.revision += moved as u64;
         let forges = self.tables.iter().find(|table| table.name == FORGES).map(|table| table.id);
         if rows.iter().any(|(id, _)| Some(*id) == forges) {
             self.touch_paged();
@@ -358,6 +366,9 @@ impl Subjects {
             if let Some(referring) = self.read_again(row) {
                 rows.extend(referring);
             }
+        }
+        if moved {
+            self.drop_kept();
         }
         // A parent's members are the children with opens, which change
         // with them.
@@ -408,6 +419,13 @@ impl Subjects {
             self.unindex((id, key), old);
         }
         let new = self.tables.iter().find(|t| t.id == id).and_then(|t| self.read(t, key));
+        let dropped = old.as_ref().filter(|old| new.is_none() && old.conversed && old.parent.is_some());
+        let kept = dropped.map(|old| Read { state: Some(ENDED_STATES[0].to_owned()), refers: Vec::new(), ..old.clone() });
+        match kept {
+            Some(_) => self.kept.insert((id, key)),
+            None => self.kept.remove(&(id, key)),
+        };
+        let new = new.or(kept);
         if let Some(new) = &new {
             self.index((id, key), new);
         }
@@ -423,6 +441,27 @@ impl Subjects {
         }
         let referring = self.referred.get(&(name, identity?))?;
         Some(referring.iter().copied().filter(|&other| other != (id, key)).collect())
+    }
+
+    /// Lets go of each kept row whose convoy is listed no more, whose seat has a
+    /// later session, or whose own is listed again.
+    fn drop_kept(&mut self) {
+        for row in std::mem::take(&mut self.kept) {
+            let Some(read) = self.read_of(row) else { continue };
+            let last = read.subject.as_ref().zip(read.parent.as_ref()).is_some_and(|(subject, convoy)| {
+                self.rows_of.contains_key(convoy)
+                    && self.rows_of.get(subject).is_some_and(|rows| rows.len() == 1)
+                    && self.seats(convoy, |_| true).get(seat(&subject.address)).is_some_and(|(launch, _)| launch.address == subject.address)
+            });
+            if last {
+                self.kept.insert(row);
+                continue;
+            }
+            let table = self.tables.iter_mut().find(|table| table.id == row.0);
+            if let Some(read) = table.and_then(|table| table.read.remove(&row.1)) {
+                self.unindex(row, &read);
+            }
+        }
     }
 
     fn index(&mut self, row: RowId, read: &Read) {

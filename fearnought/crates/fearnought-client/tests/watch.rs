@@ -714,16 +714,15 @@ fn a_session_whose_stream_is_lost_goes_on_from_its_last_event() {
     }
 }
 
-// Many of flotillad's refusals that stand are a 5xx, and one that passes is a 404.
+// Many of flotillad's refusals that stand are a 5xx.
 #[test]
 fn a_sessions_refusal_is_asked_again_by_its_code_and_says_why() {
-    for (status, code) in [(404, "no_conversation"), (503, "unavailable")] {
-        let (_dir, endpoint, _) = flotillad(vec![Answer::Refused(status, code), Answer::Whole], u64::MAX);
-        let mut watcher = Watcher::open(&endpoint, session());
-        watcher.until("its end", |seen| seen.iter().any(is_finished));
-        assert_eq!(watcher.seen[0], Update::Connection(Connection::Retrying { attempt: 1, why: SAID.into() }), "{code}");
-    }
+    let (_dir, endpoint, _) = flotillad(vec![Answer::Refused(503, "unavailable"), Answer::Whole], u64::MAX);
+    let mut watcher = Watcher::open(&endpoint, session());
+    watcher.until("its end", |seen| seen.iter().any(is_finished));
+    assert_eq!(watcher.seen[0], Update::Connection(Connection::Retrying { attempt: 1, why: SAID.into() }));
     let final_ones = [
+        (404, "no_conversation"),
         (404, "unknown_session"),
         (501, "not_served"),
         (500, "not_saved"),
