@@ -1,0 +1,86 @@
+Compact
+  Convoy · Rebuild the crane · Active · Working · in Quay
+  agents: coder Claude Code Opus Working since 7200000 | +1
+  levels: Vessels 1 of 2
+  badges: Message 2 of 3 steps
+Standard
+  Convoy · Rebuild the crane · Active · Working · in Quay
+  agents: coder Claude Code Opus Working since 7200000 | reviewer claude Idle since 7200000
+  levels: Vessels 1 of 2
+  checks: Readiness Ready [ok]
+  figures: Open promises Integer(2)
+  links: Child vessel work | Child cr Grease the crane | Through host Feta
+  badges: Message 2 of 3 steps
+  facts: Started 3600000 | Workflow crew
+Detailed
+  Convoy · Rebuild the crane · Active · Working · in Quay
+  agents: coder Claude Code Opus Working since 7200000 | reviewer claude Idle since 7200000
+  levels: Vessels 1 of 2
+  checks: Readiness Ready [ok]
+  figures: Open promises Integer(2)
+  links: Child vessel work | Child cr Grease the crane | Through host Feta
+  badges: Message 2 of 3 steps
+  facts: Started 3600000 | Workflow crew
+Preview
+  Convoy · Rebuild the crane · Active · Working · in Quay
+  agents: coder Claude Code Opus Working since 7200000 | reviewer claude Idle since 7200000
+  levels: Vessels 1 of 2
+  checks: Readiness Ready [ok]
+  figures: Open promises Integer(2)
+Compact
+  Change request · Grease the crane · org/quay!41 · Open · Failed · in Quay
+  checks: Readiness CI failing [critical] | Checks Fail [critical] | Mergeable Mergeable | Review Required
+Standard
+  Change request · Grease the crane · org/quay!41 · Open · Failed · in Quay
+  checks: Readiness CI failing [critical] | Checks Fail [critical] | Mergeable Mergeable | Review Required
+  links: Parent convoy Rebuild the crane
+  facts: Author wren | Branch crane/grease | Number 41
+Detailed
+  Change request · Grease the crane · org/quay!41 · Open · Failed · in Quay
+  checks: Readiness CI failing [critical] | Checks Fail [critical] | Mergeable Mergeable | Review Required
+  links: Parent convoy Rebuild the crane
+  facts: Author wren | Branch crane/grease | Number 41
+Preview
+  Change request · Grease the crane · org/quay!41 · Open · Failed · in Quay
+  checks: Readiness CI failing [critical] | Checks Fail [critical] | Mergeable Mergeable | Review Required
+  links: Parent convoy Rebuild the crane
+  facts: Author wren | Branch crane/grease | Number 41
+Compact
+  Machine · crane · Up · Working · no project
+  levels: Processor 41.5 of 100 | +1
+Standard
+  Machine · crane · Up · Working · no project
+  levels: Processor 41.5 of 100 | Memory 93 of 100 [critical]
+  figures: Load Number(2.5)
+  facts: System Linux
+Detailed
+  Machine · crane · Up · Working · no project
+  levels: Processor 41.5 of 100 | Memory 93 of 100 [critical]
+  figures: Load Number(2.5)
+  facts: System Linux
+Preview
+  Machine · crane · Up · Working · no project
+  levels: Processor 41.5 of 100 | Memory 93 of 100 [critical]
+  figures: Load Number(2.5)
+Compact
+  Kiln · North kiln · Hot · Working · no project
+  levels: Heat 1180 of 1300
+  badges: Glaze celadon
+Standard
+  Kiln · North kiln · Hot · Working · no project
+  levels: Heat 1180 of 1300
+  figures: Pots Integer(24)
+  badges: Glaze celadon
+  facts: Lit 1800000 | Notes Cracked shelf at the back. | Keeper Ash
+Detailed
+  Kiln · North kiln · Hot · Working · no project
+  levels: Heat 1180 of 1300
+  figures: Pots Integer(24)
+  badges: Glaze celadon
+  excerpt: Notes Cracked shelf at the back.
+  facts: Lit 1800000 | Keeper Ash
+Preview
+  Kiln · North kiln · Hot · Working · no project
+  excerpt: Notes Cracked shelf at the back.
+  levels: Heat 1180 of 1300
+  figures: Pots Integer(24)

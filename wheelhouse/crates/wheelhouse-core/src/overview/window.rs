@@ -13,9 +13,9 @@ use super::document::{Arrangement, Caption, Document, Metrics, Tree};
 use super::items::{Facts, OverviewItems, Subject};
 use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
-use super::profiles::Setting;
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::views::ItemView;
+use crate::profiles::Setting;
 use crate::scroller::{Extent, Range, Scroller};
 use crate::{PlacementKey, WorkspaceId};
 

@@ -2039,7 +2039,7 @@ fn fourth_pass_placements() {
     book.jump(4);
     assert_eq!(book.draft(), &saved);
 
-    use super::profiles::Setting;
+    use crate::profiles::Setting;
     let cat = &book.draft().catalog;
     let area = Setting { profile: Some("Detailed".into()), ..Default::default() };
     let local = Setting { profile: Some("Compact".into()), edits: BTreeMap::from([("labels".into(), true.into())]) };
