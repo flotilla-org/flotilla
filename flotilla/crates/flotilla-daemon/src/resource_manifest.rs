@@ -23,8 +23,8 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::Stamps,
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration, RootView},
-    CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
-    LOCAL_RETRY_BACKOFF, MANAGED_BY_LABEL, ORIGIN_ROOT_ANNOTATION,
+    CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, Resolution, ResolutionAction, ResolutionOutcome,
+    ResourceError, LOCAL_RETRY_BACKOFF, MANAGED_BY_LABEL, ORIGIN_ROOT_ANNOTATION,
 };
 use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
@@ -78,10 +78,19 @@ struct DeclaredDocument {
     document: Value,
 }
 
+/// What an operator asked of `key` and no pass has done yet.
+fn pending_resolution<'a>(spec: &'a ManifestRootSpec, key: &DocumentKey, previous: Option<&DocumentState>) -> Option<&'a Resolution> {
+    let resolved = previous.and_then(|state| state.resolved_token.as_deref());
+    spec.resolutions.get(key).filter(|resolution| resolved != Some(resolution.token.as_str()))
+}
+
 /// The order `declared` is applied in: each document after those of the revision it is refused
-/// without, and otherwise as the files hold them. A suspended document is not written, so it waits
-/// for none.
-fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec) -> Vec<Placed> {
+/// without, and otherwise as the files hold them. A suspended document is not written, and one being
+/// adopted takes the live spec, so neither waits for what its file refers to.
+fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec, previous: &BTreeMap<DocumentKey, DocumentState>) -> Vec<Placed> {
+    let adopting = |key: &DocumentKey| {
+        pending_resolution(spec, key, previous.get(key)).is_some_and(|resolution| resolution.action == ResolutionAction::Adopt)
+    };
     let mut places = BTreeMap::<_, Vec<usize>>::new();
     for (place, document) in declared.iter().enumerate() {
         if let Ok(ObjectIdentity { kind, namespace, name }) = &document.identity {
@@ -91,7 +100,7 @@ fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec) -> Vec
     }
     let requires = declared.iter().map(|document| {
         let Ok(identity) = &document.identity else { return BTreeSet::new() };
-        if spec.suspended.contains(&document.key) {
+        if spec.suspended.contains(&document.key) || adopting(&document.key) {
             return BTreeSet::new();
         }
         // One that does not decode is refused for that as it is applied.
@@ -684,7 +693,7 @@ impl ResourceManifestReconciler {
                 declared.push(DeclaredDocument { path: relative.clone(), index, key, identity, document });
             }
         }
-        let order = revision_order(&declared, &root_resource.spec);
+        let order = revision_order(&declared, &root_resource.spec, &previous);
         let keys: Vec<_> = declared.iter().map(|declared| declared.key.clone()).collect();
         let mut declared: Vec<_> = declared.into_iter().map(Some).collect();
         for Placed { document, circle } in order {
@@ -961,10 +970,7 @@ impl ResourceManifestReconciler {
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(format!("{identity}: {error}")),
         };
-        let resolution = spec
-            .resolutions
-            .get(key)
-            .filter(|resolution| previous.and_then(|state| state.resolved_token.as_deref()) != Some(resolution.token.as_str()));
+        let resolution = pending_resolution(spec, key, previous);
         if spec.suspended.contains(key) {
             // Suspension is persistent operator intent. A resolution remains
             // pending until the operator removes this key from suspended.

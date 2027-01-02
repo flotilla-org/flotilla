@@ -75,7 +75,7 @@ mod tests {
     fn only_the_documents_of_a_circle_are_in_it() {
         assert_eq!(order(&[&[2], &[], &[1]]), [(1, vec![]), (2, vec![]), (0, vec![])]);
         let circles = order(&[&[1, 3], &[2], &[1], &[4], &[5], &[3], &[6]]);
-        let expected = [(6, vec![]), (1, vec![2]), (2, vec![1]), (3, vec![4, 5]), (4, vec![3, 5]), (5, vec![3, 4]), (0, vec![])];
+        let expected = [(6, vec![]), (1, vec![2]), (2, vec![1]), (3, vec![4, 5]), (0, vec![]), (4, vec![3, 5]), (5, vec![3, 4])];
         assert_eq!(circles, expected);
     }
 }

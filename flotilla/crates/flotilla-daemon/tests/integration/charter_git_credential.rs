@@ -341,7 +341,8 @@ pub(super) async fn host_id(daemon: &TestDaemon) -> String {
 /// The charter's root as `flotilla manifest status` reads it.
 async fn status(daemon: &TestDaemon) -> ManifestRootStatus {
     let read = daemon.resources().manifest_roots(NAMESPACE.into(), None).await.expect("manifest roots");
-    let object = read.records.into_iter().find_map(|record| record.object).expect("the charter's root");
+    // A daemon that has just started may not have declared it yet.
+    let object = read.records.into_iter().find_map(|record| record.object).unwrap_or_default();
     serde_json::from_value(object["status"].clone()).unwrap_or_default()
 }
 
@@ -401,7 +402,7 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
     const CREDENTIAL: &str = "the charter's `flotilla-work` credential";
     let cases: [(Option<Relay>, &str, &str); 5] = [
         (Some(Relay::Refuses), "refused: flotilla.work at", "could not be checked"),
-        // The installation may be sound: it is this host's token that was not taken (#5573).
+        // The installation may be sound: it is this host's token that was not taken.
         (Some(Relay::RefusesToken), "did not accept this host's relay token (HTTP 401 Unauthorized)", "no installation"),
         (Some(Relay::Unreachable), "could not be checked: flotilla.work at", "credential refused"),
         (Some(Relay::Silent), "could not be checked: no token within", "credential refused"),

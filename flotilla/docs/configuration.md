@@ -2133,8 +2133,9 @@ cache is private to the daemon and must be outside development checkouts.
 #### The host's id
 
 A host makes its id at its first start and keeps it in
-`<state>/<machine_id>/host-id`. `<state>` is `$XDG_STATE_HOME/flotilla`, or else
-`~/.local/state/flotilla`. `<machine_id>` is that setting of its `daemon.toml`, which
+`<state>/<machine_id>/host-id`. `<state>` is flotillad's state directory: its `--state-dir`,
+or else `$FLOTILLA_ROOT/state`, `$XDG_STATE_HOME/flotilla` or `~/.local/state/flotilla`, the
+first whose variable is set. `<machine_id>` is that setting of its `daemon.toml`, which
 `scripts/setup-fleet-host` sets to the host's `host_name`: there the file is
 `<state>/<host_name>/host-id`. Where `daemon.toml` does not set it, it is what
 `/etc/machine-id` holds, or on macOS the machine's `IOPlatformUUID`.

@@ -2,7 +2,7 @@
 //! whatever their files are called. Read as `flotilla manifest status` reads it.
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_protocol::{CommandAction, CommandValue};
+use flotilla_protocol::{CommandAction, CommandValue, ManifestResolution};
 use flotilla_resources::{DocumentPhase, ManifestRootStatus, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
 
@@ -49,7 +49,7 @@ fn told(status: &ManifestRootStatus) -> Vec<(&str, DocumentPhase, &str)> {
     status.documents.iter().map(|(key, state)| (key.name.as_str(), state.phase, state.reason.as_deref().unwrap_or_default())).collect()
 }
 
-// Behaviour (#5573): a charter's first read applies its designation after the Project it names, and a
+// Behaviour: a charter's first read applies its designation after the Project it names, and a
 // Project after its parent, though their files come in the other order: nothing is refused meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_first_revision_is_applied_in_the_order_its_documents_need() {
@@ -68,7 +68,7 @@ async fn a_first_revision_is_applied_in_the_order_its_documents_need() {
     assert!(first.stalled.is_none() && first.source_error.is_none(), "{first:?}");
 }
 
-// Behaviour (#5573): a document whose reference nothing declares is refused for that, and two that
+// Behaviour: a document whose reference nothing declares is refused for that, and two that
 // refer to each other are refused and each names the other. Neither holds up the rest, and they
 // apply once the charter is mended.
 #[tokio::test(start_paused = true)]
@@ -95,5 +95,19 @@ async fn a_reference_that_cannot_be_met_is_refused_and_says_so() {
 
     std::fs::write(charter.path().join("c.json"), project("two", None)).expect("mended");
     std::fs::write(charter.path().join("d.json"), project("orphan", Some("sound"))).expect("mended");
-    wait_status(&daemon, "applied", |status| status.documents.values().all(|state| state.phase == DocumentPhase::Applied)).await;
+    let applied = |status: &ManifestRootStatus| status.documents.values().all(|state| state.phase == DocumentPhase::Applied);
+    wait_status(&daemon, "applied", applied).await;
+
+    // Adopting one of a circle puts its live spec, which has no parent, in its file.
+    std::fs::write(charter.path().join("c.json"), project("two", Some("one"))).expect("a circle again");
+    wait_status(&daemon, "refused", |status| self::told(status).iter().filter(|told| told.1 == DocumentPhase::Refused).count() == 2).await;
+    let adopt = CommandAction::ResourceManifestResolve {
+        namespace: NAMESPACE.into(),
+        kind: "Project".into(),
+        name: "two".into(),
+        resolution: ManifestResolution::Adopt,
+    };
+    let adopted = daemon.execute(adopt).await;
+    assert!(!matches!(adopted, CommandValue::Error { .. }), "{adopted:?}");
+    wait_status(&daemon, "adopted", applied).await;
 }
