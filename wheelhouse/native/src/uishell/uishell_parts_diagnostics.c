@@ -273,6 +273,9 @@ uishell_look_diagnostics(RD_WindowState *ws)
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   ui_select_state(test_ui);
+  // What is behind the window is drawn with the window, which this is not.
+  UIShell_Behind *saved_behind = uishell_behind;
+  uishell_behind = 0;
   String8 names[] = {str8_lit("theme"), str8_lit("panel_gap")};
   String8 saved[ArrayCount(names)];
   for EachElement(i, names)
@@ -310,6 +313,7 @@ uishell_look_diagnostics(RD_WindowState *ws)
     PartsCheck(a.rect.x1 == b.rect.x0 && uishell_parts_diag_same_color(a.corner, content), "Flush, from the next frame: panels meet, with square corners");
   }
   for EachElement(i, names) { uishell_look_diag_set(names[i], saved[i]); }
+  uishell_behind = saved_behind;
   uishell_themes_read();
   uishell_theme_follow(rd_window_theme_name_from_settings());
 
@@ -491,6 +495,15 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         F32 card_reads = uishell_look_contrast(look.text, tinted), selected_reads = uishell_look_contrast(uishell_selected_text(tinted, on_card), on_card);
         PartsCheck(selected_reads >= Min(4.5f, card_reads) - 0.01f,
                    push_str8f(scratch.arena, "%s: a selected row's text reads (%.1f, %.1f unselected)", theme, selected_reads, card_reads).str);
+        // Nor does a picture that is black and white behind it hide it.
+        UIShell_Slot busy = {.darkest = 0, .brightest = 1};
+        UI_Fill behind = {&busy, page, uishell_fill_tint(&look, &busy, page, 0.3f), {{{0}}}};
+        Vec4F32 seen = uishell_fill_seen(&behind, page), on_seen = uishell_selected_fill(seen, none, 0);
+        B32 light = uishell_look_luminance(page) > 0.2f;
+        F32 seen_step = (uishell_look_lightness(on_seen) - uishell_look_lightness(seen))*(light ? -1.f : 1.f);
+        F32 seen_reads = uishell_look_contrast(uishell_selected_text(seen, on_seen), on_seen);
+        PartsCheck(behind.tint < 1 && !MemoryMatchStruct(&seen, &page) && seen_step >= 9.f && seen_reads >= 4.49f,
+                   push_str8f(scratch.arena, "%s: a selected row stands out over a busy picture (%.0f) and reads (%.1f)", theme, seen_step, seen_reads).str);
         UI_Box *start = uishell_parts_diag_box(str8_lit("###parts_start_button"));
         Vec4F32 card = uishell_parts_diag_box(str8_lit("###parts_dock_card"))->background_color;
         Vec4F32 fill = srgba_from_linear(start->background_color), under = srgba_from_linear(card);

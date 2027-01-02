@@ -764,6 +764,8 @@ struct RD_WindowState
   // The Active Panel.
   RD_PanelAddress active_panel;
   CFG_ID cfg_id;
+  // What is behind it, this frame (uishell_background.h).
+  struct UIShell_Behind *behind;
   U64 frames_alive;
   U64 last_frame_index_touched;
 

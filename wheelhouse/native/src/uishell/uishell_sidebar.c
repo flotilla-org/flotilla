@@ -3397,13 +3397,10 @@ internal UI_BOX_CUSTOM_DRAW(uishell_sidebar_fade_draw)
     }
     break;
   }
-  Vec4F32 clear = color;
-  clear.w = 0;
   dr_truncated_fancy_run_list(ui_box_text_position(box), &box->display_fruns, 100000.f, (FNT_Run){0});
   F32 width = Min(dim_2f32(box->rect).x, floor_f32(box->font_size*2.5f));
-  R_Rect2DInst *inst = dr_rect(r2f32p(box->rect.x1-width, box->rect.y0, box->rect.x1, box->rect.y1), color, 0, 0, 0);
-  inst->colors[Corner_00] = inst->colors[Corner_01] = clear;
-  inst->colors[Corner_10] = inst->colors[Corner_11] = color;
+  F32 alphas[Corner_COUNT] = {[Corner_10] = 1, [Corner_11] = 1};
+  uishell_fill_draw(box->fill, r2f32p(box->rect.x1-width, box->rect.y0, box->rect.x1, box->rect.y1), color, alphas, 0, 0, 0);
 }
 
 internal void
@@ -3419,14 +3416,17 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   { column = ui_build_box_from_stringf(0, "###row_column_%S", r->key); }
   ui_push_parent(column);
   ui_spacer(ui_px(2.f, 1));
-  Vec4F32 ground = r->background;
-  if(r->selected)
+  if(r->selected || r->contains_current)
   {
-    r->background = uishell_selected_fill(ground, r->accent, 0);
-    r->text_color = uishell_selected_text(ground, r->background);
-    ui_set_next_background_color(r->background);
+    Vec4F32 ground = uishell_fill_seen(ui_state->fill, r->background);
+    if(r->selected)
+    {
+      r->background = uishell_selected_fill(ground, r->accent, 0);
+      r->text_color = uishell_selected_text(ground, r->background);
+      ui_set_next_background_color(r->background);
+    }
+    if(r->contains_current) { ui_set_next_border_color(uishell_selected_fill(ground, r->accent, 1)); }
   }
-  if(r->contains_current) { ui_set_next_border_color(uishell_selected_fill(ground, r->accent, 1)); }
   // A group header (r->project) takes clicks and drags across its width
   // without lighting up as a row does.
   UI_BoxFlags flags = (r->selected ? UI_BoxFlag_DrawBackground : 0)|(r->contains_current ? UI_BoxFlag_DrawBorder : 0)|
@@ -3512,6 +3512,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       Vec4F32 *background = push_array(arena, Vec4F32, 1);
       *background = r->background;
       ui_box_equip_custom_draw(label, uishell_sidebar_fade_draw, background);
+      label->fill = r->selected ? 0 : uishell_fill_over(0, ui_state->fill, r->background);
       // A row's rich hover names it in full; a header's title has none, and
       // the shell's truncated-text hover only reads text it draws itself.
       if(r->project && ui_pointed_at(label)) UI_Tooltip RD_Font(RD_FontSlot_Main)
@@ -4194,7 +4195,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   UI_Box *root;
   UI_Focus(section_panel ? UI_FocusKind_Null : UI_FocusKind_On) UI_Rect(section_panel ? r2f32p(0, 0, dim.x, dim.y) : rect)
   {
-    root = ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav,
+    root = ui_build_box_from_key((uishell_sidebar_has_base() ? 0 : UI_BoxFlag_DrawBackground)|UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav,
       section_panel ? ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", only_section) :
       ui_key_from_string(ui_active_seed_key(), str8_lit("###wheelhouse_sidebar")));
   }
@@ -4745,7 +4746,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       {
         UI_Rect(r2f32p(0, y-row_height, dim.x, y-row_height+6.f)) UI_HoverCursor(WM_Cursor_UpDown)
         {
-          UI_Box *divider = ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawSideTop, "###resize_%S", key);
+          UI_Box *divider = ui_build_box_from_stringf(UI_BoxFlag_Clickable|(uishell_sidebar_style() == WHEELHOUSE_SIDEBAR_FLAT ? UI_BoxFlag_DrawSideTop : 0), "###resize_%S", key);
           UI_Signal sig = ui_signal_from_box(divider);
           if(ui_dragging(sig))
           {
@@ -5071,7 +5072,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // Keep rounded strokes and their antialiasing inside the viewport clip.
             UI_FixedX(2.f+card_inset) UI_PrefWidth(ui_px(Max(0.f, dim_2f32(region.viewport).x-4.f-side_margin-card_inset), 1))
             UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(uishell_corner_group())
-            UI_BackgroundColor(uishell_sidebar_card_fill(node))
+            UI_BackgroundColor(uishell_sidebar_card_fill(node)) UI_FillScope(uishell_fill_over(0, ui_state->fill, uishell_sidebar_card_fill(node)))
             {
               project_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, "###project_%S", node_key);
             }
@@ -5789,6 +5790,13 @@ uishell_sidebar_panel_collapsed(RD_PanelNode *panel, F32 header, F32 *height)
 // collapsed, the last takes what's left. A side-by-side split shrinks only
 // once all of it is collapsed. In memory only, so saved sizes, set by hand
 // or not, return when a section expands.
+// What the gaps above and below a section that is a card add to what it holds.
+internal F32
+uishell_sidebar_card_gaps(void)
+{
+  return rd_panels_are_cards(RD_PanelOwnerKind_Sidebar) ? 2*rd_panel_inset_px(ui_top_font_size()) : 0;
+}
+
 internal void
 uishell_sidebar_collapse_space(RD_PanelNode *panel, F32 extent, F32 header)
 {
@@ -5867,7 +5875,7 @@ uishell_sidebar_fit_space(UIShell_SidebarState *state, RD_PanelNode *root, F32 e
     if(!section || (only && section != only) || uishell_sidebar_panel_collapsed(p, row_height, &unused)) { continue; }
     CFG_Node *view = rd_cfg_from_view(p->tabs.first->v);
     U64 rows = uishell_sidebar_section_table_rows(view);
-    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows, row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(state->rect).x-inset), inset) : section->content_height;
+    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows, row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(state->rect).x-inset), inset) : section->content_height > 0 ? section->content_height + uishell_sidebar_card_gaps() : 0;
     F32 freed = p->pct_of_parent - total*(row_height + content)/extent;
     if(content <= 0 || freed <= 0) { continue; }
     RD_PanelNode *to = &rd_nil_panel_node;
@@ -6011,7 +6019,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
     contents[n] = listed[n] ? uishell_sidebar_table_height(Min(table_rows, 7), row_height, uishell_sidebar_section_said_height(state, view, dim_2f32(rect).x-inset), inset) : section ? section->content_height : 7*row_height;
     // A placed section still needs its title, movement and close controls
     // when it has no content. Closing its View is the explicit way to hide it.
-    headers[n] = row_height;
+    headers[n] = row_height + (listed[n] && !collapsed[n] ? 0 : uishell_sidebar_card_gaps());
     available -= headers[n];
     // A table's section takes what its rows need, and the rest of the
     // sidebar only when nothing else would.

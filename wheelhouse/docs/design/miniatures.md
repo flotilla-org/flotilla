@@ -1,18 +1,19 @@
-# Small pictures for Welcome
+# The moving backgrounds
 
-On macOS open Settings and search for **Welcome Background**.
-Enter `garden`, `eddy`, `spool`, `vesper` or `copper`. Use `still:eddy`
-(or another name with the same prefix) to freeze it. The default `off`
-and unknown names leave Welcome and empty panels plain. The same choice
-applies to all windows. The system Reduce Motion preference stops local
-animation.
+`garden`, `eddy`, `spool`, `vesper` and `copper` are drawn behind the window,
+on every platform. A theme names one, or a person chooses one over any theme:
+Settings, Theme, **Background**. **Moving** off holds it still, as battery power
+and the system's Reduce Motion do. Where it shows is the theme's
+([backgrounds in themes](theme-backgrounds.md)).
 
-For a single launch set `WHEELHOUSE_AMBIENT` to the same value. Launch
+For a single launch set `WHEELHOUSE_AMBIENT` to a name, to `still:eddy` (or
+another name with the same prefix) to freeze it, or to `off`. Launch
 overrides take priority until exit. Only the launcher can attach an
 [external source](ambient.md). Saving its endpoint as a preference has
 no effect. The built-ins need no Prism build or separate publisher.
 
-Run `python3 -B wheelhouse/tools/ambient-miniatures.py target/check --verify`
+`buck2 test //wheelhouse:backgrounds` checks on Linux that each draws on both
+sides of a theme, moves, and holds still when asked to. On a Mac, run `python3 -B wheelhouse/tools/ambient-miniatures.py target/check --verify`
 from the repo root with a release build, FFmpeg and Reduce Motion off.
 Choose a fresh output directory. The check opens disposable windows with
 dark and light themes and compares live and still captures. Add
@@ -21,7 +22,7 @@ The earlier measurements below used the separate timing overlay.
 
 ![Dark and light Welcome panels](miniatures.jpg)
 
-The contact sheet crops the navigation from synthetic app captures.
+The contact sheet is from when they were drawn on Welcome and empty panels alone. It crops the navigation from synthetic app captures.
 Each row shows the same workspace in Default Dark and Default Light.
 The original reference shows opaque Garden. Current builds let the light
 workspace show through Garden and external frames under dark lettering.
@@ -56,14 +57,15 @@ in these three comes from the crop alone. [Copper](#copper) animates
 individual objects instead.
 
 The first visible build starts Garden's existing sliced bake. Each slice
-targets 700 µs with a whole scanline and the final upload outside that
+targets 2 ms (700 µs when the costs below were measured) with a whole scanline and the final upload outside that
 bound. The host can draw the original plain page immediately. Once ready,
 one texture serves every placement. The crop studies request deadlines at
 8 Hz on a two-minute loop. Extra builds sample the same tick. Reduce
 Motion and the still prefix suppress the recurring deadline and Garden's
 mouse offset. The launcher selection is consumed before child environment
 capture. Occluded, minimized and non-composited views return before
-generation. After the last visible build the host discards partial work
+generation, but for a covered window, which keeps its picture and asks for no
+frames. After the last visible build the host discards partial work
 and the texture. Returning starts over, deliberately trading a new bake
 for no private image cache while hidden.
 

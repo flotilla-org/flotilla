@@ -926,6 +926,8 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_state->tooltip_anchor_key = ui_key_zero();
     ui_state->tags_key_stack_top = ui_state->tags_key_stack_free = 0;
     ui_state->theme_scope_top = ui_state->theme_scope_free = 0;
+    ui_state->fill = 0;
+    ui_state->fill_depth = 0;
     ui_state->tags_cache_slots_count = 512;
     ui_state->tags_cache_slots = push_array(ui_build_arena(), UI_TagsCacheSlot, ui_state->tags_cache_slots_count);
     ui_state->autocomplete_string = str8_zero();
@@ -2202,6 +2204,7 @@ ui_tooltip_begin_base(void)
   ui_state->tooltip_open = 1;
   ui_push_parent(ui_root_from_state(ui_state));
   ui_push_parent(ui_state->tooltip_root);
+  ui_push_fill(0);
   ui_push_flags(0);
   ui_push_text_raster_flags(ui_bottom_text_raster_flags());
   ui_push_font_size(ui_bottom_font_size());
@@ -2212,6 +2215,7 @@ ui_tooltip_begin_base(void)
 internal void
 ui_tooltip_end_base(void)
 {
+  ui_pop_fill();
   ui_pop_tag();
   ui_pop_tag();
   ui_pop_font_size();
@@ -2297,6 +2301,7 @@ ui_begin_ctx_menu(UI_Key key)
 {
   ui_push_parent(ui_root_from_state(ui_state));
   ui_push_parent(ui_state->ctx_menu_root);
+  ui_push_fill(0);
   ui_push_pref_width(ui_bottom_pref_width());
   ui_push_pref_height(ui_bottom_pref_height());
   ui_push_focus_hot(UI_FocusKind_Root);
@@ -2334,6 +2339,7 @@ ui_begin_ctx_menu(UI_Key key)
 internal void
 ui_end_ctx_menu(void)
 {
+  ui_pop_fill();
   if(ui_state->is_in_open_ctx_menu)
   {
     ui_state->is_in_open_ctx_menu = 0;
@@ -2486,6 +2492,20 @@ ui_top_tags_key(void)
     key = ui_state->tags_key_stack_top->key;
   }
   return key;
+}
+
+internal void
+ui_push_fill(UI_Fill *fill)
+{
+  Assert(ui_state->fill_depth < ArrayCount(ui_state->fill_stack));
+  ui_state->fill_stack[ui_state->fill_depth++] = ui_state->fill;
+  ui_state->fill = fill;
+}
+
+internal void
+ui_pop_fill(void)
+{
+  ui_state->fill = ui_state->fill_stack[--ui_state->fill_depth];
 }
 
 //- rjf: theme scopes
@@ -2851,6 +2871,7 @@ ui_build_box_from_key(UI_BoxFlags flags, UI_Key key)
     box->text_padding = ui_state->text_padding_stack.top->v;
     box->hover_cursor = ui_state->hover_cursor_stack.top->v;
     box->custom_draw = 0;
+    box->fill = ui_state->fill;
     box->tags_key = ui_key_zero();
     if(ui_state->tags_key_stack_top != 0)
     {

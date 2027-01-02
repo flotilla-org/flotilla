@@ -9,15 +9,15 @@
 #endif
 
 
-#line 23 "rect.slang"
+#line 25 "rect.slang"
 Texture2D<float4 > t_color_0 : register(t0);
 
 
-#line 24
+#line 26
 SamplerState s_color_0 : register(s0);
 
 
-#line 10
+#line 12
 struct RectUniforms_0
 {
     float2 viewport_size_0;
@@ -76,7 +76,7 @@ float rect_sdf_0(float2 sample_pos_0, float2 rect_half_size_0, float r_0)
 }
 
 
-#line 38 "rect.slang"
+#line 40 "rect.slang"
 struct V2P_0
 {
     float4 position_0 : SV_Position;
@@ -91,11 +91,11 @@ struct V2P_0
 };
 
 
-#line 86
+#line 88
 float4 fs_main(V2P_0 in_0) : SV_TARGET
 {
     float4 albedo_0 = (float4)1.0f;
-    if((in_0.omit_texture_0) < 0.5f)
+    if((in_0.omit_texture_0) < 1.0f)
     {
         float4 s_0 = t_color_0.Sample(s_color_0, in_0.texcoord_0);
 
@@ -109,98 +109,125 @@ float4 fs_main(V2P_0 in_0) : SV_TARGET
             {
                 albedo_0.xyz = albedo_0.xyz / albedo_0.w;
 
-#line 99
+#line 101
             }
 
-#line 94
+#line 96
         }
         else
         {
 
-#line 106
+#line 108
             albedo_0 = linear_from_srgb_1(raw_0);
 
-#line 94
+#line 96
         }
 
-#line 89
+#line 91
     }
 
-#line 110
+#line 112
     float _S2 = max(2.0f * in_0.softness_0, 0.0010000000474974513f);
 
-#line 110
+#line 112
     float border_t_0;
 
     if((in_0.border_thickness_0) > 0.0f)
     {
 
-#line 112
+#line 114
         border_t_0 = smoothstep(0.0f, _S2, rect_sdf_0(in_0.sdf_sample_pos_0, in_0.rect_half_size_1 - 2.0f * in_0.softness_0 - in_0.border_thickness_0, max(in_0.corner_radius_0 - in_0.border_thickness_0, 0.0f)));
 
-#line 112
+#line 114
     }
     else
     {
 
-#line 112
+#line 114
         border_t_0 = 1.0f;
 
-#line 112
+#line 114
     }
 
-#line 117
+#line 119
     if(border_t_0 < 0.0010000000474974513f)
     {
         discard;
 
-#line 117
+#line 119
     }
 
-#line 117
+#line 119
     bool _S3;
 
-#line 122
+#line 124
     if((in_0.corner_radius_0) > 0.0f)
     {
 
-#line 122
+#line 124
         _S3 = true;
 
-#line 122
+#line 124
     }
     else
     {
 
-#line 122
+#line 124
         _S3 = (in_0.softness_0) > 0.75f;
 
-#line 122
+#line 124
     }
 
-#line 122
+#line 124
     float corner_t_0;
 
-#line 122
+#line 124
     if(_S3)
     {
 
-#line 122
+#line 124
         corner_t_0 = 1.0f - smoothstep(0.0f, _S2, rect_sdf_0(in_0.sdf_sample_pos_0, in_0.rect_half_size_1 - 2.0f * in_0.softness_0, in_0.corner_radius_0));
 
-#line 122
+#line 124
     }
     else
     {
 
-#line 122
+#line 124
         corner_t_0 = 1.0f;
 
-#line 122
+#line 124
     }
 
-#line 128
+#line 130
     float4 result_0 = albedo_0 * in_0.tint_0;
+    if((in_0.omit_texture_0) > 0.0f)
+    {
+
+#line 131
+        _S3 = (in_0.omit_texture_0) < 1.0f;
+
+#line 131
+    }
+    else
+    {
+
+#line 131
+        _S3 = false;
+
+#line 131
+    }
+
+#line 131
+    if(_S3)
+    {
+        result_0.xyz = lerp(albedo_0.xyz, in_0.tint_0.xyz, (float3)in_0.omit_texture_0);
+
+#line 131
+    }
+
+
+
     result_0[int(3)] = result_0[int(3)] * (u_0.opacity_0 * corner_t_0 * border_t_0);
     return result_0;
 }

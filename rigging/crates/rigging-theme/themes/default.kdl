@@ -1,8 +1,19 @@
-// What any other theme leaves out, it has from here.
+// What any other theme leaves out, it has from here, but for the sidebar, the
+// parts and the background: those only where it is based on this one.
 theme "Default" {
     shape ground=true corner=0.7 gap=0.75 border=0 rounding=1 row-padding=0.3 section-padding=0.5 controls=0.5
     tabs "pill"
+    sidebar "background"
+    part "sidebar" "through" tint=0.3
+    part "tool strip" "through" tint=0.3
+    part "panel" "through" tint=0.94 blur=2
+    part "empty panel" "through" tint=0.5
     palette "dark" {
+        background "wash" {
+            glow "#174a50" x=0.0 y=0.55 size=0.55
+            glow "#5e3a30" x=0.9 y=0.0 size=0.5
+            glow "#43285c" x=0.6 y=1.0 size=0.45
+        }
         color "background" "#1f1f1fff"
         color "tab recessed" "#191919ff"
         color "alt background" "#222222ff"
@@ -70,6 +81,11 @@ theme "Default" {
         color "drop_site border" "#ffffff0f"
     }
     palette "light" {
+        background "wash" {
+            glow "#a9d6d6" x=0.0 y=0.55 size=0.55
+            glow "#f3c4b4" x=0.9 y=0.0 size=0.5
+            glow "#d5c3ea" x=0.6 y=1.0 size=0.45
+        }
         color "background" "#f4f4f4ff"
         color "tab recessed" "#d0d0d0ff"
         color "alt background" "#e7e7e7ff"

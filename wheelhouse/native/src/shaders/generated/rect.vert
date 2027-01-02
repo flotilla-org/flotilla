@@ -50,26 +50,26 @@ flat out float v7;
 void main()
 {
     uint _41 = uint(gl_VertexID - SPIRV_Cross_BaseVertex);
-    float _540;
+    float _571;
     if ((_41 >> uint(1)) != 0u)
     {
-        _540 = 1.0;
+        _571 = 1.0;
     }
     else
     {
-        _540 = 0.0;
+        _571 = 0.0;
     }
-    float _541;
+    float _572;
     if ((_41 & 1u) != 0u)
     {
-        _541 = 0.0;
+        _572 = 0.0;
     }
     else
     {
-        _541 = 1.0;
+        _572 = 1.0;
     }
-    vec2 _556 = vec2(_540, _541);
-    float _78 = _556.x;
+    vec2 _587 = vec2(_571, _572);
+    float _78 = _587.x;
     float shear;
     if (_78 > 0.5)
     {
@@ -79,7 +79,7 @@ void main()
     {
         shear = 0.0;
     }
-    float _101 = _556.y;
+    float _101 = _587.y;
     float _12[4] = float[](inst_corner_radii.y, inst_corner_radii.x, inst_corner_radii.w, inst_corner_radii.z);
     vec4 _16[4] = vec4[](inst_color01, inst_color00, inst_color11, inst_color10);
     vec3 p = vec3(vec2(mix(inst_dst_rect.x, inst_dst_rect.z, _78), mix(inst_dst_rect.y, inst_dst_rect.w, _101) + shear), 1.0);
@@ -103,7 +103,7 @@ void main()
     }
     gl_Position = vec4(((2.0 * dot(u.xform.data[0].xyz, p)) / u.viewport_size.x) - 1.0, 1.0 - ((2.0 * dot(u.xform.data[1].xyz, p)) / u.viewport_size.y), 0.0, 1.0);
     v0 = texcoord;
-    v1 = ((_556 * 2.0) - vec2(1.0)) * half_size;
+    v1 = ((_587 * 2.0) - vec2(1.0)) * half_size;
     v2 = _16[uint(gl_VertexID - SPIRV_Cross_BaseVertex)];
     v3 = _12[uint(gl_VertexID - SPIRV_Cross_BaseVertex)] * _172;
     v4 = half_size;

@@ -237,12 +237,18 @@ struct UI_ThemePattern
   Vec4F32 linear;
 };
 
+// What the shell keeps with a theme, and what a box's own color may be drawn
+// as instead: the shell's to define (uishell_background.h).
+typedef struct UI_ThemeBehind UI_ThemeBehind;
+typedef struct UI_Fill UI_Fill;
+
 typedef struct UI_Theme UI_Theme;
 struct UI_Theme
 {
   UI_ThemePattern *patterns;
   U64 patterns_count;
   U64 hash;
+  UI_ThemeBehind *behind;
   String8 glass; // the theme's `glass` level for floating surfaces; empty leaves the shell's default
 };
 
@@ -454,6 +460,7 @@ struct UI_Box
   UI_BoxCustomDrawFunctionType *custom_draw;
   void *custom_draw_user_data;
   Vec4F32 background_color;
+  UI_Fill *fill;
   Vec4F32 text_color;
   Vec4F32 border_color;
   FNT_Tag font;
@@ -842,6 +849,9 @@ struct UI_State
   UI_Theme *theme;
   UI_ThemeScopeNode *theme_scope_top;
   UI_ThemeScopeNode *theme_scope_free;
+  UI_Fill *fill;
+  UI_Fill *fill_stack[32];
+  U64 fill_depth;
   UI_AnimationInfo animation_info;
   WM_Window window;
   UI_EventList *events;
@@ -1095,6 +1105,9 @@ internal UI_Key            ui_top_tags_key(void);
 //- rjf: theme scopes
 internal UI_Theme *        ui_push_theme(UI_Theme *theme);
 internal UI_Theme *        ui_pop_theme(void);
+// What the boxes built from here on draw their own color as; 0 for the color.
+internal void ui_push_fill(UI_Fill *fill);
+internal void ui_pop_fill(void);
 
 //- rjf: theme color lookups
 internal Vec4F32           ui_color_from_name(String8 name);
@@ -1406,6 +1419,7 @@ internal F32      ui_top_px_height(void);
 #define UI_Focus(kind)       DeferLoop((ui_push_focus_hot(kind), ui_push_focus_active(kind)), (ui_pop_focus_hot(), ui_pop_focus_active()))
 #define UI_FlagsAdd(v)       DeferLoop(ui_push_flags(ui_top_flags()|(v)), ui_pop_flags())
 #define UI_TagF(...)         DeferLoop(ui_push_tagf(__VA_ARGS__), ui_pop_tag())
+#define UI_FillScope(v)      DeferLoop(ui_push_fill(v), ui_pop_fill())
 #define UI_ThemeScope(v)     DeferLoop(ui_push_theme(v), ui_pop_theme())
 
 //- rjf: tooltip

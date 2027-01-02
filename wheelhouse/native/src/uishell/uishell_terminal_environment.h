@@ -10,6 +10,20 @@
 #include <windows.h>
 #endif
 
+// From this process and what it starts.
+static int
+uishell_environment_clear(char const *name)
+{
+#if defined(_WIN32)
+  // Native libraries and the CRT can read different environment copies.
+  int removed = _putenv_s(name, "") == 0;
+  if(!SetEnvironmentVariableA(name, 0) && GetLastError() != ERROR_ENVVAR_NOT_FOUND) { removed = 0; }
+  return removed;
+#else
+  return unsetenv(name) == 0;
+#endif
+}
+
 // Wheelhouse is an interactive terminal host, even when launched by an agent
 // or CI runner. Keep the user's paths, credentials and workspace routing, but
 // do not give new shells the enclosing runner's colour policy or agent identity.
@@ -32,14 +46,7 @@ uishell_prepare_terminal_environment(void)
   int good = 1;
   for(size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++)
   {
-#if defined(_WIN32)
-    // Native libraries and the CRT can read different environment copies.
-    int removed = _putenv_s(names[i], "") == 0;
-    if(!SetEnvironmentVariableA(names[i], 0) && GetLastError() != ERROR_ENVVAR_NOT_FOUND)
-    { removed = 0; }
-#else
-    int removed = unsetenv(names[i]) == 0;
-#endif
+    int removed = uishell_environment_clear(names[i]);
     if(!removed)
     {
       fprintf(stderr, "Could not clear inherited terminal environment flag %s\n", names[i]);

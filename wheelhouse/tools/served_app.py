@@ -137,13 +137,13 @@ class ServedApp(unittest.TestCase):
         self.server = self.run_process([os.environ['FAKE_TABLES'], '--person', 'person:me', '--socket', str(daemon), *arguments], root / 'fake.log')
         return daemon
 
-    def open(self, daemon, user='', size=(1200, 760), restores=True):
+    def open(self, daemon, user='', size=(1200, 760), restores=True, shows='text'):
         """Wheelhouse following the server at `daemon`, if any; with a workspace
-        named Desk to restore, or nothing."""
+        named Desk to restore, which `shows` a View, or nothing."""
         root = self.root = Path(self.dir.name)
-        text = {'content': {'Local': {'Url': {'url': 'wheelhouse:text'}}}, 'presentation': 'text'}
+        view = {'content': {'Local': {'Url': {'url': 'wheelhouse:' + shows}}}, 'presentation': shows}
         if restores:
-            workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [text], size=size, label='Desk')
+            workspace_seed.seed(root / 'dashboard', root / 'presentation' / 'tables.wheelhouse', [view], size=size, label='Desk')
             (root / 'dashboard/id').write_text('tables')
         (root / 'user').write_text('// uishell 0.1.0 user file\n\n' + user)
         self.launch(daemon)
@@ -250,11 +250,14 @@ class ServedApp(unittest.TestCase):
         overlays = [n for n in self.nodes() if n['kind'] == 'overlay']
         return [item.split('/item/', 1)[1] for overlay in overlays for item in overlay['props'].get('items', [])]
 
+    def image(self, most=None):
+        """The window, as a PNG; `most` pixels on its longer side."""
+        _, _, body = self.ask('GET', '/v1/observed/image?%sid=%s' % ('max=%d&' % most if most else '', self.windows()[0]['id']))
+        return body[body.index(b'\x89PNG'):body.rindex(b'IEND') + 8]
+
     def picture(self, name):
         if os.environ.get('PICTURES'):
-            _, kind, body = self.ask('GET', '/v1/observed/image?id=' + self.windows()[0]['id'])
-            image = body[body.index(b'\x89PNG'):body.rindex(b'IEND') + 8]
-            (Path(os.environ['PICTURES']) / (name + '.png')).write_bytes(image)
+            (Path(os.environ['PICTURES']) / (name + '.png')).write_bytes(self.image())
 
     def pictures(self, name):
         if os.environ.get('PICTURES'):

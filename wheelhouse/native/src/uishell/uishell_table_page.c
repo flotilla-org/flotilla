@@ -243,7 +243,7 @@ uishell_table_page_cards(UIShell_TablePage *p)
       String8 title = uishell_sidebar_string(row->title);
       F32 x = p->x0 + i*(one + gap), y = l->space_m, x0 = l->space_m, x1 = l->space_m + inner;
       UI_Box *card = &ui_nil_box;
-      UI_BackgroundColor(l->surface)
+      UI_FillScope(uishell_part_fill(l, WHEELHOUSE_PART_CARD, l->surface, (Rng2F32){0})) UI_BackgroundColor(l->surface)
       {
         ui_set_next_border_color(l->edge);
         card = uishell_table_page_choice(p, p->root, r2f32p(x, p->y, x + one, p->y + h), UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder, l->radius_card, row, "card");

@@ -22,12 +22,13 @@ use crate::FastHashMap;
 use change::Undos;
 pub use change::{Change, Keep, NotOfItsType};
 use number::{read_amount, read_count, read_switch};
+pub use rigging_theme as theme;
 pub use rigging_theme::Name as ThemeName;
 use rigging_theme::Shape;
 use shortcuts::Platform;
 use table::SCOPES;
 pub use themes::{Finished, ThemeSet};
-pub use you::{Old, Problem, Shortcut, You};
+pub use you::{from_welcome_background, Old, Problem, Shortcut, You};
 
 /// What a setting holds, with its default and the range a slider gives it.
 /// A saved value outside the range is still used.

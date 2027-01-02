@@ -21,12 +21,12 @@ fn frame(h: *mut WheelhouseSettings, gap: &str) -> (f32, bool) {
         ("animations", WHEELHOUSE_SETTING_SWITCH),
         ("font_size", WHEELHOUSE_SETTING_COUNT),
         ("tab_style", WHEELHOUSE_SETTING_TEXT),
-        ("welcome_background", WHEELHOUSE_SETTING_TEXT),
+        ("background", WHEELHOUSE_SETTING_TEXT),
         ("panel_gap", WHEELHOUSE_SETTING_AMOUNT),
     ] {
         let mut saved = [text(""); WHEELHOUSE_SETTING_LEVELS];
-        if name == "welcome_background" {
-            saved[WHEELHOUSE_SETTING_DEVICE as usize] = text(if gap == "1" { "still:eddy" } else { "copper" });
+        if name == "background" {
+            saved[WHEELHOUSE_SETTING_DEVICE as usize] = text(if gap == "1" { "eddy" } else { "copper" });
         }
         if name == "panel_gap" {
             saved[WHEELHOUSE_SETTING_DEVICE as usize] = text(gap);
@@ -61,14 +61,33 @@ fn reading_settings_allocates_only_to_report_an_unreadable_value() {
     unsafe { wheelhouse_settings_free(h) };
 }
 
+/// Asks for what is behind the window and its parts, and how much they show.
+unsafe fn behind(h: *mut WheelhouseSettings) {
+    let none = || WheelhouseThemeBackground { kind: 0, name: text(""), glow_count: 0, darkest: 0.0, brightest: 0.0 };
+    let (mut background, mut part) = (none(), WheelhouseThemePart { fill: 0, tint: 0.0, blur: 0.0, own: none() });
+    let mut glow = WheelhouseThemeGlow { color: [0.0; 4], x: 0.0, y: 0.0, size: 0.0 };
+    assert_eq!(wheelhouse_theme_background(h, &mut background), 1);
+    assert_eq!((background.kind, background.glow_count), (WHEELHOUSE_BACKGROUND_WASH, 3));
+    for index in 0..background.glow_count {
+        assert_eq!(wheelhouse_theme_glow(h, WHEELHOUSE_PART_WINDOW, index, &mut glow), 1);
+    }
+    for of in 0..WHEELHOUSE_PARTS as u32 {
+        assert_eq!(wheelhouse_theme_part(h, of, &mut part), 1);
+        let (over, texts) = ([0.01, 0.01, 0.01, 1.0], [[0.8, 0.8, 0.8, 1.0], [0.4, 0.4, 0.4, 1.0]]);
+        let share = wheelhouse_part_tint(part.tint, &over, texts.as_ptr(), texts.len(), background.darkest, background.brightest);
+        assert!(share >= part.tint);
+    }
+}
+
 /// Asks for the window's theme and all its colors, as a frame does.
 fn theme(h: *mut WheelhouseSettings, name: &str, colors: &[WheelhouseThemeColor]) -> u64 {
-    let mut out = WheelhouseTheme { key: 0, glass: text(""), color_count: 0 };
+    let mut out = WheelhouseTheme { key: 0, glass: text(""), color_count: 0, sidebar: 0 };
     let mut drawn = WheelhouseDrawnColor { tags: text(""), linear: [0.0; 4] };
     unsafe {
         wheelhouse_theme_follow(h, text(name));
         assert_eq!(wheelhouse_theme(h, text(name), colors.as_ptr(), colors.len(), 1, &mut out), 1);
         (0..out.color_count).for_each(|index| assert_eq!(wheelhouse_theme_drawn(h, index, &mut drawn), 1));
+        behind(h);
     }
     out.key
 }
