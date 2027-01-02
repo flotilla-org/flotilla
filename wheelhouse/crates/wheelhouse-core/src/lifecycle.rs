@@ -142,15 +142,17 @@ impl Groups {
 /// The one home a local workspace has: its project, else its group while
 /// that exists, else the default group. None for a workspace of a provider's subject.
 pub fn effective_home(record: &WorkspaceRecord, groups: &Groups) -> Option<EffectiveHome> {
-    if !record.is_local() {
-        return None;
-    }
+    record.is_local().then(|| kept_home(record, groups))
+}
+
+/// The home a workspace was made in, which one that is now of a subject still keeps.
+pub fn kept_home(record: &WorkspaceRecord, groups: &Groups) -> EffectiveHome {
     let home = &record.life.get().home;
-    Some(match (&home.project, &home.group) {
+    match (&home.project, &home.group) {
         (Some(project), _) => EffectiveHome::Project(project.clone()),
         (None, Some(group)) if groups.exists(group) => EffectiveHome::Group(group.clone()),
         _ => EffectiveHome::Group(groups.default_group().to_owned()),
-    })
+    }
 }
 
 /// A new workspace's default name: "Workspace N" with the lowest N no

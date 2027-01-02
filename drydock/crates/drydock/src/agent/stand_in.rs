@@ -7,6 +7,7 @@ use super::SshDialer;
 use async_trait::async_trait;
 use drydock_protocol::Platform;
 use drydock_transport::{ByteStream, ssh::SshConfig};
+use rigging_pinned_file::PinnedFile;
 use sha2::{Digest, Sha256};
 use std::{
     io,
@@ -20,6 +21,26 @@ use tokio::{
     net::{UnixListener, UnixStream},
     task::JoinHandle,
 };
+
+/// The one agent build a test's daemon has for every platform.
+pub struct Build {
+    _directory: tempfile::TempDir,
+    file: PinnedFile,
+}
+impl Build {
+    pub fn of(build: &[u8]) -> Self {
+        let directory = tempfile::tempdir().expect("a directory for the build");
+        let path = directory.path().join("drydock-agent");
+        std::fs::write(&path, build).expect("the build is written");
+        Self { _directory: directory, file: PinnedFile::new(path) }
+    }
+}
+#[async_trait]
+impl crate::daemon::AgentBuilds for Build {
+    async fn build(&self, _: &Platform) -> Result<PinnedFile, String> {
+        Ok(self.file.clone())
+    }
+}
 
 pub struct Gateway {
     agent_socket: PathBuf,

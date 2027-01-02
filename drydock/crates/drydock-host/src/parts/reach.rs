@@ -1,10 +1,18 @@
 use crate::kit::egress::private;
 use drydock_network::HostNetwork;
-use drydock_part::{Answer, Program, Reader, carry, crossed};
-use drydock_provider::{Bytes, DialError, Network, Request};
+use drydock_part::{Answer, Crossing, Program, Reader, carry, crossed};
+use drydock_provider::{Content, DialError, Network, Request};
 use futures::future::BoxFuture;
 use http::Response;
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::IpAddr,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 use url::{Host, Url};
 
 /// What a loaded provider reaches through drydock-host.
@@ -14,6 +22,8 @@ struct Inner {
     network: HostNetwork,
     allowed: Allowed,
     name: String,
+    files: Mutex<BTreeMap<u64, Content>>,
+    numbers: AtomicU64,
 }
 enum Allowed {
     /// A native library could open its own sockets anyway.
@@ -30,13 +40,55 @@ impl Reach {
         Self::new(name, hosts.map_or(Allowed::Public, Allowed::Hosts))
     }
     fn new(name: &str, allowed: Allowed) -> Result<Self, String> {
-        Ok(Self(Arc::new(Inner { network: HostNetwork::new()?, allowed, name: name.into() })))
+        Ok(Self(Arc::new(Inner {
+            network: HostNetwork::new()?,
+            allowed,
+            name: name.into(),
+            files: Mutex::default(),
+            numbers: AtomicU64::new(0),
+        })))
     }
     pub fn name(&self) -> &str {
         &self.0.name
     }
+    /// Has `content` under a number for the provider, for as long as the answer is kept.
+    pub fn hold(&self, content: Content) -> Held<'_> {
+        let number = self.0.numbers.fetch_add(1, Relaxed);
+        self.0.files().insert(number, content);
+        Held { reach: self, number }
+    }
+}
+/// [`Reach::hold`].
+pub struct Held<'a> {
+    reach: &'a Reach,
+    pub number: u64,
+}
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.reach.0.files().remove(&self.number);
+    }
 }
 impl Inner {
+    fn files(&self) -> MutexGuard<'_, BTreeMap<u64, Content>> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// What a provider asks for of a file it is putting.
+    fn some(&self, (file, start, length): (u64, u64, u64)) -> Result<Content, String> {
+        let content = self.files().get(&file).cloned().ok_or("no put under way has that file")?;
+        match start.checked_add(length) {
+            Some(end) if end <= content.length() => Ok(content.slice(start..end)),
+            _ => Err("the file ends before that".into()),
+        }
+    }
+    fn content(&self, crossing: Crossing) -> Result<Content, String> {
+        crossing.into_iter().try_fold(Content::default(), |content, (bytes, file)| {
+            let content = content.then(bytes);
+            Ok(match file {
+                Some(file) => content.then(self.some(file)?),
+                None => content,
+            })
+        })
+    }
     /// Names the host alone: a URL may hold a secret.
     async fn check(&self, url: &Url) -> Result<(), String> {
         let host = url.host_str().ok_or("a URL without a host")?;
@@ -65,11 +117,11 @@ impl Inner {
 }
 type Headers = Vec<(String, Vec<u8>)>;
 type Answered<T> = Result<(u16, Headers, T), String>;
-fn request(method: &str, url: &str, headers: Headers, content: Option<Vec<u8>>, timeout: Option<u64>) -> Result<Request, String> {
+fn request(method: &str, url: &str, headers: Headers, content: Option<Content>, timeout: Option<u64>) -> Result<Request, String> {
     let url: Url = url.parse().map_err(|_| "not a URL".to_owned())?;
     let mut request = Request::new(method.parse().map_err(|_| "not an HTTP method".to_owned())?, url);
     *request.headers_mut() = crossed(headers)?;
-    *request.body_mut() = content.map(Bytes::from);
+    *request.body_mut() = content;
     *request.timeout_mut() = timeout.map(Duration::from_millis);
     Ok(request)
 }
@@ -83,11 +135,12 @@ impl Program for Reach {
         method: String,
         url: String,
         headers: Headers,
-        content: Option<Vec<u8>>,
+        content: Option<Crossing>,
         timeout_ms: Option<u64>,
     ) -> Answer<Answered<Vec<u8>>> {
         let this = self.0.clone();
         answered(async move {
+            let content = content.map(|content| this.content(content)).transpose()?;
             let request = request(&method, &url, headers, content, timeout_ms)?;
             this.check(request.url()).await?;
             Ok(answer(this.network.fetch(request).await?, Vec::from))
@@ -98,11 +151,12 @@ impl Program for Reach {
         method: String,
         url: String,
         headers: Headers,
-        content: Option<Vec<u8>>,
+        content: Option<Crossing>,
         timeout_ms: Option<u64>,
     ) -> Answer<Answered<Reader>> {
         let this = self.0.clone();
         answered(async move {
+            let content = content.map(|content| this.content(content)).transpose()?;
             let request = request(&method, &url, headers, content, timeout_ms)?;
             this.check(request.url()).await?;
             Ok(answer(this.network.open(request).await?, |body| Box::pin(body) as Reader))
@@ -121,6 +175,10 @@ impl Program for Reach {
             }
         })
     }
+    fn read(&self, file: u64, start: u64, length: u64) -> Answer<Result<Reader, String>> {
+        let some = self.0.some((file, start, length));
+        answered(async { Ok(some?.reader()) })
+    }
 }
 fn answered<T: Send + 'static, E: Send + 'static>(answer: impl Future<Output = Result<T, E>> + Send + 'static) -> Answer<Result<T, E>> {
     let answer: BoxFuture<'static, _> = Box::pin(answer);
@@ -131,6 +189,19 @@ fn answered<T: Send + 'static, E: Send + 'static>(answer: impl Future<Output = R
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_file_can_be_read_while_it_is_put_and_no_further_than_its_end() {
+        let reach = Reach::limited("a", None).unwrap();
+        let held = reach.hold(b"0123456789".to_vec().into());
+        let number = held.number;
+        let made = reach.0.content(vec![(b"a".to_vec(), Some((number, 2, 3))), (b"b".to_vec(), None)]).unwrap();
+        assert_eq!(made.whole().await.unwrap(), "a234b");
+        for beyond in [(number, 8, 3), (number, u64::MAX, 2), (number + 1, 0, 1)] {
+            reach.0.some(beyond).unwrap_err();
+        }
+        drop(held);
+        reach.0.some((number, 0, 1)).unwrap_err();
+    }
     #[tokio::test]
     async fn a_provider_reaches_public_addresses_or_the_hosts_its_settings_name() {
         let check = async |reach: &Reach, url: &str| reach.0.check(&url.parse().unwrap()).await;

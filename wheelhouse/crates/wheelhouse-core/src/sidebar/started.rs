@@ -99,7 +99,7 @@ impl Sidebar {
         }
         let start = self.workspaces.get(&workspace).and_then(|entry| entry.record.started.get().clone());
         if let Some(started) = start {
-            self.picker.started(&started.start);
+            self.remember_start(workspace, &started.start);
         }
         self.finished.followed = None;
         self.invalidate();
@@ -167,7 +167,7 @@ impl Sidebar {
         let (heading, detail) = match (asking, standing.outcome) {
             (false, Some(Outcome::Failed)) => ("This failed", standing.why.unwrap_or_else(|| "flotilla gives no reason.".into())),
             (false, Some(_)) => ("This has ended", "flotilla didn't say how it ended.".into()),
-            _ => ("Starting", progress(asking, &standing)),
+            _ => ("Starting", self.out_of_reach(&convoy.provider).unwrap_or_else(|| progress(asking, &standing))),
         };
         let over = !asking && standing.outcome.is_some();
         let message = started.start.brief.clone();

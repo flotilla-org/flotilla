@@ -178,7 +178,7 @@ uishell_text_field_keys(UIShell_Look *l, UIShell_TextField *t, UIShell_TextField
   t->line = l->line;
   // The box holding its focus isn't built yet: ask last frame's.
   UI_Box *holder = ui_box_from_key(p->focus);
-  f.active = (holder->flags & UI_BoxFlag_FocusActive) && ui_key_match(holder->default_nav_focus_active_key, t->key) &&
+  f.active = (holder->flags & UI_BoxFlag_FocusActive) && !(holder->flags & UI_BoxFlag_FocusActiveDisabled) && ui_key_match(holder->default_nav_focus_active_key, t->key) &&
              !ui_key_match(holder->default_nav_focus_next_active_key, ui_key_zero());
   WhTextFieldShape shape =
   {

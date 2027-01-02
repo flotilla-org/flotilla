@@ -58,7 +58,7 @@ const FEED: Duration = Duration::from_secs(3600 + 60);
 /// The most an exec's output holds: Sprites keeps at most 10 MiB.
 const OUTPUT_BYTES: u64 = 10 << 20;
 /// The largest file Sprites writes.
-const FILE_BYTES: usize = 16 << 20;
+const FILE_BYTES: u64 = 16 << 20;
 /// The tag holding the instance's name, as a Sprite label.
 const OWNER: &str = OWNER_TAG;
 
@@ -938,8 +938,8 @@ impl Exec for Sprites {
 /// One write; Sprites makes the parents, and the owner is always root.
 #[async_trait]
 impl GuestFiles for Sprites {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
-        if bytes.len() > FILE_BYTES {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
+        if content.length() > FILE_BYTES {
             return Err(refused("Sprites writes files of at most 16 MiB"));
         }
         let mut url = self.sprite_url(id, &["fs", "write"])?;
@@ -948,7 +948,7 @@ impl GuestFiles for Sprites {
             .append_pair("mode", &format!("{:04o}", file.mode))
             .append_pair("mkdirParents", "true");
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        self.api.call_within::<Value>(Method::PUT, url, Body::Bytes(bytes, "application/octet-stream"), c, deadline).await.map(drop)
+        self.api.call_within::<Value>(Method::PUT, url, Body::file(content), c, deadline).await.map(drop)
     }
 }
 
@@ -1063,6 +1063,29 @@ mod tests {
         // `flotilla.label:` and 113 bytes is 128; one more is past it.
         assert!(label(LABEL_TAG, &"x".repeat(113)).is_ok());
         assert!(refusal(label(LABEL_TAG, &"x".repeat(114))));
+    }
+
+    // A file over Sprites' limit is refused with nothing sent or read.
+    #[tokio::test]
+    async fn a_file_over_sprites_limit_is_refused_before_any_call() {
+        struct Nothing;
+        #[async_trait]
+        impl Network for Nothing {
+            async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
+                panic!("sent {} {}", request.method(), request.url())
+            }
+        }
+        #[async_trait]
+        impl drydock_provider::Source for Nothing {
+            async fn read(&self, _: u64, _: u64) -> std::io::Result<drydock_provider::Pieces> {
+                panic!("read")
+            }
+        }
+        let config = ProviderConfiguration { module: "sprites".into(), ..Default::default() };
+        let sprites = SpritesModule.configure("fly", &config, Arc::new(Nothing)).await.unwrap();
+        let file = GuestFile { path: "/opt/tool".into(), mode: 0o755 };
+        let content = Content::read_from(Arc::new(Nothing), FILE_BYTES + 1);
+        assert!(refusal(sprites.operations().files.unwrap().put("id", file, content, &Credentials::new(None)).await));
     }
 
     // A size is Sprites' config in whole vCPUs and GiB; what Sprites cannot

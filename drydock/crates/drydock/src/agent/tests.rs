@@ -104,7 +104,8 @@ async fn connects_through_the_local_forward_and_reports_it() {
         let gateway = Gateway::start(directory.path(), BUILD).unwrap();
         let reach = AgentReach::new().with_dialer(gateway.clone()).with_timeout(Duration::from_secs(10));
         let identity = directory.path().join("id_ed25519");
-        let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+        let vessel =
+            Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
         let connected = reach.connect(&api, &vessel).await.unwrap();
         let report = AgentReport {
             provider: "a".into(),
@@ -132,7 +133,8 @@ async fn connects_through_the_providers_relay_and_reports_it() {
     let (api, environment) = provider_with(serde_json::json!({"agent": true, "relay_socket": agent_socket})).await;
     let gateway = Gateway::start(directory.path(), BUILD).unwrap();
     let identity = directory.path().join("id_ed25519");
-    let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+    let vessel =
+        Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
     let reach = AgentReach::new().with_dialer(gateway.clone()).with_timeout(Duration::from_secs(10));
     let connected = reach.connect(&api, &vessel).await.unwrap();
     assert_eq!(connected.report.endpoint, RELAY);
@@ -169,7 +171,8 @@ async fn connects_through_a_dial_reach_and_reports_it() {
         let (api, environment) = provider(true, dial).await;
         let gateway = Gateway::start(directory.path(), BUILD).unwrap();
         let identity = directory.path().join("id_ed25519");
-        let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+        let vessel =
+            Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
         let timeout = Duration::from_secs(if refused { 2 } else { 10 });
         let result = AgentReach::new().with_dialer(gateway.clone()).with_timeout(timeout).connect(&api, &vessel).await;
         assert_eq!(gateway.dials(), 0);
@@ -225,7 +228,8 @@ async fn a_dial_reach_masks_an_echoed_edge_credential() {
     let (api, environment) = provider(true, dial).await;
     let gateway = Gateway::start(directory.path(), BUILD).unwrap();
     let identity = directory.path().join("id_ed25519");
-    let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+    let vessel =
+        Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
     let error = AgentReach::new().with_dialer(gateway).with_timeout(Duration::from_secs(2)).connect(&api, &vessel).await.err().unwrap();
     let error = error.to_string();
     assert!(error.contains("401"), "{error}");
@@ -361,7 +365,8 @@ async fn reaches_the_agent_through_an_edge_that_wants_its_own_credential() {
         let (api, environment) = provider(true, dial).await;
         let gateway = Gateway::start(directory.path(), BUILD).unwrap();
         let identity = directory.path().join("id_ed25519");
-        let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+        let vessel =
+            Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
         let timeout = Duration::from_secs(if refused.is_some() { 2 } else { 10 });
         let result = AgentReach::new().with_dialer(gateway.clone()).with_timeout(timeout).connect(&api, &vessel).await;
         assert_eq!(gateway.dials(), 0);
@@ -418,7 +423,8 @@ async fn an_unfollowable_dial_reach_is_refused_at_once() {
         let (api, environment) = provider(true, dial).await;
         let gateway = Gateway::start(directory.path(), BUILD).unwrap();
         let identity = directory.path().join("id_ed25519");
-        let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+        let vessel =
+            Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
         let started = tokio::time::Instant::now();
         let error = AgentReach::new().with_dialer(gateway).connect(&api, &vessel).await.err().unwrap();
         assert!(matches!(&error, Error::Protocol(ProtocolError::Refused { reason }) if reason.contains(refusal)), "{error}");
@@ -439,7 +445,7 @@ async fn a_gateway_stands_in_for_the_platform_it_was_started_as() {
     let (api, environment) = provider(true, ssh_reach(true)).await;
     let gateway = Gateway::start_as(directory.path(), BUILD, prepared.clone()).unwrap();
     let identity = directory.path().join("id_ed25519");
-    let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &prepared, build: BUILD };
+    let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &prepared, build: BUILD.into() };
     let connected = AgentReach::new().with_dialer(gateway).with_timeout(Duration::from_secs(10));
     let connected = connected.connect(&api, &vessel).await.unwrap();
     assert_eq!(connected.client.hello().platform, Some(prepared));
@@ -462,7 +468,8 @@ async fn an_agent_the_client_cannot_reach_is_refused_without_dialling() {
         let (api, environment) = provider(agent, reach).await;
         let gateway = Gateway::start(directory.path(), BUILD).unwrap();
         let identity = directory.path().join("id_ed25519");
-        let vessel = Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD };
+        let vessel =
+            Vessel { provider: "a", environment: &environment, identity: &identity, platform: &Platform::current(), build: BUILD.into() };
         let started = tokio::time::Instant::now();
         let error = AgentReach::new().with_dialer(gateway.clone()).connect(&api, &vessel).await.err().unwrap();
         assert!(matches!(&error, Error::Protocol(ProtocolError::Refused { reason }) if reason.contains(refusal)), "{error}");
@@ -503,7 +510,7 @@ async fn retries_startup_until_current_hello() {
             }
         },
         &Platform::current(),
-        BUILD,
+        BUILD.into(),
         Duration::from_secs(5),
         str::to_owned,
     )
@@ -527,7 +534,7 @@ async fn platform_mismatch_is_refused_without_waiting() {
             served("older".into())
         },
         &prepared,
-        b"prepared platform build",
+        Executable::Bytes(b"prepared platform build"),
         Duration::from_secs(30),
         str::to_owned,
     )
@@ -548,7 +555,7 @@ async fn connection_without_hello_is_not_ready() {
     let result = wait_for_agent(
         || std::future::ready(host.take().ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused))),
         &Platform::current(),
-        b"current",
+        Executable::Bytes(b"current"),
         Duration::from_millis(25),
         str::to_owned,
     )
@@ -565,7 +572,7 @@ async fn timeout_reports_the_last_masked_error() {
     let result = wait_for_agent(
         || std::future::ready(Err(io::Error::other("SSH forwarding rejected: remote port forwarding failed for minted-gateway-token"))),
         &Platform::current(),
-        b"current",
+        Executable::Bytes(b"current"),
         Duration::from_millis(100),
         |text| masker.text(text),
     )
@@ -596,8 +603,13 @@ async fn agent_reach_works_through_a_gateway_with_only_local_forwards() {
         reverse_forwards: false,
     };
     let (api, environment) = provider(true, reach).await;
-    let vessel =
-        Vessel { provider: "a", environment: &environment, identity: &sshd.identity_file, platform: &Platform::current(), build: BUILD };
+    let vessel = Vessel {
+        provider: "a",
+        environment: &environment,
+        identity: &sshd.identity_file,
+        platform: &Platform::current(),
+        build: BUILD.into(),
+    };
     let connected = AgentReach::new().with_timeout(Duration::from_secs(10)).connect_at(&api, &vessel, &agent_socket).await.unwrap();
     assert_eq!(connected.report.endpoint, format!("{}:{}", sshd.host, sshd.port));
     guest_reaches_host(&connected.client, directory.path()).await;

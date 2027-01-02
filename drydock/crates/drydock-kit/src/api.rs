@@ -8,7 +8,7 @@
 use super::Vendor;
 use bytes::Bytes;
 use drydock_protocol::ProtocolError;
-use drydock_provider::{Credentials, Network, Request, Result, refused};
+use drydock_provider::{Content, Credentials, Network, Request, Result, refused};
 use http::{
     Method,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
@@ -90,9 +90,9 @@ pub enum Body {
     None,
     /// Serialized JSON.
     Json(Bytes),
-    /// Bytes with their content type; an empty one sets none, leaving any
-    /// the caller's headers carry.
-    Bytes(Bytes, &'static str),
+    /// Content with its type; an empty one sets none, leaving any the
+    /// caller's headers carry.
+    Content(Content, &'static str),
 }
 impl Body {
     /// `value` as a JSON body.
@@ -100,6 +100,10 @@ impl Body {
         let bytes = serde_json::to_vec(value)
             .map_err(|e| ProtocolError::Internal { reason: "request body did not serialize".into(), provider_error: e.to_string() })?;
         Ok(Body::Json(bytes.into()))
+    }
+    /// A file's content, of no type in particular.
+    pub fn file(content: impl Into<Content>) -> Self {
+        Body::Content(content.into(), "application/octet-stream")
     }
 }
 
@@ -288,13 +292,13 @@ impl Api {
             Body::None => {}
             Body::Json(bytes) => {
                 request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                *request.body_mut() = Some(bytes);
+                *request.body_mut() = Some(bytes.into());
             }
-            Body::Bytes(bytes, content_type) => {
+            Body::Content(content, content_type) => {
                 if !content_type.is_empty() {
                     request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
                 }
-                *request.body_mut() = Some(bytes);
+                *request.body_mut() = Some(content);
             }
         }
         self.network.fetch(request).await.map_err(|error| ProtocolError::Unavailable {
@@ -622,7 +626,7 @@ mod tests {
             let asked = script.asked.lock().unwrap();
             assert_eq!(asked[0].headers()[AUTHORIZATION], "Bearer k");
             assert_eq!(asked[1].headers()[CONTENT_TYPE], "application/json");
-            assert_eq!(asked[1].body().unwrap().as_ref(), br#"{"x":1}"#);
+            assert_eq!(asked[1].body().unwrap().bytes().unwrap().as_ref(), br#"{"x":1}"#);
         }
         for _ in 0..4 {
             let error = api.get::<Row>(url.clone(), &key()).await.unwrap_err();

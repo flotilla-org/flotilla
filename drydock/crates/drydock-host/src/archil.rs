@@ -609,7 +609,7 @@ impl Archil {
         id: &str,
         script: &str,
         env: BTreeMap<String, String>,
-        stdin: Option<Bytes>,
+        stdin: Option<Content>,
         within: Duration,
         c: &Credentials,
     ) -> Result<GuestOutput> {
@@ -645,7 +645,8 @@ impl Exec for Archil {
 }
 
 /// Archil's SDKs upload a file as a command fed through stdin: written beside
-/// the target, its mode set, then moved into place, parents made first. The
+/// the target, its mode set, then moved into place, parents made first. One
+/// that was cut off is not moved: its length is checked, which the SDKs do not. The
 /// temporary file is each upload's own (`mktemp`), so uploads of one path at
 /// once (two provisions of one label each putting the agent) never write one
 /// file: each moves a whole file into place, and the target is never a file
@@ -655,13 +656,14 @@ mkdir -p "$ARCHIL_FILE_PARENT"
 temp=$(mktemp "$ARCHIL_FILE_TEMPLATE")
 trap 'rm -f "$temp"' EXIT HUP INT TERM
 cat > "$temp"
+[ "$(wc -c < "$temp")" -eq "$ARCHIL_FILE_LENGTH" ] || { echo "$ARCHIL_FILE_TARGET did not arrive whole" >&2; exit 1; }
 chmod "$ARCHIL_FILE_MODE" "$temp"
 mv -f "$temp" "$ARCHIL_FILE_TARGET"
 trap - EXIT HUP INT TERM"#;
 
 #[async_trait]
 impl GuestFiles for Archil {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let path = std::path::Path::new(&file.path);
         if !path.is_absolute() {
             return Err(refused(format!("{} is not an absolute path", file.path)));
@@ -674,9 +676,10 @@ impl GuestFiles for Archil {
             ("ARCHIL_FILE_TARGET".to_owned(), file.path.clone()),
             ("ARCHIL_FILE_TEMPLATE".to_owned(), format!("{}/.{name}.drydock-upload.XXXXXX", parent.trim_end_matches('/'))),
             ("ARCHIL_FILE_MODE".to_owned(), format!("{:o}", file.mode)),
+            ("ARCHIL_FILE_LENGTH".to_owned(), content.length().to_string()),
         ]);
         let within = Duration::from_secs(self.settings.upload_seconds);
-        self.command(id, UPLOAD, env, Some(bytes), within, c).await?.success(ARCHIL).map(drop)
+        self.command(id, UPLOAD, env, Some(content), within, c).await?.success(ARCHIL).map(drop)
     }
 }
 
@@ -689,9 +692,8 @@ impl GuestFiles for Archil {
 /// `_process_core.py` and `_process_connection.py`; `disk` on npm is the same
 /// line for line). One process per connection, on channel 1.
 mod wire {
-    use super::{ARCHIL, ByteStream, EXPLANATION_CHARS, GuestOutput, ProtocolError, Result, cut};
+    use super::{ARCHIL, ByteStream, Content, EXPLANATION_CHARS, GuestOutput, ProtocolError, Result, cut};
     use crate::kit::relay::until_dropped;
-    use bytes::Bytes;
     use drydock_transport::websocket::{WebSocket, tungstenite::Message};
     use futures::{SinkExt, StreamExt};
     use prost::Message as _;
@@ -968,12 +970,18 @@ mod wire {
         }
         /// The process to its exit, `stdin`, if any, written and then closed,
         /// each chunk once Archil has granted credit for it.
-        pub async fn run(mut self, stdin: Option<Bytes>) -> Result<GuestOutput> {
+        pub async fn run(mut self, stdin: Option<Content>) -> Result<GuestOutput> {
             let mut output = GuestOutput::default();
             // A command given no input still sees its end, not a stdin open forever.
             {
-                let stdin = stdin.unwrap_or_default();
-                for chunk in stdin.chunks(MAX_DATA) {
+                let mut stdin = stdin.unwrap_or_default().reader();
+                loop {
+                    let mut chunk = Vec::with_capacity(MAX_DATA);
+                    let read = (&mut stdin).take(MAX_DATA as u64).read_to_end(&mut chunk).await;
+                    read.map_err(|error| ProtocolError::unavailable(format!("the command's input could not be read: {error}"), None))?;
+                    if chunk.is_empty() {
+                        break;
+                    }
                     while self.credit < cost(chunk.len()) {
                         if let Some(exit) = self.read(&mut output).await? {
                             // It exited without reading all its input.
@@ -981,7 +989,7 @@ mod wire {
                         }
                     }
                     self.credit -= cost(chunk.len());
-                    self.socket.send(frame(Client::Stdin(chunk.to_vec()))).await.map_err(transport)?;
+                    self.socket.send(frame(Client::Stdin(chunk))).await.map_err(transport)?;
                 }
                 self.socket.send(frame(Client::CloseStdin(Empty {}))).await.map_err(transport)?;
             }
@@ -1088,6 +1096,33 @@ mod tests {
     fn a_process_starts_as_root() {
         let sent = prost::Message::encode_to_vec(&wire::Start::as_root("id".into()));
         assert!(sent.ends_with(b"\x32\x04root"), "{sent:?}");
+    }
+
+    // A connection that is lost ends the upload's input as its end does.
+    #[cfg(unix)]
+    #[test]
+    fn an_upload_cut_off_is_not_put_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bin/tool");
+        let upload = |length: &str| {
+            let input = dir.path().join("input");
+            std::fs::write(&input, "whole").unwrap();
+            std::process::Command::new("sh")
+                .args(["-c", UPLOAD])
+                .env("ARCHIL_FILE_PARENT", target.parent().unwrap())
+                .env("ARCHIL_FILE_TARGET", &target)
+                .env("ARCHIL_FILE_TEMPLATE", dir.path().join("bin/.tool.XXXXXX"))
+                .env("ARCHIL_FILE_MODE", "750")
+                .env("ARCHIL_FILE_LENGTH", length)
+                .stdin(std::fs::File::open(input).unwrap())
+                .output()
+                .unwrap()
+        };
+        let cut = upload("6");
+        assert!(!cut.status.success() && String::from_utf8_lossy(&cut.stderr).contains("did not arrive whole"), "{cut:?}");
+        assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 0);
+        assert!(upload("5").status.success());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "whole");
     }
 
     // Archil sizes in whole vCPUs and MiB in its ranges, and takes no disk size.

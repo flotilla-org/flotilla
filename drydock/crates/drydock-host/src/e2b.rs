@@ -635,7 +635,7 @@ impl Guest for E2b {
             .map_err(|_| E2B.bad_response())?;
         let url = self.port_url(id, ENVD_PORT, "/process.Process/Start")?;
         let framed = bytes::Bytes::from(envelope(0, &message));
-        let response = self.envd(id, &url, || Body::Bytes(framed.clone(), "application/connect+json"), c).await?;
+        let response = self.envd(id, &url, || Body::Content(framed.clone().into(), "application/connect+json"), c).await?;
         parse_run(response.body())
     }
 }
@@ -1011,10 +1011,10 @@ impl Exec for E2b {
 #[async_trait]
 impl GuestFiles for E2b {
     // envd's upload sets no mode: https://github.com/e2b-dev/infra/blob/main/packages/envd/spec/envd.yaml
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let mut url = self.port_url(id, ENVD_PORT, "/files")?;
         url.query_pairs_mut().append_pair("path", &file.path).append_pair("username", "root");
-        self.envd(id, &url, || Body::Bytes(bytes.clone(), "application/octet-stream"), c).await?;
+        self.envd(id, &url, || Body::file(content.clone()), c).await?;
         let chmod = format!("chmod {:o} {}", file.mode, kit::shell_command(std::slice::from_ref(&file.path)));
         self.run(id, &chmod, BTreeMap::new(), c).await?.success(E2B).map(drop)
     }
@@ -1091,7 +1091,7 @@ mod tests {
     #[async_trait]
     impl crate::module::Network for Script {
         async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
-            let body = request.body().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+            let body = request.body().and_then(|b| serde_json::from_slice(b.bytes()?).ok()).unwrap_or_default();
             if let Some(breach) = contract_breach(request.method().as_str(), request.url().path(), &body) {
                 panic!("{breach}");
             }
@@ -1424,7 +1424,7 @@ mod tests {
         let detail = r#"{"sandboxID":"sbx1","state":"running","envdAccessToken":"fresh"}"#;
         let (e2b, script) = e2b(Ownership::OwnedAccount, vec![(401, ""), (200, detail), (200, ""), (200, ended)]).await;
         let file = GuestFile { path: "/opt/tool".into(), mode: 0o755 };
-        e2b.operations().files.unwrap().put("sbx1", file, Bytes::from_static(b"x"), &key()).await.unwrap();
+        e2b.operations().files.unwrap().put("sbx1", file, b"x".to_vec().into(), &key()).await.unwrap();
         assert_eq!(
             script.asked(),
             [asked("POST", "/files"), asked("GET", "/sandboxes/sbx1"), asked("POST", "/files"), asked("POST", "/process.Process/Start")]

@@ -2794,6 +2794,12 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
   {
     UI_BoxRec rec = ui_box_rec_df_post(box, &ui_nil_box);
     if(box->transparency != 0) { dr_push_transparency(box->transparency); }
+    // As the window draws it (rd_window_frame).
+    if(box->flags & UI_BoxFlag_DrawDropShadow)
+    {
+      R_Rect2DInst *inst = dr_rect(shift_2f32(pad_2f32(box->rect, 8), v2f32(4, 4)), ui_color_from_name(str8_lit("drop_shadow")), 0.8f, 0, 8.f);
+      for EachIndex(c, Corner_COUNT) { inst->corner_radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
+    }
     if(box->flags & UI_BoxFlag_DrawBackground)
     {
       F32 radii[Corner_COUNT] = {0};

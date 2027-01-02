@@ -12,6 +12,7 @@ drydock-oci = {workspace = true}
 drydock-network = {workspace = true}
 percent-encoding = {workspace = true}
 rigging-paths.workspace = true
+rigging-pinned-file.workspace = true
 rigging-http-serve.workspace = true
 rigging-http-client.workspace = true
 rigging-http-client.default-features = true

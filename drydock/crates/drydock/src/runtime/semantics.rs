@@ -503,10 +503,10 @@ impl Exec for Added {
 
 #[async_trait::async_trait]
 impl GuestFiles for Added {
-    async fn put(&self, id: &str, file: GuestFile, bytes: bytes::Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: module::Content, c: &Credentials) -> Result<()> {
         let port = self.inner.operations().files.ok_or_else(|| refused("file upload is not supported"))?;
         self.guard(id)?;
-        port.put(id, file, bytes, c).await
+        port.put(id, file, content, c).await
     }
 }
 

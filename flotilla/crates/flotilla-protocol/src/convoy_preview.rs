@@ -44,6 +44,11 @@ pub struct PreviewField {
     /// The value a start would use: null while a draw leaves more than one option, or while
     /// nothing sets it.
     pub value: serde_json::Value,
+    /// For a placement whose value is settled: its option's `machine` and `sandbox`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
     pub source: PreviewSource,
     /// A draw's options and the chance of each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -118,6 +123,12 @@ pub struct PreviewOption {
     /// For a model: the harness that goes with it where a start chooses the model and no harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// For a placement: the name people know its machine by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// For a placement: whether the work runs in a sandbox there, or on the machine itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

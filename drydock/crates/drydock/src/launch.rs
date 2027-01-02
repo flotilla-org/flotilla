@@ -5,6 +5,7 @@ use crate::{
     config::{Egress, Provider, Quantity, SizeDefaults},
 };
 use drydock_protocol::*;
+use drydock_provider::Content;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -181,7 +182,7 @@ pub(crate) async fn upload_agent(
     api: &dyn ProviderApi,
     provider: &str,
     id: &str,
-    build: bytes::Bytes,
+    build: Content,
     fresh: bool,
     tcp_port: Option<std::num::NonZeroU16>,
 ) -> Result<Secret, Error> {

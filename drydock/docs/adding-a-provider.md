@@ -118,6 +118,16 @@ change there.
   A second call is right when the vendor requires it, for example Docker's
   etag precondition on every change. A second call that only makes the answer
   look like another vendor's is not.
+- **A file, without holding it.** `GuestFiles::put` is given a `Content`: a known
+  length, and bytes that are read as they are sent, as often as they are asked
+  for. An API that takes the file as a request's body is given it as it is
+  (`kit::api::Body::file`); `then` and `slice` add what goes around it or cut it
+  into requests, and `kit::tar` makes an archive of it. Only an API with
+  messages of its own needs the bytes: read them in pieces (`Content::stream`,
+  `Content::reader`). Check a size limit against `Content::length` before the
+  first call, and never collect the file. In a provider file `drydock-host` keeps the
+  file: a body that names it is read and sent there, and only pieces the module
+  asks for cross.
 - **The vendor's state, through a table.** Each vendor state name maps to an
   `Observation` in a `StateTable`, read with `kit::observe`. A name the table
   lacks reads as `Unknown`.

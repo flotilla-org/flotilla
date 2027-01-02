@@ -33,6 +33,8 @@ struct UIShell_Subscription
   // WHEELHOUSE_STANDING_*: what its status is about.
   U32 standing;
   B32 stale;
+  // It is stale for want of a route to the one machine it is read through.
+  B32 unrouted;
 };
 
 typedef struct UIShell_Subscriptions UIShell_Subscriptions;

@@ -771,7 +771,7 @@ impl DockerEngine {
         let mut request = Request::new(Method::POST, url);
         *request.timeout_mut() = Some(HANDSHAKE);
         request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        *request.body_mut() = Some(json!({"Detach": false, "Tty": false}).to_string().into());
+        *request.body_mut() = Some(json!({"Detach": false, "Tty": false}).to_string().into_bytes().into());
         self.opened(&operation, self.endpoint.upgrade(request, "tcp").await)
     }
     /// The engine's answer to a `GET`, read as it arrives.
@@ -1132,7 +1132,7 @@ impl DockerEngine {
         argv: &[String],
         env: BTreeMap<&str, String>,
         user: &str,
-        input: Option<&[u8]>,
+        input: Option<&Content>,
         c: &Credentials,
     ) -> Result<GuestOutput> {
         let exec = self.exec_create(id, argv, env, input.is_some(), user, c).await?;
@@ -1141,14 +1141,19 @@ impl DockerEngine {
         let read = async {
             let (from, mut to) = tokio::io::split(self.exec_start(&exec).await?);
             let write = async {
-                // A process that ends without reading it all says why by its exit.
-                let _ = to.write_all(input.unwrap_or_default()).await;
+                let mut pieces = input.cloned().unwrap_or_default().stream();
+                while let Some(piece) = pieces.next().await {
+                    // A process that ends without reading it all says why by its exit.
+                    if to.write_all(&piece?).await.is_err() {
+                        break;
+                    }
+                }
                 let _ = to.flush().await;
-                std::future::pending::<()>().await
+                std::future::pending().await
             };
             let read = tokio::select! {
                 read = read_output(from, &mut output.chunks) => read,
-                () = write => Ok(()),
+                unread = write => unread,
             };
             read.map_err(|error| ProtocolError::Unavailable {
                 reason: "Docker Engine exec stream failed".into(),
@@ -1198,10 +1203,10 @@ impl Exec for DockerEngine {
 /// The archive call makes no directories, so the file's directory is made
 /// through exec first; the file goes in a tar holding it alone, owned by root.
 /// The archive call writes underneath a tmpfs, which only the container's
-/// processes see: a file for the reserved space goes through exec whole.
+/// processes see: a file for the reserved space goes through exec.
 #[async_trait]
 impl GuestFiles for DockerEngine {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let path = std::path::Path::new(&file.path);
         if !path.is_absolute() {
             return Err(refused(format!("Docker Engine puts files at absolute paths only, not {}", file.path)));
@@ -1212,9 +1217,9 @@ impl GuestFiles for DockerEngine {
         let made = self.run_argv(id, &["sh", "-c", DIRECTORY, "sh", parent].map(str::to_owned), BTreeMap::new(), c).await?;
         let made = made.success(ENGINE)?.stdout();
         if std::path::Path::new(String::from_utf8_lossy(&made).trim_end_matches('\n')).starts_with(ReservedSpace::PATH) {
-            let (mode, size) = (format!("{:o}", file.mode), bytes.len().to_string());
+            let (mode, size) = (format!("{:o}", file.mode), content.length().to_string());
             let receive = ["sh", "-c", RECEIVE, "sh", &file.path, &mode, &size].map(str::to_owned);
-            let received = self.run_as(id, &receive, BTreeMap::new(), "0", Some(&bytes), c).await?;
+            let received = self.run_as(id, &receive, BTreeMap::new(), "0", Some(&content), c).await?;
             if received.exit == Some(NO_SPACE) {
                 let reason = format!("{} does not fit in the space left at {}", file.path, ReservedSpace::PATH);
                 return Err(ProtocolError::StorageFull { reason });
@@ -1222,18 +1227,12 @@ impl GuestFiles for DockerEngine {
             return received.success(ENGINE).map(drop);
         }
         let mut header = tar::Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(file.mode);
         header.set_entry_type(tar::EntryType::Regular);
-        let mut archive = tar::Builder::new(Vec::new());
-        let tar_failed =
-            |e: std::io::Error| ProtocolError::Internal { reason: "the upload's tar did not build".into(), provider_error: e.to_string() };
-        archive.append_data(&mut header, name, &bytes[..]).map_err(tar_failed)?;
-        let archive = archive.into_inner().map_err(tar_failed)?;
+        let archive = kit::tar::of_file(header, name, file.mode, content)?;
         let mut url = self.container_url(id, &["archive"])?;
         url.query_pairs_mut().append_pair("path", parent);
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        let body = Body::Bytes(archive.into(), "application/x-tar");
+        let body = Body::Content(archive, "application/x-tar");
         self.api.call_within::<IgnoredAny>(Method::PUT, url, body, c, deadline).await.map(drop)
     }
 }
@@ -1382,7 +1381,7 @@ mod tests {
         let (container, engine) = StandIn::start().await;
         let put = async |path: &str, mode: u32, bytes: &[u8]| {
             let file = GuestFile { path: path.into(), mode };
-            engine.operations().files.unwrap().put("c", file, Bytes::copy_from_slice(bytes), &Credentials::default()).await
+            engine.operations().files.unwrap().put("c", file, bytes.to_vec().into(), &Credentials::default()).await
         };
         std::os::unix::fs::symlink(container.path("reserved"), container.path("link")).unwrap();
         let link = container.path("link").join("crew/token");

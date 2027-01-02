@@ -22,7 +22,8 @@ reqwest = {workspace = true, features = ["json", "stream", "query"]}
 http.workspace = true
 bytes = {workspace = true}
 futures = {workspace = true}
-tokio = {workspace = true, features = ["sync", "time", "io-util", "rt"]}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["sync", "time", "io-util", "rt", "fs"]}
 hyper = {workspace = true}
 hyper-util = {workspace = true, features = ["tokio"]}
 thiserror = {workspace = true}
@@ -37,7 +38,6 @@ utoipa-axum = {workspace = true}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["macros", "rt", "net"]}
-tempfile = {workspace = true}
 hegeltest = {workspace = true}
 regex = {workspace = true, default-features = true}
 chrono = {workspace = true, default-features = true}
