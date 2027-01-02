@@ -84,7 +84,9 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         }
         Some(SubCommand::Status) => run_status(&cli, format).await,
         Some(SubCommand::Watch) => run_watch(&cli, format).await,
-        Some(SubCommand::Wait(WaitArgs { leaves, namespace, fresher_than, timeout })) => {
+        Some(SubCommand::Wait(args)) if args.leaves.is_empty() => flotilla_cli::frontend::wait::run_wait(&cli, args, format).await,
+        Some(SubCommand::Wait(WaitArgs { leaves, namespace, fresher_than, timeout, .. })) => {
+            let namespace = namespace.unwrap_or_else(|| "flotilla".into());
             run_wait(&cli, leaves, namespace, fresher_than, timeout, format).await
         }
         Some(SubCommand::Logs(LogsArgs { host, since, level, target })) => run_logs(&cli, host.as_deref(), since, level, target).await,
