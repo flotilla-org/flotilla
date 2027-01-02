@@ -149,6 +149,9 @@ pub(super) async fn greets(runtime: &Path, socket: &Path, expected: &[u8]) {
     let mut last = None;
     let reached = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            // A Mac tells of a socket being bound only in a directory watched itself. Where it is not
+            // there yet, the runtime directory tells of it being made.
+            drop(watcher.watch(&tender_types::paths::bindings_dir(runtime)));
             last = greeting(socket).await;
             if last.as_deref() == Some(expected) {
                 return;

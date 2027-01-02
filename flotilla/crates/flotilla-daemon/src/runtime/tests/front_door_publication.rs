@@ -268,6 +268,9 @@ async fn wait_for_binding(tender: &TestTender, binding: &Path) {
     watcher.watch_below(&tender.paths.runtime).expect("watch Tender's runtime directory");
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            // A Mac tells of a socket being bound only in a directory watched itself. Where it is not
+            // there yet, the runtime directory tells of it being made.
+            drop(watcher.watch(&tender_types::paths::bindings_dir(&tender.paths.runtime)));
             let tried = tokio::time::timeout(Duration::from_secs(2), get_tables(binding)).await;
             if tried.is_ok_and(|answer| answer.is_some_and(|(status, _)| status.contains("200"))) {
                 return;
