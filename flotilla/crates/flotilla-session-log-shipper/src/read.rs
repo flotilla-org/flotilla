@@ -37,6 +37,24 @@ pub enum ReadError {
     },
 }
 
+impl ReadError {
+    /// The error of a `get` of `key`, which a listing named: an object that has gone is a hole in what
+    /// the store holds, and anything else the store not answering.
+    pub(crate) fn of_listed(key: &str, error: object_store::Error) -> Self {
+        match error {
+            object_store::Error::NotFound { .. } => {
+                Self::Malformed { key: key.to_owned(), reason: "the store lists it and holds it no more".into() }
+            }
+            error => Self::Store(error),
+        }
+    }
+
+    /// Whether the store did not answer, which says nothing of what it holds.
+    pub fn is_unanswered(&self) -> bool {
+        matches!(self, Self::Store(_))
+    }
+}
+
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

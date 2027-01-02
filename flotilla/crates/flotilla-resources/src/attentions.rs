@@ -127,6 +127,10 @@ pub enum Fact {
     /// A crew's vessel was lost before the end of its conversation was saved. Nothing brings it
     /// back, so it stands until a person acknowledges it.
     ConversationEndLost { convoy: String, role: String },
+    /// A crew's next launch started a new conversation, the saved one being missing or damaged. Nothing
+    /// brings it back, so nothing clears it: it stands until a person acknowledges it, or the crew's
+    /// next [`Self::ConversationEndLost`], which is about the same crew, replaces it, as it does that.
+    ConversationStartedAnew { convoy: String, role: String },
     /// An ended convoy's checkout, by its record name at the host that held it, went with its vessel
     /// before it was removed. Nothing brings it back, so it stands until a person acknowledges it.
     CheckoutLost { convoy: String, host: String, checkout: String },
@@ -146,6 +150,7 @@ impl Fact {
             Fact::AgentUnreachable { .. }
             | Fact::ConversationsUnsaved { .. }
             | Fact::ConversationEndLost { .. }
+            | Fact::ConversationStartedAnew { .. }
             | Fact::CheckoutLost { .. }
             | Fact::CheckoutKept { .. } => Sender::Vessels,
         }
@@ -169,7 +174,8 @@ impl Fact {
             Fact::DeliveryHeld { convoy, role, .. }
             | Fact::Stalled { convoy, role: Some(role), .. }
             | Fact::AccountLimit { convoy, role }
-            | Fact::ConversationEndLost { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
+            | Fact::ConversationEndLost { convoy, role }
+            | Fact::ConversationStartedAnew { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
             Fact::ConversationsUnsaved { host } => Subject::Host { host: host.clone() },
             Fact::CheckoutLost { host, checkout, .. } | Fact::CheckoutKept { host, checkout, .. } => {
                 Subject::Checkout { host: host.clone(), checkout: checkout.clone() }
@@ -190,6 +196,7 @@ impl Fact {
             | Fact::Stalled { convoy, .. }
             | Fact::AccountLimit { convoy, .. }
             | Fact::ConversationEndLost { convoy, .. }
+            | Fact::ConversationStartedAnew { convoy, .. }
             | Fact::CheckoutLost { convoy, .. }
             | Fact::CheckoutKept { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
@@ -242,8 +249,9 @@ const ACCOUNT_LIMIT: &str = "stopped at its account's usage limit";
 const FAILED: &str = "failed";
 const UNREACHABLE: &str = "can't be reached in its vessel";
 const END_LOST: &str = "lost the end of its conversation";
+const STARTED_ANEW: &str = "started a new conversation";
 const CHECKOUT_LOST: &str = "ended, and lost a checkout with its vessel";
-const HAPPENED: [&str; 12] = [
+const HAPPENED: [&str; 13] = [
     HELD,
     REFUSED,
     NOT_RECLAIMED,
@@ -255,6 +263,7 @@ const HAPPENED: [&str; 12] = [
     FAILED,
     UNREACHABLE,
     END_LOST,
+    STARTED_ANEW,
     CHECKOUT_LOST,
 ];
 
@@ -275,6 +284,7 @@ impl Attention {
             Fact::DeliveryHeld { role, .. } => (of_crew(role), NOT_DELIVERED),
             Fact::AccountLimit { role, .. } => (of_crew(role), ACCOUNT_LIMIT),
             Fact::ConversationEndLost { role, .. } => (of_crew(role), END_LOST),
+            Fact::ConversationStartedAnew { role, .. } => (of_crew(role), STARTED_ANEW),
             Fact::Stalled { role, .. } => (
                 role.as_deref().map_or_else(|| convoy.map(ConvoyRecord::called), of_crew),
                 if stall_evidence::asked(&self.reason).is_some() { AT_PROMPT } else { STOPPED },

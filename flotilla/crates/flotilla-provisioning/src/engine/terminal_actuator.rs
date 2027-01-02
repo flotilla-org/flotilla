@@ -113,6 +113,9 @@ pub enum AfterFailure {
     /// It waits, its try not counted, on something that may yet arrive on this host and asks for
     /// the next try when it does, such as its environment's adoption or its agent.
     Wait,
+    /// It waits as [`Self::Wait`] does, on something that may not tell when it arrives: it is tried
+    /// again after this long where nothing asks for the next try sooner.
+    WaitOrRetry(std::time::Duration),
     /// A disk was full: it waits, its try not counted, until its controller hears of room.
     NoRoom,
 }
@@ -170,6 +173,12 @@ pub enum TerminalSight {
 pub(super) fn tried_again(message: String) -> ProviderFailure {
     let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
     ProviderFailure { retry_at: Some(now), ..ProviderFailure::new(transient(message), true) }
+}
+
+/// `waiting`, tried again `after` this long if nothing asks for it sooner.
+pub(super) fn retried_after(after: std::time::Duration, waiting: ProviderFailure) -> ProviderFailure {
+    let at = flotilla_resources::clock::now() + after;
+    ProviderFailure { retry_at: Some(Timestamp::from_datetime(&at)), ..waiting }
 }
 
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
@@ -363,6 +372,7 @@ where
                 Ok(launched.session_id)
             }
             Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
+            Err(LaunchFailure { message, next: AfterFailure::WaitOrRetry(after) }) => Err(retried_after(after, waits(message))),
             Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
             Err(LaunchFailure { message, next: AfterFailure::NoRoom }) => Err(ProviderFailure::no_room(transient(message))),
             // The launch gives up: its holder renews it once what failed is fixed.
