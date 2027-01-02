@@ -27,6 +27,7 @@ BUILD_INPUTS = [
     "buck2/third_party.bzl",
     "drydock/targets.bzl",
     "reindeer.toml",
+    "rigging/targets.bzl",
     "third-party/",
     "toolchains/BUCK",
     "toolchains/musl/",

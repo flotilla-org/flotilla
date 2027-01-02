@@ -99,6 +99,40 @@ async fn a_released_agent_is_upgraded_from_hello_through_confirm() {
     child.wait().await.unwrap();
 }
 
+// The released agent takes the packed build as it takes any: it activates the digest of the file it was
+// sent, and what then answers in the same process, and is confirmed and installed, is the agent packed in
+// it. A second contact sends nothing, as hello is compared with that agent and not with the file.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_released_agent_is_upgraded_to_a_packed_build() {
+    let Some(previous) = previous_agent().await else {
+        eprintln!("no previous release of the agent for {}; skipping", Platform::current());
+        return;
+    };
+    let packed = packed_agent();
+    let dir = tempfile::tempdir().unwrap();
+    let build = PinnedFile::new(dir.path().join("build"));
+    std::fs::write(build.path(), &packed).unwrap();
+    let (executable, socket, mut child) = vessel(dir.path(), &previous);
+    let pid = child.id();
+    drop(connect(&socket, "").await);
+    let client = Client::connect_current(|| dial(&socket), &Platform::current(), &build, Duration::from_secs(30)).await.unwrap();
+    assert!(client.is_compatible() && !client.hello().probation);
+    assert_eq!(client.hello().fingerprint, becomes(&packed));
+    client.configure(Configuration::default()).await.unwrap();
+    assert_eq!(sha256(&std::fs::read(&executable).unwrap()), becomes(&packed), "confirmation installs the agent, not the packed file");
+    assert_eq!(std::fs::read(executable.with_extension("prev")).unwrap(), previous);
+    assert_eq!(child.id(), pid, "the agent re-execs in place");
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(leftovers(executable.parent().unwrap(), "drydock-agent.upgrade"), [""; 0]);
+    let boot = client.hello().boot_id.clone();
+    drop(client);
+    let again = Client::connect_current(|| dial(&socket), &Platform::current(), &packed[..], Duration::from_secs(10)).await.unwrap();
+    assert_eq!(again.hello().boot_id, boot, "a matching hello needs no upgrade");
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+}
+
 /// A process that touches `done` once `gate` exists.
 fn gated(gate: &Path, done: &Path) -> Exec {
     shell(&format!("while test ! -f '{}'; do sleep 0.01; done; touch '{}'", gate.display(), done.display()))

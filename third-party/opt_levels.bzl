@@ -37,6 +37,7 @@ OPT_LEVELS = {
     "libm": "1",
     "libsqlite3-sys": "3",
     "linux-raw-sys": "1",
+    "lzma-rust2": "3",
     "memchr": "1",
     "miniz_oxide": "3",
     "num-modular": "1",
