@@ -11547,6 +11547,10 @@ version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
  "serde",
+ "serde_json",
+ "sha2",
+ "tender-protocol",
+ "tender-types",
 ]
 
 [[package]]

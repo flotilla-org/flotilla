@@ -3,15 +3,17 @@ use std::{
     fmt::{self, Display, Formatter},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::message::{JOINED, LIMIT, Message, cost};
+use crate::{
+    log::Event,
+    message::{JOINED, LIMIT, Message, cost},
+    talk::Row,
+};
 
-/// The connections being joined, and those that are. `C` is the program's own
-/// name for one, which it never uses again.
+/// The joined connections, and how much waits for each.
 #[derive(Debug)]
-pub struct Joins<C> {
-    waiting: BTreeMap<String, C>,
+pub(crate) struct Joins<C> {
     joined: BTreeMap<C, Joined<C>>,
 }
 
@@ -22,23 +24,36 @@ struct Joined<C> {
     untaken: usize,
     /// It sends no more of the stream.
     ended: bool,
-    /// What was untaken before [`Joins::resume`] is not known.
+    /// What was untaken before the program forgot is not known.
     resumed: bool,
 }
 
 /// What the program does next, in order.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Act<C> {
+    /// Keep these rows before anything that follows. If that fails, do
+    /// [`unkept`] in place of the rest.
+    Store(Vec<Row>),
     /// Send it this message of the hub's own.
-    Say(C, &'static [u8]),
+    Say(C, Vec<u8>),
     /// Send it the message just given, as it is.
     Pass(C),
     /// Close it. It is forgotten here already.
     Close(C, Why),
+    /// What [`crate::Place::standing`] gives of it has changed.
+    Keep(C),
+    Log(Event),
+}
+
+/// What to do of `acts` when its rows couldn't be kept: nobody is told that they
+/// were. Close the connection that the message came from too, so that it says it again.
+pub fn unkept<C>(acts: Vec<Act<C>>) -> Vec<Act<C>> {
+    acts.into_iter().filter(|act| matches!(act, Act::Close(..))).collect()
 }
 
 /// Why the hub closes a connection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum Why {
     /// Both ends have ended the stream.
     Done,
@@ -48,6 +63,14 @@ pub enum Why {
     SlowReader,
     /// One of the two sent what it may not.
     NotUnderstood,
+    /// The hub said why in its last message.
+    Refused,
+    /// The key of one of the two was taken out.
+    TakenOut,
+    /// The same home connected again.
+    Replaced,
+    /// Too many callers were greeting the hub at once.
+    Crowded,
 }
 
 impl Why {
@@ -58,12 +81,16 @@ impl Why {
             Self::Left => 4000,
             Self::SlowReader => 4001,
             Self::NotUnderstood => 4002,
+            Self::Refused => 4003,
+            Self::TakenOut => 4004,
+            Self::Replaced => 4005,
+            Self::Crowded => 4006,
         }
     }
 
     /// Whether what still waits for it should reach it first.
     pub fn after_the_rest(self) -> bool {
-        matches!(self, Self::Done | Self::Left)
+        matches!(self, Self::Done | Self::Left | Self::Refused)
     }
 }
 
@@ -74,41 +101,33 @@ impl Display for Why {
             Self::Left => "the other end left",
             Self::SlowReader => "too much waited for a reader",
             Self::NotUnderstood => "a message that an end may not send",
+            Self::Refused => "refused",
+            Self::TakenOut => "a key was taken out",
+            Self::Replaced => "connected again",
+            Self::Crowded => "too many callers at once",
         })
     }
 }
 
-/// What to keep of a connection for [`Joins::resume`], by a program that loses
-/// its memory while its connections last.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
-pub enum Standing<C> {
-    Waiting { ticket: String },
-    Joined { other: C, ended: bool },
-}
-
 impl<C> Default for Joins<C> {
     fn default() -> Self {
-        Self { waiting: BTreeMap::new(), joined: BTreeMap::new() }
+        Self { joined: BTreeMap::new() }
     }
 }
 
 impl<C: Copy + Ord> Joins<C> {
-    /// The second to come with a ticket is joined to the first.
-    pub fn arrive(&mut self, ticket: &str, connection: C) -> Vec<Act<C>> {
-        let Some(other) = self.waiting.remove(ticket) else {
-            self.waiting.insert(ticket.to_owned(), connection);
-            return Vec::new();
-        };
-        for (one, other) in [(connection, other), (other, connection)] {
+    /// Joins two, which are told so.
+    pub fn join(&mut self, one: C, other: C) -> Vec<Act<C>> {
+        for (one, other) in [(one, other), (other, one)] {
             self.joined.insert(one, Joined { other, untaken: 0, ended: false, resumed: false });
         }
-        vec![Act::Say(other, JOINED), Act::Say(connection, JOINED)]
+        [one, other].map(|one| Act::Say(one, JOINED.to_vec())).into()
     }
 
     pub fn message(&mut self, from: C, message: &[u8]) -> Vec<Act<C>> {
         let Some(sender) = self.joined.get_mut(&from) else {
-            // Of one just closed, whose last words were on their way, or of one that must wait.
-            return if self.forget_waiting(from) { vec![Act::Close(from, Why::NotUnderstood)] } else { Vec::new() };
+            // Of one just closed, whose last words were on their way.
+            return Vec::new();
         };
         let other = sender.other;
         let allowed = match Message::read(message) {
@@ -137,45 +156,21 @@ impl<C: Copy + Ord> Joins<C> {
         acts
     }
 
-    /// The connection is gone. One closed by [`Act::Close`] needs no telling.
-    pub fn left(&mut self, connection: C) -> Vec<Act<C>> {
-        self.forget_waiting(connection);
-        let Some(Joined { other, .. }) = self.joined.remove(&connection) else { return Vec::new() };
-        self.joined.remove(&other).map(|_| Act::Close(other, Why::Left)).into_iter().collect()
+    /// The connection is gone, or is to go. Gives the other one.
+    pub fn forget(&mut self, connection: C) -> Option<C> {
+        let other = self.joined.remove(&connection)?.other;
+        self.joined.remove(&other).map(|_| other)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty() && self.joined.is_empty()
+    /// The one it is joined to, and whether it has ended.
+    pub fn standing(&self, connection: C) -> Option<(C, bool)> {
+        self.joined.get(&connection).map(|joined| (joined.other, joined.ended))
     }
 
-    pub fn standing(&self, connection: C) -> Option<Standing<C>> {
-        if let Some(joined) = self.joined.get(&connection) {
-            return Some(Standing::Joined { other: joined.other, ended: joined.ended });
-        }
-        self.waiting.iter().find(|(_, waiting)| **waiting == connection).map(|(ticket, _)| Standing::Waiting { ticket: ticket.clone() })
-    }
-
-    /// Goes on with connections that outlived this program's memory. What
-    /// waited for them isn't counted, so up to twice [`LIMIT`] may wait.
-    pub fn resume(connections: impl IntoIterator<Item = (C, Standing<C>)>) -> Self {
-        let mut joins = Self::default();
-        for (connection, standing) in connections {
-            match standing {
-                Standing::Waiting { ticket } => {
-                    joins.waiting.insert(ticket, connection);
-                }
-                Standing::Joined { other, ended } => {
-                    joins.joined.insert(connection, Joined { other, untaken: 0, ended, resumed: true });
-                }
-            }
-        }
-        joins
-    }
-
-    fn forget_waiting(&mut self, connection: C) -> bool {
-        let before = self.waiting.len();
-        self.waiting.retain(|_, waiting| *waiting != connection);
-        self.waiting.len() != before
+    /// Goes on with one that outlived the program's memory. What waited for it
+    /// isn't counted, so up to twice [`LIMIT`] may wait.
+    pub fn resume(&mut self, connection: C, other: C, ended: bool) {
+        self.joined.insert(connection, Joined { other, untaken: 0, ended, resumed: true });
     }
 
     fn close(&mut self, one: C, other: C, why: Why) -> Vec<Act<C>> {
@@ -196,8 +191,7 @@ mod tests {
 
     fn joined() -> Joins<u8> {
         let mut joins = Joins::default();
-        assert_eq!(joins.arrive("t", 1), []);
-        assert_eq!(joins.arrive("t", 2), [Act::Say(1, JOINED), Act::Say(2, JOINED)]);
+        assert_eq!(joins.join(1, 2), [Act::Say(1, JOINED.to_vec()), Act::Say(2, JOINED.to_vec())]);
         joins
     }
 
@@ -265,7 +259,7 @@ mod tests {
                         assert_eq!(why, Why::Done);
                         done = true;
                     }
-                    Act::Say(..) => unreachable!("both are joined"),
+                    _ => unreachable!("both are joined"),
                 }
             }
             for program in &programs {
@@ -284,8 +278,7 @@ mod tests {
     #[test]
     fn what_goes_on_past_the_limit_closes_both_and_nobody_else() {
         let mut joins = joined();
-        joins.arrive("u", 3);
-        joins.arrive("u", 4);
+        joins.join(3, 4);
         let message = [&[0][..], &[7; MAX_DATA]].concat();
         let mut passed = 0;
         let acts = loop {
@@ -319,33 +312,20 @@ mod tests {
         let mut joins = joined();
         assert_eq!(joins.message(1, &[2]), [Act::Pass(2)]);
         assert_eq!(joins.message(1, DATA).len(), 2, "after its end");
-        let mut joins = Joins::default();
-        joins.arrive("t", 1);
-        assert_eq!(joins.message(1, DATA), [Act::Close(1, Why::NotUnderstood)], "before it is joined");
-        assert_eq!(joins.arrive("t", 2), [], "and it no longer waits");
-    }
-
-    #[test]
-    fn one_that_goes_takes_the_other_with_it() {
-        let mut joins = joined();
-        assert_eq!(joins.left(1), [Act::Close(2, Why::Left)]);
-        assert_eq!(joins.left(2), []);
-        joins.arrive("t", 3);
-        assert_eq!(joins.left(3), []);
-        assert_eq!(joins.arrive("t", 4), [], "nobody waits with that ticket");
     }
 
     #[test]
     fn a_program_that_forgot_goes_on() {
         let mut joins = joined();
-        joins.arrive("u", 3);
         joins.message(1, DATA);
         joins.message(1, &[2]);
-        let kept = [1, 2, 3].map(|connection| (connection, joins.standing(connection).expect("known")));
-        let mut joins = Joins::resume(kept);
+        let mut again = Joins::default();
+        for connection in [1, 2] {
+            let (other, ended) = joins.standing(connection).expect("joined");
+            again.resume(connection, other, ended);
+        }
         let taken = [&[1][..], &(cost(DATA) as u32).to_be_bytes()].concat();
-        assert_eq!(joins.message(2, &taken), [Act::Pass(1)], "it was sent before");
-        assert_eq!(joins.arrive("u", 4).len(), 2);
-        assert_eq!(joins.message(2, &[2]), [Act::Pass(1), Act::Close(2, Why::Done), Act::Close(1, Why::Done)]);
+        assert_eq!(again.message(2, &taken), [Act::Pass(1)], "it was sent before");
+        assert_eq!(again.message(2, &[2]), [Act::Pass(1), Act::Close(2, Why::Done), Act::Close(1, Why::Done)]);
     }
 }

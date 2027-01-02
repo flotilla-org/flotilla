@@ -30,13 +30,13 @@ pub struct Protection {
     pub readers: Readers,
 }
 
-/// The instances between the two ends that could read the stream.
+/// Who between the two ends could read the stream.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct Readers {
     #[serde(default)]
     pub known: Vec<Reader>,
-    /// Whether there are others besides. `None` is not known: an instance
-    /// cannot see past the first relay.
+    /// Whether there are others besides, such as a hub. `None` is not known: an
+    /// instance cannot see past the first relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<bool>,
 }
@@ -83,6 +83,8 @@ pub enum Carrier {
     /// A socket on this machine, or on Windows a named pipe.
     Local,
     Ssh,
+    /// A hub that both ends dialed, which passes their bytes on.
+    Hub,
     #[serde(untagged)]
     Other(String),
 }
@@ -125,6 +127,17 @@ impl Carried {
     pub fn ssh(host_key: HostKey) -> Self {
         Self { carrier: Carrier::Ssh, protection: LinkProtection { encrypted: true, host_key: Some(host_key) } }
     }
+
+    /// Each end's own way to the hub is encrypted, and the hub between them is
+    /// not kept from reading it.
+    pub fn hub() -> Self {
+        Self { carrier: Carrier::Hub, protection: LinkProtection { encrypted: false, host_key: None } }
+    }
+
+    /// Whether what carries it could read it, and is no instance that could be named.
+    pub fn read_by_carrier(&self) -> bool {
+        self.carrier == Carrier::Hub
+    }
 }
 
 impl Protection {
@@ -137,6 +150,7 @@ impl Protection {
             (0, _) | (_, None) => Source::Observed,
             (_, Some(first)) => Source::Told { by: first.clone() },
         };
+        let hub = carried.as_ref().is_some_and(Carried::read_by_carrier);
         let from = slice::from_ref(own).iter().chain(path);
         let (carrier, protection) = carried.map(|carried| (carried.carrier, carried.protection)).unzip();
         let links = from.zip(path).enumerate().map(|(index, (from, to))| Link {
@@ -152,7 +166,7 @@ impl Protection {
             end_to_end: Some(false),
             readers: Readers {
                 known: relays.iter().enumerate().map(|(index, relay)| Reader { instance: relay.clone(), source: told(index) }).collect(),
-                others: relays.is_empty().then_some(false),
+                others: if hub { Some(true) } else { relays.is_empty().then_some(false) },
             },
         }
     }
@@ -188,6 +202,7 @@ impl Display for Link {
         match &self.carrier {
             Some(Carrier::Local) => f.write_str("a socket on this machine")?,
             Some(Carrier::Ssh) => f.write_str("ssh")?,
+            Some(Carrier::Hub) => f.write_str("a hub")?,
             Some(Carrier::Other(other)) => f.write_str(other)?,
             None => f.write_str("carrier not known")?,
         }
@@ -222,7 +237,7 @@ impl Display for Protection {
         let known: Vec<_> = known.iter().map(|reader| format!("{} ({})", reader.instance.0, reader.source)).collect();
         match (known.is_empty(), others) {
             (true, Some(false)) => f.write_str("no instance between can read it"),
-            (true, Some(true)) => f.write_str("instances between can read it, not known which"),
+            (true, Some(true)) => f.write_str("something between can read it, such as a hub"),
             (true, None) => f.write_str("who between can read it is not known"),
             (false, Some(false)) => write!(f, "can be read by {}", known.join(", ")),
             (false, Some(true)) => write!(f, "can be read by {} and others", known.join(", ")),
@@ -287,6 +302,22 @@ mod tests {
             "a to b: ssh, encrypted, host key pinned (seen here); b to c: carrier not known, protection not known (told by b); \
              not encrypted end to end; can be read by b (seen here), others not known"
         );
+    }
+
+    // A hub is no instance, so it is never named, and never left to be guessed.
+    #[test]
+    fn a_hub_is_said_to_be_a_possible_reader() {
+        let own = instance("a");
+        for path in [vec![instance("b")], vec![instance("b"), instance("c")]] {
+            let protection = Protection::along(&own, &path, Some(Carried::hub()));
+            assert_eq!((protection.end_to_end, protection.readers.others), (Some(false), Some(true)));
+        }
+        let arriving = Protection::arriving(&own, &instance("b"), None, Some(Carried::hub()));
+        assert_eq!(
+            arriving.to_string(),
+            "a to b: a hub, not encrypted (seen here); not encrypted end to end; something between can read it, such as a hub"
+        );
+        assert_eq!(to_value(Carrier::Hub).expect("JSON"), json!("hub"));
     }
 
     // What a newer Tender says still reads: carriers, keys, sources and fields

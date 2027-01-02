@@ -1,8 +1,13 @@
 //! The hub, which joins two machines that can only dial out.
 //!
-//! [`Joins`] is its side: who waits, who is joined, and how much waits for a
-//! slow reader. [`Flow`] is the side of each end. Whoever uses them brings the
+//! [`Place`] is its side, for one fleet: whose keys are in, who is connected, who
+//! is joined, and how much waits for a slow reader. [`Hello`], [`Ask`],
+//! [`Answer`] and [`Flow`] are the side of a caller. Whoever uses them brings the
 //! connections, each of which carries whole binary messages in order.
+//!
+//! A caller greets the hub, each proves its key to the other, and the caller says
+//! what the connection is for. A home keeps one open and is told there of each
+//! caller that wants it; it dials a fresh one to take the stream.
 //!
 //! Nothing on the way says whether a reader keeps up, so each end says how much
 //! it has taken. An end stops sending while too much is untaken, and the hub
@@ -10,8 +15,16 @@
 
 mod flow;
 mod joins;
+mod log;
 mod message;
+mod place;
+mod settings;
+mod talk;
 
 pub use flow::{Flow, Received};
-pub use joins::{Act, Joins, Standing, Why};
+pub use joins::{Act, Why, unkept};
+pub use log::{Event, Role, Short};
 pub use message::{JOINED, LIMIT, MAX_DATA, NotUnderstood, cost};
+pub use place::{MAX_EACH, MAX_GREETING, Place, Standing};
+pub use settings::{Settings, Vouched};
+pub use talk::{Answer, Ask, HEARD, Hello, MAX_KEYS, MAX_WATCHED, Refused, Row, STILL_THERE, Tell};

@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub mod api;
+pub mod hub;
 pub mod paths;
 pub mod protection;
 pub mod reason;

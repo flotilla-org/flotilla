@@ -105,6 +105,11 @@ pub enum NoStream {
     Unreachable { detail: String },
     /// It was, and the machine is not connected to it.
     NotConnected,
+    /// It was, and it does not know this program's key, or no longer does.
+    /// Trying again is no remedy until someone approves the key.
+    NotApproved,
+    /// It was, and this key or its fleet has as many connections as it may.
+    TooMany,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
@@ -122,6 +127,8 @@ impl Display for NoStream {
         match self {
             Self::Unreachable { detail } => write!(f, "the way to it can't be reached ({detail})"),
             Self::NotConnected => f.write_str("it isn't connected"),
+            Self::NotApproved => f.write_str("the hub on the way to it hasn't approved this device's key"),
+            Self::TooMany => f.write_str("there are too many connections through the hub on the way to it"),
         }
     }
 }
