@@ -210,7 +210,7 @@ fn standing_refusals(reads: &dyn LifecycleReads, needed: &NeededClone) -> Result
     // Only a vessel's own clone is made from no clone of its host.
     launches.retain(|launch| matches!(&launch.spec, CheckoutSpec::FreshClone(clone) if clone.source_clone_ref.is_none()));
     let refused = |reading: &LifecycleReading| match reading {
-        LifecycleReading::GaveUp { cause } if clone_records::access_refused(cause) => Some(cause.clone()),
+        LifecycleReading::GaveUp { cause, .. } if clone_records::access_refused(cause) => Some(cause.clone()),
         _ => None,
     };
     launches.retain(|launch| {

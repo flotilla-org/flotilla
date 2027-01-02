@@ -269,7 +269,7 @@ impl World {
     /// vessel's end to release it.
     fn failed(&self, name: &str) -> Option<String> {
         match self.reading(name) {
-            Some(LifecycleReading::Exhausted { cause }) => Some(cause),
+            Some(LifecycleReading::Exhausted { cause, .. }) => Some(cause),
             _ => None,
         }
     }
@@ -800,7 +800,7 @@ fn an_unadopted_backing_is_retried_and_other_failures_are_not(tc: hegel::TestCas
             LifecycleReading::Retrying { failures: 1, cause, .. } if retry => {
                 assert!(cause.contains(&format!("adoption failed; backing retained for retry: {diagnostic}")), "{cause}")
             }
-            LifecycleReading::Exhausted { cause } if !retry => assert!(cause.contains(&diagnostic), "{cause}"),
+            LifecycleReading::Exhausted { cause, .. } if !retry => assert!(cause.contains(&diagnostic), "{cause}"),
             other => panic!("retry {retry}: {other:?}"),
         }
         assert!(world.provider.asked().destroyed.is_empty(), "a failed adoption keeps its backing");

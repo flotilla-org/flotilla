@@ -212,7 +212,7 @@ impl World {
 
     fn gave_up(&self, name: &str) -> Option<String> {
         match self.reading(name) {
-            Some(LifecycleReading::GaveUp { cause }) => Some(cause),
+            Some(LifecycleReading::GaveUp { cause, .. }) => Some(cause),
             _ => None,
         }
     }

@@ -4,11 +4,12 @@ use flotilla_resources::attentions::{Sender, Subject};
 use tracing::Instrument;
 
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_resources::convoy::engine::{deciding, note_with, ConvoyEnder, EngineConvoyPath};
+use flotilla_resources::convoy::engine::{deciding, note_with, ConvoyEnder, EngineConvoyPath, RelaunchCause};
 use flotilla_resources::convoy_address::convoy_address;
 use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_resources::convoy_reads::{self, ConvoyRead};
 use flotilla_resources::convoy_records::ConvoyNotes;
+use flotilla_resources::relaunches::WorkLaunches;
 use flotilla_resources::ResumeIntent;
 use flotilla_resources::{
     agent_activity::AgentActivityView,
@@ -874,6 +875,7 @@ impl CrewService {
         let crew_work = convoy.crew.get(&context.vessel);
         let launches = self.lifecycle_reads.vessels()?.of_convoy(convoy.name())?;
         let room_waits = flotilla_resources::vessel_records::room_waits(self.lifecycle_reads.as_ref(), convoy, &launches)?;
+        let trying = flotilla_resources::relaunches::trying_again(self.lifecycle_reads.as_ref(), convoy, &launches)?;
         let loss_reason =
             self.lifecycle_reads.vessels()?.find(&context.vessel_ref)?.and_then(|launch| vessel_ending(&launch)).map(|(_, reason)| reason);
         let mut members = task
@@ -907,13 +909,18 @@ impl CrewService {
                     .kind(if matches!(process.source, CrewSource::Agent { .. }) { "agent" } else { "tool" }.to_string())
                     .state(state.to_string())
                     .maybe_reason(
-                        member_loss
-                            .map(|reason| {
-                                if reason.starts_with("lost, recoverable") {
-                                    reason.clone()
-                                } else {
-                                    format!("lost, recoverable: {reason}")
-                                }
+                        trying
+                            .get(&context.vessel)
+                            .filter(|_| !settled)
+                            .cloned()
+                            .or_else(|| {
+                                member_loss.map(|reason| {
+                                    if reason.starts_with("lost, recoverable") {
+                                        reason.clone()
+                                    } else {
+                                        format!("lost, recoverable: {reason}")
+                                    }
+                                })
                             })
                             .or_else(|| session.and_then(CrewSession::attention_reason))
                             .or_else(|| room_waits.get(&context.vessel).cloned()),
@@ -932,7 +939,7 @@ impl CrewService {
             let vessel = member.vessel.clone().expect("another vessel's member names its vessel");
             let work = convoy.seat(&vessel, &member.role);
             let waiting_for = convoy.notes.waiting_for(&vessel, &member.role);
-            let reason = room_waits.get(&vessel).cloned();
+            let reason = trying.get(&vessel).or_else(|| room_waits.get(&vessel)).cloned();
             CrewListMember::builder()
                 .role(member.role)
                 .kind(if member.is_agent { "agent" } else { "tool" }.to_string())
@@ -2173,6 +2180,13 @@ impl CrewService {
         intent: ResumeIntent,
     ) -> Result<ConvoyResumeOutcome, String> {
         let selected = off_frame(|| self.resume_selection(name, target)).await?;
+        if !selected.convoy.crew_claim_is_settled(&selected.vessel, &selected.role) {
+            let launches = self.lifecycle_reads.vessels()?.of_convoy(name)?;
+            let work = WorkLaunches::of_convoy(&selected.convoy, &selected.vessel, &launches);
+            if work.spent() {
+                return off_frame(|| self.resume_lost_work(namespace, name, &selected, &work, prompt, attribution)).await;
+            }
+        }
         if attribution.invocation.is_some()
             && off_frame(|| self.resume_already_sent(namespace, name, &selected, &attribution, intent)).await?
         {
@@ -2195,6 +2209,31 @@ impl CrewService {
             ConvoyResumeOutcome::Queued { displaced, .. } => ConvoyResumeOutcome::Queued { displaced, waiting },
             other => other,
         })
+    }
+
+    /// Has the selected crew, no more of whose vessels are asked for, given another with the count
+    /// afresh: `prompt` waits in the crew member's inbox for the session that comes. The stall judge
+    /// ends the stall the limit made.
+    async fn resume_lost_work(
+        &self,
+        namespace: &str,
+        name: &str,
+        selected: &ResumeSelection,
+        launches: &WorkLaunches,
+        prompt: &str,
+        attribution: MessageAttribution,
+    ) -> Result<ConvoyResumeOutcome, String> {
+        let ResumeSelection { convoy, vessel, .. } = selected;
+        let engine = self.deciding(convoy)?;
+        // Sent first: the same invocation again sends the same message, and finishes what follows.
+        let key = attribution.resume_key();
+        let intent = self.supervisor_intent(namespace, selected, name, attribution, prompt).await?;
+        let message = intent_record_name(&intent, &key);
+        self.publish_message_intent(namespace, &message, &intent).await?;
+        for _ in 0..launches.until_replaced() {
+            engine.relaunch(&convoy.launch, std::slice::from_ref(vessel), RelaunchCause::Resume, prompt, None, &[]).await?;
+        }
+        Ok(ConvoyResumeOutcome::Queued { displaced: None, waiting: Some("its crew is given another vessel".to_owned()) })
     }
 
     /// The convoy and the one crew member a resume addresses, or why there is none.
@@ -2769,7 +2808,9 @@ impl CrewService {
             // Missing backing alone is not an observed loss: the resume path stays open
             // until reconciliation records its cause.
             match environment.reading {
-                LifecycleReading::Failed { reason: cause } | LifecycleReading::GaveUp { cause } | LifecycleReading::Exhausted { cause } => {
+                LifecycleReading::Failed { reason: cause }
+                | LifecycleReading::GaveUp { cause, .. }
+                | LifecycleReading::Exhausted { cause, .. } => {
                     return Err(format!("vessel `{vessel}` failed provisioning and cannot be resumed: {cause}"));
                 }
                 reading @ (LifecycleReading::Lost { .. } | LifecycleReading::Released) => {
@@ -3347,7 +3388,7 @@ mod vessel_ending_tests {
         }
         assert_eq!(
             vessel_ending(&read(&pending, &retrying)),
-            Some((LifecycleReading::GaveUp { cause: "provider refused".into() }, "provider refused".into()))
+            Some((LifecycleReading::GaveUp { cause: "provider refused".into(), may_pass: false }, "provider refused".into()))
         );
         fixture.step(&vessel, VesselStep::Released);
         assert_eq!(vessel_ending(&read(&fixture, &vessel)), Some((LifecycleReading::Released, "released".into())));

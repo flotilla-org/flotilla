@@ -1,23 +1,26 @@
-//! A standing convoy's crew relaunched in place (#4957): which vessel launch of a work serves the
-//! convoy's current crew launch.
+//! A convoy's crew relaunched in place (#4957): which vessel launch of a work serves the convoy's
+//! current crew launch.
 //!
 //! A standing role keeps one convoy. A roll, or a failure once its backoff has passed, relaunches
-//! the crew inside it: the convoy's `Relaunch` edge counts each relaunched seat's relaunches, and
+//! the crew inside it, and so does a resume of any convoy's crew whose vessels were lost up to
+//! [`LOST_LAUNCH_LIMIT`]: the convoy's `Relaunch` edge counts each relaunched seat's relaunches, and
 //! the work's next vessel launch is requested in place of its current one. The convoy records only
 //! that count; which vessel launch serves which crew launch is read from the work's vessel launches
 //! at every home, in the order they were requested:
 //! - a launch that ended Lost is replaced within the same crew launch (the vessel requester's own
 //!   retry, with its backoff), so it moves the count on by nothing;
+//! - [`LOST_LAUNCH_LIMIT`] launches lost in a row close a crew launch: no more are requested for it,
+//!   and the count starts afresh in the next;
 //! - every other launch that ended (failed, gave up, released) closed a crew launch, so the next
 //!   vessel launch serves the next crew launch.
 //!
 //! So a work's newest vessel launch serves crew launch `1 + closed`, where `closed` counts the
-//! launches before it that ended other than Lost. With `relaunches` counted on the convoy, the
+//! crew launches closed before it. With `relaunches` counted on the convoy, the
 //! current crew launch is `relaunches + 1`: a newest launch serving an earlier one is stale, and is
 //! released (when live) and replaced; one serving the current crew launch is kept, or, once it
 //! failed, waits for the standing role to relaunch it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
@@ -31,6 +34,10 @@ use crate::{
     vessel_records::VesselRecord,
     CheckoutSpec,
 };
+
+/// How many launches of a work may be lost in a row before no more are requested: a work whose
+/// every launch is lost is not chased for ever.
+pub const LOST_LAUNCH_LIMIT: u32 = 5;
 
 /// The name a work's crew launch `number` is told by: `<work>#<number>`.
 pub fn launch_name(work: &str, number: u32) -> String {
@@ -46,6 +53,8 @@ pub struct WorkLaunches {
     pub newest: Option<VesselRecord>,
     /// The crew launch the newest serves; 1 when there is none.
     pub serving: u32,
+    /// The launches lost in a row up to the newest, all serving its crew launch.
+    pub lost: u32,
 }
 
 impl WorkLaunches {
@@ -54,9 +63,33 @@ impl WorkLaunches {
     pub fn of(work: &str, launches: &[VesselRecord], relaunches: u32) -> WorkLaunches {
         let mut own: Vec<&VesselRecord> = launches.iter().filter(|launch| launch.work() == work).collect();
         own.sort_by_key(|launch| (launch.requested_at, launch.launch_number(), launch.home.clone()));
-        let closed = own.iter().rev().skip(1).filter(|launch| closes(launch)).count();
-        let serving = u32::try_from(closed).unwrap_or(u32::MAX).saturating_add(1);
-        WorkLaunches { relaunches, newest: own.last().map(|launch| (*launch).clone()), serving }
+        let (mut serving, mut lost, mut closed) = (1u32, 0, false);
+        for launch in &own {
+            if closed {
+                (serving, lost) = (serving.saturating_add(1), 0);
+            }
+            lost = if matches!(launch.reading, LifecycleReading::Lost { .. }) { lost + 1 } else { 0 };
+            closed = closes(launch) || lost == LOST_LAUNCH_LIMIT;
+        }
+        WorkLaunches { relaunches, newest: own.last().map(|launch| (*launch).clone()), serving, lost }
+    }
+
+    /// Work `work` of `convoy`, with its launches among `launches`, which may be any convoy's.
+    pub fn of_convoy(convoy: &ConvoyRead, work: &str, launches: &[VesselRecord]) -> WorkLaunches {
+        let own = |launch: &&VesselRecord| launch.convoy == convoy.name() && launch.convoy_home == convoy.launch.home;
+        let own: Vec<VesselRecord> = launches.iter().filter(own).cloned().collect();
+        WorkLaunches::of(work, &own, convoy.launch.relaunches(work))
+    }
+
+    /// Whether the current crew launch lost as many vessels in a row as it may: no more are
+    /// requested for it until it is relaunched.
+    pub fn spent(&self) -> bool {
+        self.lost >= LOST_LAUNCH_LIMIT && !self.stale()
+    }
+
+    /// The relaunches after which the newest vessel launch serves an earlier crew launch.
+    pub fn until_replaced(&self) -> u32 {
+        self.serving.saturating_sub(self.relaunches)
     }
 
     /// The crew launch the convoy wants running: `relaunches + 1`.
@@ -75,7 +108,7 @@ impl WorkLaunches {
     pub fn failed(&self) -> Option<(DateTime<Utc>, String)> {
         let newest = self.newest.as_ref().filter(|_| !self.stale())?;
         match &newest.reading {
-            LifecycleReading::Failed { reason } | LifecycleReading::GaveUp { cause: reason } => Some((newest.since, reason.clone())),
+            LifecycleReading::Failed { reason } | LifecycleReading::GaveUp { cause: reason, .. } => Some((newest.since, reason.clone())),
             _ => None,
         }
     }
@@ -185,6 +218,64 @@ pub fn losses_before(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Resul
     }
     losses.reverse();
     Ok(losses)
+}
+
+/// Why each work of `convoy` whose vessel was lost or could not be made is being given another, by
+/// work, from the convoy's `launches`: none once its vessel is up, nor once no more are asked for.
+pub fn trying_again(
+    reads: &dyn LifecycleReads,
+    convoy: &ConvoyRead,
+    launches: &[VesselRecord],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut waits = BTreeMap::new();
+    for requirement in &convoy.workflow().vessels {
+        let work = WorkLaunches::of_convoy(convoy, &requirement.name, launches);
+        let Some(newest) = work.newest.as_ref().filter(|newest| !newest.reading.is_ready()) else { continue };
+        if work.stale() || work.spent() || convoy.work.get(&requirement.name).is_some_and(|work| work.phase.is_terminal()) {
+            continue;
+        }
+        let why = match &newest.reading {
+            LifecycleReading::Lost { .. } => loss_of(reads, newest)?,
+            reading if reading.ended() => None,
+            _ => {
+                let retried = reads.environments()?.held(&newest.name)?.into_iter().find_map(|environment| match environment.reading {
+                    LifecycleReading::Retrying { cause, .. } if environment.home == newest.home => Some(cause),
+                    _ => None,
+                });
+                match retried {
+                    Some(cause) => Some(VesselLoss { at: newest.since, reason: Some(cause) }),
+                    None => losses_before(reads, newest)?.pop(),
+                }
+            }
+        };
+        if let Some(loss) = why {
+            let reason = loss.reason.unwrap_or_else(|| "its vessel was lost".to_owned());
+            waits.insert(requirement.name.clone(), format!("trying again: {reason}"));
+        }
+    }
+    Ok(waits)
+}
+
+/// Each work of `convoy` still open that lost as many vessels in a row as it may
+/// ([`WorkLaunches::spent`]), from the convoy's `launches`: when the last was lost, and why no more are asked for.
+pub fn given_up(
+    reads: &dyn LifecycleReads,
+    convoy: &ConvoyRead,
+    launches: &[VesselRecord],
+) -> Result<BTreeMap<String, VesselLoss>, String> {
+    let mut spent = BTreeMap::new();
+    for requirement in &convoy.workflow().vessels {
+        let work = WorkLaunches::of_convoy(convoy, &requirement.name, launches);
+        if convoy.work.get(&requirement.name).is_some_and(|work| work.phase.is_terminal()) {
+            continue;
+        }
+        let Some(newest) = work.newest.as_ref().filter(|_| work.spent()) else { continue };
+        let Some(loss) = loss_of(reads, newest)? else { continue };
+        let why = loss.reason.unwrap_or_else(|| "nothing says why".to_owned());
+        let reason = format!("Its last {} vessels were lost or could not be made, and no more are asked for. The last: {why}", work.lost);
+        spent.insert(requirement.name.clone(), VesselLoss { at: loss.at, reason: Some(reason) });
+    }
+    Ok(spent)
 }
 
 /// Every launch, at any home, of the work `launch` is of.
@@ -368,6 +459,30 @@ mod tests {
         LifecycleReading::Lost { reason: None }
     }
 
+    // #6197: as many lost in a row as may be close their crew launch: nothing more is due until a
+    // relaunch, and then the count starts afresh.
+    #[test]
+    fn launches_lost_up_to_the_limit_close_their_crew_launch() {
+        let lost = |n: u32| (1..=n).map(|n| launch("kiwi", n.into(), n.into(), lost())).collect::<Vec<_>>();
+        let limit = LOST_LAUNCH_LIMIT;
+        assert!(!WorkLaunches::of("w", &lost(limit - 1), 0).spent());
+        let spent = WorkLaunches::of("w", &lost(limit), 0);
+        assert!(spent.spent() && !spent.stale());
+        assert_eq!(spent.until_replaced(), 1);
+        let again = WorkLaunches::of("w", &lost(limit), 1);
+        assert!(again.stale() && !again.spent(), "relaunched: the next launch is due");
+        let after = WorkLaunches::of("w", &lost(limit + 1), 1);
+        assert_eq!((after.serving, after.lost, after.stale(), after.spent()), (2, 1, false, false));
+        assert!(WorkLaunches::of("w", &lost(2 * limit), 1).spent(), "and spent again");
+
+        // A launch released under it closed a crew launch no relaunch was counted for.
+        let mut released = vec![launch("kiwi", 1, 0, LifecycleReading::Released)];
+        released.extend((2..=limit + 1).map(|n| launch("kiwi", n.into(), n.into(), LifecycleReading::Lost { reason: None })));
+        let spent = WorkLaunches::of("w", &released, 0);
+        assert!(spent.spent());
+        assert!(WorkLaunches::of("w", &released, spent.until_replaced()).stale());
+    }
+
     // Behaviour: a work's newest vessel launch serves the crew launch after those its earlier
     // launches closed; a lost launch closes none, since its replacement serves the same crew
     // launch. Its order is by request time, whichever home holds it.
@@ -422,7 +537,7 @@ mod tests {
         let held = vec![launch("kiwi", 1, 0, failed())];
         assert_eq!(WorkLaunches::of("w", &held, 0).failed(), Some((at(1), "boom".into())));
         assert_eq!(WorkLaunches::of("w", &held, 1).failed(), None, "relaunched: the next launch is due");
-        let gave_up = vec![launch("kiwi", 1, 0, LifecycleReading::GaveUp { cause: "no room".into() })];
+        let gave_up = vec![launch("kiwi", 1, 0, LifecycleReading::GaveUp { cause: "no room".into(), may_pass: false })];
         assert_eq!(WorkLaunches::of("w", &gave_up, 0).failed(), Some((at(1), "no room".into())));
         assert_eq!(WorkLaunches::of("w", &[launch("kiwi", 1, 0, lost())], 0).failed(), None);
     }

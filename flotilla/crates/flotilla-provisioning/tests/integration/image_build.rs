@@ -62,7 +62,7 @@ fn calls(builder: &Builder) -> usize {
 
 fn cause(reading: &LifecycleReading) -> &str {
     match reading {
-        LifecycleReading::GaveUp { cause } => cause,
+        LifecycleReading::GaveUp { cause, .. } => cause,
         other => panic!("not given up: {other:?}"),
     }
 }

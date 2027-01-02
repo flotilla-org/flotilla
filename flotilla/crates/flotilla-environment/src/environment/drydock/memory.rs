@@ -146,11 +146,12 @@ impl ProviderApi for MemoryApi {
         // Drydock refuses a prepare while the instance is not ready, with its reason.
         match &self.declaration.lock().expect("declaration").readiness {
             Readiness::Ready => {}
-            Readiness::MissingTool { reason }
-            | Readiness::MissingCredential { reason }
-            | Readiness::VersionMismatch { reason }
-            | Readiness::Unknown { reason }
-            | Readiness::ParentNotReady { reason, .. } => return Err(ApiError::NotReady(reason.clone())),
+            Readiness::MissingTool { reason } | Readiness::MissingCredential { reason } | Readiness::VersionMismatch { reason } => {
+                return Err(ApiError::NotReady(reason.clone()))
+            }
+            Readiness::Unknown { reason } | Readiness::ParentNotReady { reason, .. } => {
+                return Err(ApiError::protocol(ProtocolErrorKind::Unavailable, "not ready", reason.clone()))
+            }
         }
         Ok(Prepared {
             provider: provider.into(),

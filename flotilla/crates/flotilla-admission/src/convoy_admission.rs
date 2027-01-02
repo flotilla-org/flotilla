@@ -3617,7 +3617,7 @@ impl AdmissionReadContext<'_> {
                         .get(&flotilla_resources::host_direct_environment_name(target_host.reference.as_str()))
                         .filter(|_| host_clones)
                     {
-                        let LifecycleReading::GaveUp { cause } = &clone.reading else { unreachable!("a refused clone gave up") };
+                        let LifecycleReading::GaveUp { cause, .. } = &clone.reading else { unreachable!("a refused clone gave up") };
                         return Err(format!(
                             "{}; `flotilla reconcile clone {}` there tries it again",
                             clone_records::gave_up(&clone.name, &clone.spec.url, &target_host.display_name, cause),
