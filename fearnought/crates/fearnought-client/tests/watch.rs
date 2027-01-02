@@ -745,17 +745,15 @@ fn a_sessions_refusal_is_asked_again_by_its_code_and_says_why() {
 }
 
 #[test]
-fn a_page_refused_as_renumbered_starts_the_session_over_from_a_snapshot() {
+fn a_page_refused_as_renumbered_says_why_and_starts_nothing_over() {
     let (_dir, endpoint, served) = flotillad(vec![Answer::Whole], 100);
     let mut watcher = Watcher::open(&endpoint, session());
     watcher.until("its end", |seen| seen.iter().any(is_finished));
     // As the first `seq` it had while it ran.
     watcher.watch.older(1000, 10, Duration::ZERO);
-    watcher.until("its end again", |seen| seen.iter().filter(|u| is_finished(u)).count() == 2);
-    assert!(watcher.seen.contains(&Update::Page(Err(SAID.into()))));
-    assert!(watcher.hellos()[1].snapshot.is_some());
+    watcher.until("its refusal", |seen| seen.last() == Some(&Update::Page(Err(SAID.into()))));
     thread::sleep(AGAIN);
-    assert_eq!(*served.queries.lock().unwrap(), ["", "before=1000", ""]);
+    assert_eq!(*served.queries.lock().unwrap(), ["", "before=1000"]);
 }
 
 #[test]
@@ -768,7 +766,7 @@ fn an_ended_sessions_newest_page_and_tail_come_from_its_stream() {
     assert_eq!((seqs(&page), page.earlier_items), ((1..=6).collect(), 0), "more than a snapshot holds");
     let mut tail = Tail::open(&endpoint, session(), 10).unwrap();
     assert_eq!(tail.next(None).unwrap(), Step::Opened);
-    assert_eq!(tail.next(None).unwrap(), Step::Finished { cut_short: false });
+    assert_eq!(tail.next(None).unwrap(), Step::Finished);
     assert!(tail.finished());
     assert!(!served.queries.lock().unwrap().iter().any(|query| query.starts_with("before=9")));
     let (_dir, endpoint, _) = flotillad(vec![Answer::Refused(500, "not_saved")], 100);

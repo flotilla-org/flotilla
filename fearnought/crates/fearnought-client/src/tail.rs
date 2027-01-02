@@ -30,11 +30,8 @@ pub enum Step {
     Opened,
     /// Dropped or refused for now, and why; it connects again by itself.
     Lost(String),
-    /// The session has ended, and nothing more comes. With `cut_short`, its end
-    /// wasn't kept.
-    Finished {
-        cut_short: bool,
-    },
+    /// The session has ended, and nothing more comes.
+    Finished,
     /// The deadline passed.
     TimedOut,
 }
@@ -103,9 +100,9 @@ impl Tail {
                 Some(Update::Connection(Connection::Open)) => return Ok(Step::Opened),
                 Some(Update::Connection(Connection::Retrying { why, .. })) => return Ok(Step::Lost(why)),
                 Some(Update::Connection(Connection::Failed(why))) => return Err(why),
-                Some(Update::Connection(Connection::Finished { cut_short })) => {
+                Some(Update::Connection(Connection::Finished { .. })) => {
                     self.finished = true;
-                    return Ok(Step::Finished { cut_short });
+                    return Ok(Step::Finished);
                 }
                 Some(Update::Page(_)) => {}
             }

@@ -213,8 +213,9 @@ pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
             _ => drop(last.insert(crew.address(), crew)),
         }
     }
+    let unlisted = last.is_empty();
     let ended: Vec<Crew> = last.into_values().filter(|crew| crew.ended.is_some()).collect();
-    if ended.is_empty() && segments(reference).last().is_some_and(|(kind, _)| kind == "session") {
+    if unlisted && segments(reference).last().is_some_and(|(kind, _)| kind == "session") {
         return Ok(vec![Crew::read(&Row::new(), &addressed(reference))]
             .into_iter()
             .map(|crew| Crew { ended: Some(reference.to_owned()), ..crew })

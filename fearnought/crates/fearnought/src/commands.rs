@@ -725,7 +725,7 @@ fn until<T>(
                 eprintln!("fearnought: lost its server, and trying again: {}", clean(&why));
             }
             Step::Lost(_) => {}
-            Step::TimedOut | Step::Finished { .. } => return Ok(None),
+            Step::TimedOut | Step::Finished => return Ok(None),
         }
     }
 }

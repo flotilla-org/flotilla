@@ -198,15 +198,14 @@ impl Endpoint {
         let (sender, updates) = mpsc::channel();
         let sink = Sink { sender, woken: Arc::new(AtomicBool::new(false)), wake, pending: Arc::default(), taken: Arc::default() };
         let (stop, stopped) = oneshot::channel();
-        let again = Arc::new(Again::default());
-        let follow = follow(self.0.client.clone(), subject.clone(), after, sink.clone(), again.clone());
+        let follow = follow(self.0.client.clone(), subject.clone(), after, sink.clone());
         self.0.runtime.spawn(async move {
             tokio::select! {
                 _ = stopped => {}
                 _ = follow => {}
             }
         });
-        Watch { endpoint: self.clone(), subject, updates, sink, again, _stop: stop }
+        Watch { endpoint: self.clone(), subject, updates, sink, _stop: stop }
     }
 
     /// Whether both share one client and thread.
@@ -411,7 +410,6 @@ pub struct Watch {
     subject: Subject,
     updates: mpsc::Receiver<Update>,
     sink: Sink,
-    again: Arc<Again>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -445,40 +443,12 @@ impl Watch {
     /// Asks, after `delay`, for up to `limit` completed items before `seq`;
     /// the answer comes as an [`Update::Page`].
     pub fn older(&self, before: u64, limit: u32, delay: Duration) {
-        let (client, sink, again) = (self.endpoint.0.client.clone(), self.sink.clone(), self.again.clone());
+        let (client, sink) = (self.endpoint.0.client.clone(), self.sink.clone());
         let url = self.subject.url(&format!("before={before}&limit={limit}"));
         self.endpoint.0.runtime.spawn(async move {
             sleep(delay).await;
-            let page = page(&client, url).await;
-            if page.as_ref().is_err_and(|refused| refused.code.as_deref() == Some(RENUMBERED)) {
-                again.ask();
-            }
-            sink.send(Update::Page(page.map_err(|refused| refused.why)));
+            sink.send(Update::Page(page(&client, url).await.map_err(|refused| refused.why)));
         });
-    }
-}
-
-/// A Fearnought crew's events are numbered otherwise once it has ended, so what
-/// was read while it ran has no older pages.
-const RENUMBERED: &str = "renumbered";
-
-/// Whether a watch is to start over from a snapshot once its stream has ended.
-#[derive(Default)]
-struct Again {
-    asked: AtomicBool,
-    changed: Notify,
-}
-
-impl Again {
-    fn ask(&self) {
-        self.asked.store(true, Ordering::Release);
-        self.changed.notify_one();
-    }
-
-    async fn asked(&self) {
-        while !self.asked.load(Ordering::Acquire) {
-            self.changed.notified().await;
-        }
     }
 }
 
@@ -519,19 +489,17 @@ impl Sink {
 /// The stream, connected again after each drop: `?after=` the last `seq`
 /// read, so nothing repeats unless the producer re-snapshots. Only a session's
 /// has an end.
-async fn follow(client: Arc<ReqwestHttpClient>, subject: Subject, after: Option<u64>, sink: Sink, again: Arc<Again>) {
+async fn follow(client: Arc<ReqwestHttpClient>, subject: Subject, after: Option<u64>, sink: Sink) {
     let mut last = after;
     let (mut attempt, mut read) = (0, false);
     loop {
         let mut opened = None;
-        let ended = stream(&client, &subject, &mut last, &mut opened, &sink, &again).await;
+        let ended = stream(&client, &subject, &mut last, &mut opened, &sink).await;
         read |= opened.is_some();
         let why = match ended {
             Ok(cut_short) if subject.is_session() => {
                 sink.send(Update::Connection(Connection::Finished { cut_short }));
-                again.asked().await;
-                (last, attempt) = (None, 0);
-                continue;
+                return;
             }
             Ok(_) => "the stream ended".to_owned(),
             Err(Refusal::Retry(why)) => why,
@@ -575,7 +543,6 @@ async fn stream(
     last: &mut Option<u64>,
     opened: &mut Option<Instant>,
     sink: &Sink,
-    again: &Again,
 ) -> Result<bool, Refusal> {
     let query = last.map(|seq| format!("after={seq}")).unwrap_or_default();
     let mut request = Request::new(Method::GET, subject.url(&query));
@@ -591,7 +558,7 @@ async fn stream(
     let mut body = response.into_body();
     if !status.is_success() {
         let mut bytes = vec![];
-        while let Some(chunk) = body.chunk().await.ok().flatten().filter(|_| bytes.len() < MOST_REASON) {
+        while let Some(chunk) = body.chunk().await.ok().flatten() {
             bytes.extend_from_slice(&chunk);
         }
         let Refused { code, why } = Refused::new(status, &bytes);
@@ -626,9 +593,6 @@ async fn stream(
                 Event::Hello(hello) => {
                     resumed = Some(hello.snapshot.is_none() && last.is_some());
                     *opened = Some(Instant::now());
-                    if hello.snapshot.is_some() {
-                        again.asked.store(false, Ordering::Release);
-                    }
                     sink.send(Update::Hello(hello));
                     sink.send(Update::Connection(Connection::Open));
                 }
@@ -664,9 +628,6 @@ fn type_of(event: &Event) -> String {
 async fn page(client: &ReqwestHttpClient, url: Url) -> Result<Page, Refused> {
     decoded(client, url).await
 }
-
-/// The most read of an error body.
-const MOST_REASON: usize = 64 * 1024;
 
 /// Why a producer gave nothing, for the person asking.
 struct Refused {

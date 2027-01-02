@@ -386,6 +386,8 @@ async fn fearnoughts_client_follows_a_terminal_crew_to_its_end_and_reads_it_afte
     crew.writes(&daemon, &turn(20));
     let last = live.until(ends("answer-20")).await;
     assert_eq!(texts(&items(&events(&last))), said(20..21));
+    let (code, _, why) = fearnought(&door, &["send", crew.address.as_str(), "More."]).await;
+    assert!(code != Some(0) && !why.contains("finished"), "it runs in a terminal still: {why}");
 
     assert!(daemon.end_crew(&convoy, "coder"));
     live.until(finished).await;

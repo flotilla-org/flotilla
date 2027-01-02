@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     crew_away_from_home::away,
-    crew_conversations::{address, events, fearnought, finished, page, refused, turn, Crew, Door, Followed, Viewer},
+    crew_conversations::{address, fearnought, finished, page, refused, turn, Crew, Door, Followed, Viewer},
     dummy_accounts::declare,
     fearnought::{ask, probe, steer, Fed},
     given_once::prompts,
@@ -322,19 +322,18 @@ async fn a_finished_fearnought_crew_is_read_from_its_harnesss_transcript() {
     daemon.wait_logged("agent_session", &fed.session, "Ended").await;
     let (read, broke) = Viewer::open(&door, &crew, "").await.rest().await;
     let answers: Vec<String> = said(&read).into_iter().map(|(_, text)| text).collect();
-    assert_eq!((answers.clone(), broke), (["Prompt 0.", "Answer 0.", "Prompt 1.", "Answer 1."].map(str::to_owned).into(), None));
+    assert_eq!((answers, broke), (["Prompt 0.", "Answer 0.", "Prompt 1.", "Answer 1."].map(str::to_owned).into(), None));
     let back = Viewer::open(&door, &crew, &format!("?after={live}")).await;
     assert!(back.snapshot.is_some(), "it starts over");
     let (status, why) = refused(&door, crew.as_str(), &format!("?before={live}")).await;
     assert_eq!((status, why.contains("\"renumbered\"")), (StatusCode::INTERNAL_SERVER_ERROR, true), "{why}");
     assert!(why.contains("Open its conversation again"), "{why}");
 
-    // Fearnought's client, which followed it to its end, opens it again itself when it reads back.
+    // Fearnought's client followed it to its end, and is told why it can't read back from there.
     followed.until(finished).await;
     followed.watch.older(live, 50, Duration::ZERO);
-    let again = followed.until(finished).await;
-    assert!(again.iter().any(|update| matches!(update, Update::Hello(hello) if hello.snapshot.is_some())), "{again:?}");
-    assert_eq!(said(&events(&again)).into_iter().map(|(_, text)| text).collect::<Vec<_>>(), answers);
+    let back = followed.until(|update| matches!(update, Update::Page(_))).await;
+    assert!(matches!(&back[..], [Update::Page(Err(why))] if why.contains("Open its conversation again")), "{back:?}");
     let (code, page, why) = fearnought(&door, &["read", &fed.convoy]).await;
     assert!(code == Some(0) && page.contains("Answer 1."), "{page}{why}");
 }

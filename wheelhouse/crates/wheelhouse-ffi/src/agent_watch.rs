@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::rich_text::{Anchor, RichText, SubscriptionId};
+use ::rich_text::{RichText, SubscriptionId};
 use conversation_events::Event;
 use fearnought_client::{retry_after, Connection, Endpoint, Route, Subject, Update, Watch};
 use wheelhouse_core::suggested_layout::{invalid_agent_field, CleatTransport};
@@ -32,9 +32,6 @@ pub const WHEELHOUSE_AGENT_FINISHED: u32 = 4;
 
 /// Completed items asked for at a time.
 const PAGE_ITEMS: u32 = 50;
-/// Pages read back for the reading place after a restart, before the View
-/// stays at the end: the items may have other ids now.
-const PLACE_PAGES: u32 = 20;
 /// Said of a saved conversation whose last part is missing.
 const CUT_SHORT: &str = "its end wasn't kept";
 
@@ -59,9 +56,6 @@ struct Pump {
     stale_pages: u32,
     /// Pages failed since one came: the next waits longer.
     page_failures: u32,
-    /// Where the View read before a restart, and the pages it may still be
-    /// looked for in.
-    place: Option<(Anchor, u32)>,
 }
 
 impl Handle for WheelhouseAgentWatch {
@@ -207,9 +201,6 @@ impl Pump {
                     self.queue.push_front(Update::Hello(hello));
                     self.started = false;
                     self.stale_pages += u32::from(self.asking);
-                    if let Some(read) = rich.view(subscription).ok().filter(|view| !view.at_end()).and_then(|view| view.anchor()) {
-                        self.place = Some((read, PLACE_PAGES));
-                    }
                     (self.asking, self.page_failures) = (false, 0);
                     return (flags | flush(&mut events, rich) | WHEELHOUSE_AGENT_RESTART, None);
                 }
@@ -234,34 +225,9 @@ impl Pump {
             }
         }
         flags |= flush(&mut events, rich);
-        let sought = self.seek(rich, subscription, &mut flags);
-        let wanted = rich.earlier_wanted(subscription).or(sought).filter(|_| !self.asking);
+        let wanted = rich.earlier_wanted(subscription).filter(|_| !self.asking);
         self.asking |= wanted.is_some();
         (flags, wanted.map(|before| (before, retry_after(self.page_failures))))
-    }
-
-    /// Takes the View back to where it read before a restart, once that is
-    /// loaded: until then the `seq` to read on back from.
-    fn seek(&mut self, rich: &mut RichText, subscription: SubscriptionId, flags: &mut u32) -> Option<u64> {
-        let (place, pages) = self.place.as_mut()?;
-        let before = rich.conversation_earlier().1;
-        let (doc, view) = rich.view_mut(subscription).ok()?;
-        // Moved by its reader since.
-        let moved = !view.at_end();
-        if moved || view.scroll_to(doc, *place).is_ok() {
-            *flags |= u32::from(!moved) * WHEELHOUSE_AGENT_CHANGED;
-            self.place = None;
-            return None;
-        }
-        if !self.started || self.asking {
-            return None;
-        }
-        if before <= 1 || *pages == 0 {
-            self.place = None;
-            return None;
-        }
-        *pages -= 1;
-        Some(before)
     }
 }
 
@@ -386,51 +352,6 @@ mod tests {
         assert_eq!((flags, older), (WHEELHOUSE_AGENT_CHANGED, Some((13, Duration::ZERO))), "the old page dropped, the snapshot read");
         assert!(rich.copy_all().unwrap().contains("message 7"));
         assert!(!rich.copy_all().unwrap().contains("message 3"));
-    }
-
-    /// The View reads message 2, two pages back; the conversation starts over
-    /// with other seqs, as a crew that finished does, and it reads it still.
-    #[test]
-    fn a_restart_reads_back_to_where_the_view_was() {
-        let (mut rich, id) = watched();
-        let mut pump = Pump::default();
-        pump.pump([vec![hello(0, 1)], messages(1..=40)].into_iter().flatten(), &mut rich, id);
-        let (doc, view) = rich.view_mut(id).unwrap();
-        view.scroll_by(doc, 30.0);
-        let read = view.anchor().unwrap();
-        let restart = [vec![hello(20, 61)], messages(21..=40)].concat();
-        assert_eq!(pump.pump(restart.into_iter(), &mut rich, id).0 & WHEELHOUSE_AGENT_RESTART, WHEELHOUSE_AGENT_RESTART);
-
-        let (mut rich, id) = watched();
-        rich.view_mut(id).unwrap().1.scroll_to_end();
-        assert_eq!(pump.pump(std::iter::empty(), &mut rich, id).1, Some((61, Duration::ZERO)), "it isn't in the snapshot");
-        assert_eq!(pump.pump(std::iter::once(page(11..=20, 10)), &mut rich, id).1, Some((31, Duration::ZERO)));
-        pump.pump(std::iter::once(page(1..=10, 0)), &mut rich, id);
-        let view = rich.view(id).unwrap();
-        assert!(!view.at_end());
-        assert_eq!(view.anchor(), Some(read));
-        assert_eq!(pump.place, None);
-    }
-
-    #[test]
-    fn a_place_that_is_nowhere_after_a_restart_leaves_the_view_at_the_end() {
-        let (mut rich, id) = watched();
-        let mut pump = Pump::default();
-        pump.pump([vec![hello(0, 1)], messages(1..=40)].into_iter().flatten(), &mut rich, id);
-        let (doc, view) = rich.view_mut(id).unwrap();
-        view.scroll_by(doc, 30.0);
-        pump.pump([vec![hello(0, 148)], messages(50..=60)].into_iter().flatten(), &mut rich, id);
-        let (mut rich, id) = watched();
-        rich.view_mut(id).unwrap().1.scroll_to_end();
-        let mut asked = 0;
-        let mut came: Vec<Update> = vec![];
-        while let Some((before, _)) = pump.pump(came.drain(..), &mut rich, id).1 {
-            asked += 1;
-            let n = (before - 1) / 3;
-            came = vec![page(n..=n, n - 1)];
-        }
-        assert!(rich.view(id).unwrap().at_end());
-        assert_eq!((asked, pump.place), (PLACE_PAGES, None));
     }
 
     #[test]
