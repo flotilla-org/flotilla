@@ -219,6 +219,11 @@ pub struct DirectoryEntry {
     /// something may run.
     #[serde(skip)]
     pub at_prompt: bool,
+    /// What runs in its terminal's foreground, or under its waiting shell, by
+    /// its process's name. None at the prompt, or where the daemon can't tell
+    /// or doesn't say.
+    #[serde(skip)]
+    pub running: Option<String>,
 }
 
 fn packet_protocol() -> u16 {

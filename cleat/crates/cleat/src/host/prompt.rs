@@ -10,14 +10,30 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// ends without output.
 const JOBS: Duration = Duration::from_secs(2);
 
-/// What the shell of a session is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the shell of a session is doing. What runs goes by its process's name,
+/// where that is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShellState {
     AtPrompt,
     /// At its prompt, with something it started still running.
-    HasJobs,
+    HasJobs(Option<String>),
     /// Running something, no shell, or not known.
-    Busy,
+    Busy(Option<String>),
+}
+
+impl Default for ShellState {
+    fn default() -> Self {
+        Self::Busy(None)
+    }
+}
+
+impl ShellState {
+    pub(crate) fn running(&self) -> Option<&str> {
+        match self {
+            Self::AtPrompt => None,
+            Self::HasJobs(name) | Self::Busy(name) => name.as_deref(),
+        }
+    }
 }
 
 pub(crate) struct PromptWatch {
@@ -40,19 +56,18 @@ impl PromptWatch {
         self.look_at
     }
 
-    /// Whether the session is at its prompt, as `look` finds it, if it is time
-    /// to look.
-    pub(crate) fn look(&mut self, now: Instant, look: impl FnOnce() -> ShellState) -> Option<bool> {
+    /// What `look` finds, if it is time to look.
+    pub(crate) fn look(&mut self, now: Instant, look: impl FnOnce() -> ShellState) -> Option<ShellState> {
         self.look_at.filter(|at| *at <= now)?;
         let state = look();
         let settled = self.last_output + SETTLE;
         self.look_at = match state {
             // What came since the look was set may have been the prompt.
             _ if settled > now => Some(settled),
-            ShellState::HasJobs => Some(now + JOBS),
-            ShellState::AtPrompt | ShellState::Busy => None,
+            ShellState::HasJobs(_) => Some(now + JOBS),
+            ShellState::AtPrompt | ShellState::Busy(_) => None,
         };
-        Some(state == ShellState::AtPrompt)
+        Some(state)
     }
 }
 
@@ -68,9 +83,9 @@ mod tests {
         assert_eq!(watch.look(at(249), || unreachable!()), None);
         watch.output(at(100));
         watch.output(at(240));
-        assert_eq!(watch.look(at(250), || ShellState::Busy), Some(false));
+        assert_eq!(watch.look(at(250), ShellState::default), Some(ShellState::Busy(None)));
         assert_eq!(watch.deadline(), Some(at(490)));
-        assert_eq!(watch.look(at(490), || ShellState::AtPrompt), Some(true));
+        assert_eq!(watch.look(at(490), || ShellState::AtPrompt), Some(ShellState::AtPrompt));
         assert_eq!(watch.deadline(), None, "nothing to look for until there is output");
     }
 
@@ -79,9 +94,10 @@ mod tests {
         let start = Instant::now();
         let mut watch = PromptWatch::new(start);
         let first = start + SETTLE;
-        assert_eq!(watch.look(first, || ShellState::HasJobs), Some(false));
+        let jobs = ShellState::HasJobs(Some("make".into()));
+        assert_eq!(watch.look(first, || jobs.clone()), Some(jobs.clone()));
         assert_eq!(watch.deadline(), Some(first + JOBS));
-        assert_eq!(watch.look(first + JOBS, || ShellState::AtPrompt), Some(true));
+        assert_eq!(watch.look(first + JOBS, || ShellState::AtPrompt), Some(ShellState::AtPrompt));
         assert_eq!(watch.deadline(), None);
     }
 }

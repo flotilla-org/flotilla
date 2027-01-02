@@ -242,6 +242,7 @@ fn entry(observation: &SessionObservation, controller_count: u32) -> DirectoryEn
         epoch: None,
         protocol: cleat_protocol::packet::PROTOCOL_VERSION,
         at_prompt: false,
+        running: None,
     }
 }
 

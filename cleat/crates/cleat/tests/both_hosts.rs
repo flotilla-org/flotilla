@@ -506,10 +506,16 @@ fn a_shell_waiting_at_its_prompt_says_so(host: Host) {
     let app = App::new(host, "PS1='$ ' exec bash --norc --noprofile -i");
     let main = app.main_view();
     let at_prompt = || unsafe { cleat_session_at_prompt(app.session) };
+    let running = || {
+        let (mut name, mut len) = ([0; 64], 0);
+        assert!(unsafe { cleat_session_running(app.session, name.as_mut_ptr(), name.len(), &mut len) });
+        String::from_utf8(name[..len].to_vec()).unwrap()
+    };
     app.until("the prompt", at_prompt);
-    for (run, end) in [("cat\n", "\x04"), ("read line\n", "\n"), ("sleep 600 &\n", "kill %1; wait\n")] {
+    assert_eq!(running(), "");
+    for (run, end, name) in [("cat\n", "\x04", "cat"), ("read line\n", "\n", "bash"), ("sleep 600 &\n", "kill %1; wait\n", "sleep")] {
         assert!(main.write(run));
-        app.until(&format!("{run:?} to run"), || !at_prompt());
+        app.until(&format!("{run:?} to run"), || !at_prompt() && running() == name);
         assert!(main.write(end));
         app.until(&format!("the prompt after {run:?}"), at_prompt);
     }

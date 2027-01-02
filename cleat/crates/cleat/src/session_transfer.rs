@@ -94,6 +94,7 @@ impl HeldSession {
             epoch: None,
             protocol: cleat_protocol::packet::PROTOCOL_VERSION,
             at_prompt: false,
+            running: None,
         }
     }
 }

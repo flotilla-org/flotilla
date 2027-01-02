@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering as AtomicOrdering},
         mpsc,
         mpsc::{Receiver, SyncSender},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -39,7 +39,7 @@ use super::{
     },
 };
 #[cfg(unix)]
-use crate::host::{prompt::PromptWatch, source::ByteSource};
+use crate::host::{prompt::{PromptWatch, ShellState}, source::ByteSource};
 use cleat_protocol::{
     history::{HistoryRequest, HistoryRows},
     protocol::{ChildExit, InspectResult},
@@ -212,11 +212,17 @@ impl ObservationState {
     }
 
     #[cfg(unix)]
-    fn set_at_prompt(&self, at_prompt: bool, wake: &WakeCallback) {
-        if let Some(mirror) = &self.mirror {
-            if mirror.at_prompt.swap(at_prompt, AtomicOrdering::SeqCst) != at_prompt {
-                wake();
-            }
+    fn set_shell_state(&self, state: &ShellState, wake: &WakeCallback) {
+        let Some(mirror) = &self.mirror else { return };
+        let mut running = mirror.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let renamed = running.as_deref() != state.running();
+        if renamed {
+            *running = state.running().map(str::to_owned);
+        }
+        drop(running);
+        let at_prompt = *state == ShellState::AtPrompt;
+        if mirror.at_prompt.swap(at_prompt, AtomicOrdering::SeqCst) != at_prompt || renamed {
+            wake();
         }
     }
 
@@ -279,6 +285,9 @@ pub(crate) struct ObservationMirror {
     /// into a possibly-busy actor (ADR 0004: never-blocked servicing side).
     exit_code: AtomicI64,
     at_prompt: AtomicBool,
+    /// What runs, by its process's name. Set before `at_prompt`, and both by
+    /// the actor alone.
+    running: Mutex<Option<String>>,
 }
 
 impl ObservationMirror {
@@ -289,6 +298,7 @@ impl ObservationMirror {
             dirty: AtomicU8::new(dirty_state_to_u8(DirtyState::Clean)),
             exit_code: AtomicI64::new(EXIT_CODE_UNSET),
             at_prompt: AtomicBool::new(false),
+            running: Mutex::default(),
         }
     }
 
@@ -324,6 +334,12 @@ impl ObservationMirror {
     /// running under it. False where that can't be told.
     pub(crate) fn at_prompt(&self) -> bool {
         self.at_prompt.load(AtomicOrdering::SeqCst) && !self.exited()
+    }
+
+    /// The name of what runs in the terminal, or under its waiting shell,
+    /// while that is known.
+    pub(crate) fn running(&self) -> Option<String> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|_| !self.exited())
     }
 
     pub(crate) fn store(&self, render_generation: u64, observed_generation: u64, dirty: DirtyState) {
@@ -1452,8 +1468,8 @@ fn session_actor_loop(
             } else if state.presentation.expired(Instant::now()) {
                 reconcile_presentation(&mut runtime, &mut state, &wake);
             }
-            if let Some(at_prompt) = state.prompt.look(Instant::now(), || runtime.shell_state()) {
-                state.observation.set_at_prompt(at_prompt, &wake);
+            if let Some(shell) = state.prompt.look(Instant::now(), || runtime.shell_state()) {
+                state.observation.set_shell_state(&shell, &wake);
             }
         }
         #[cfg(not(unix))]
@@ -2676,7 +2692,10 @@ mod synchronized_output_tests {
         // earlier than the deadline after this instant is a premature release.
         let triggered_at = Instant::now();
         actor.write_input(b"x".to_vec()).unwrap();
-        wait_until("deadline wake", Duration::from_secs(5), || wakes.load(Ordering::SeqCst) > wakes_before);
+        // The host is woken for what runs in the terminal too, with no frame.
+        wait_until("deadline wake", Duration::from_secs(5), || {
+            wakes.load(Ordering::SeqCst) > wakes_before && actor.observation().dirty() != DirtyState::Clean
+        });
         let waited = triggered_at.elapsed();
         assert!(waited >= super::super::presentation::SYNCHRONIZED_OUTPUT_DEADLINE, "released before the deadline: {waited:?}");
         assert_ne!(actor.observation().dirty(), DirtyState::Clean);

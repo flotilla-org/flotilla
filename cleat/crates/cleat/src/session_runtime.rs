@@ -786,7 +786,7 @@ impl SessionRuntime {
 
     #[cfg(unix)]
     pub(crate) fn shell_state(&self) -> ShellState {
-        self.source.pty().map_or(ShellState::Busy, PtyChild::shell_state)
+        self.source.pty().map_or_else(ShellState::default, PtyChild::shell_state)
     }
 
     #[cfg(unix)]

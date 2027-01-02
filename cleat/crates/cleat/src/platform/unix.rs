@@ -194,13 +194,15 @@ impl PtyChild {
     pub(crate) fn shell_state(&self) -> ShellState {
         let leader = self.leader_pid();
         let edits_line = || tcgetattr(self.master_fd.as_fd()).is_ok_and(|attrs| !attrs.local_flags.contains(LocalFlags::ICANON));
-        if self.foreground_pgid() != Some(leader) || !edits_line() || !process_name(leader).is_some_and(|name| is_shell(&name)) {
-            return ShellState::Busy;
+        let foreground = self.foreground_pgid();
+        let name = foreground.and_then(process_name);
+        if foreground != Some(leader) || !edits_line() || !name.as_deref().is_some_and(is_shell) {
+            return ShellState::Busy(name);
         }
-        match has_children(leader) {
-            Some(false) => ShellState::AtPrompt,
-            Some(true) => ShellState::HasJobs,
-            None => ShellState::Busy,
+        match first_child(leader) {
+            Some(None) => ShellState::AtPrompt,
+            Some(Some(child)) => ShellState::HasJobs(process_name(child)),
+            None => ShellState::Busy(None),
         }
     }
 
@@ -849,32 +851,35 @@ fn process_name(_pid: u32) -> Option<String> {
     None
 }
 
-/// Whether the process has children, or none where the system doesn't say.
+/// A child of the process, if it has one; none where the system doesn't say.
 #[cfg(target_os = "linux")]
-fn has_children(pid: u32) -> Option<bool> {
+fn first_child(pid: u32) -> Option<Option<u32>> {
     // Each thread lists those it started.
     for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
-        match std::fs::read(task.ok()?.path().join("children")) {
-            Ok(children) if children.is_empty() => {}
-            Ok(_) => return Some(true),
-            Err(_) => return None,
+        let children = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
+        if let Some(child) = children.split_whitespace().next() {
+            return child.parse().ok().map(Some);
         }
     }
-    Some(false)
+    Some(None)
 }
 
 #[cfg(target_os = "macos")]
-fn has_children(pid: u32) -> Option<bool> {
+fn first_child(pid: u32) -> Option<Option<u32>> {
     let mut children = [0 as libc::pid_t; 16];
     // SAFETY: the buffer is writable for the length given.
     let count = unsafe {
         libc::proc_listchildpids(pid as libc::pid_t, children.as_mut_ptr().cast(), std::mem::size_of_val(&children) as libc::c_int)
     };
-    (count >= 0).then_some(count > 0)
+    match count {
+        ..0 => None,
+        0 => Some(None),
+        1.. => Some(u32::try_from(children[0]).ok()),
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn has_children(_pid: u32) -> Option<bool> {
+fn first_child(_pid: u32) -> Option<Option<u32>> {
     None
 }
 

@@ -658,6 +658,14 @@ uint32_t cleat_session_program_state(const cleat_session *session, int32_t *exit
  */
 bool cleat_session_at_prompt(const cleat_session *session);
 /*
+ * Copy the process name of what runs in the session's foreground, or of what
+ * its waiting shell has in the background, as UTF-8 (no trailing NUL). Empty at
+ * the prompt and wherever cleat_session_at_prompt can't tell either. A null
+ * buffer queries the byte count; false when `capacity` is too small. Additive
+ * export; no ABI version change.
+ */
+bool cleat_session_running(const cleat_session *session, uint8_t *buffer, size_t capacity, size_t *out_len);
+/*
  * Granted attachment role (CLEAT_ROLE_*). UNKNOWN until the host's grant
  * arrives; the role can change later (another client may take control — the
  * wake callback fires on the change). Watcher input is refused, except after a

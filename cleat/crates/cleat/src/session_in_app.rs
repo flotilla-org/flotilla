@@ -276,7 +276,7 @@ impl Sessions {
                     let _ = self.clients[CLIENT].send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
                 }
             }
-            if hosted.prompt_changed() {
+            if hosted.running_changed() {
                 let told = directory_entry_for_session(&self.layout, hosted, &self.clients)
                     .and_then(|entry| broadcast_directory_upsert(entry, &mut self.clients));
                 if told.is_err() {

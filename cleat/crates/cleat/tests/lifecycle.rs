@@ -2202,6 +2202,7 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
                 epoch: None,
                 protocol: cleat_protocol::packet::PROTOCOL_VERSION,
                 at_prompt: false,
+                running: None,
             },
             cleat_protocol::packet::DirectoryEntry {
                 session_id: "beta".to_string(),
@@ -2216,6 +2217,7 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
                 epoch: None,
                 protocol: cleat_protocol::packet::PROTOCOL_VERSION,
                 at_prompt: false,
+                running: None,
             },
         ]
     );

@@ -45,6 +45,9 @@ session = {
   ; Its program is a shell waiting at its prompt, with nothing running under
   ; it. Left out where that isn't so, or isn't known.
   ? at_prompt: bool,
+  ; What runs in its terminal's foreground, or under its waiting shell, by its
+  ; process's name. Left out at the prompt, or where it isn't known.
+  ? running: tstr,
 }
 session-id = tstr
 identity = { kind: "principal" / "supervisor" / "tool", name: tstr }

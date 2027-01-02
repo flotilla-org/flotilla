@@ -691,6 +691,7 @@ impl From<&DirectoryEntry> for Session {
             epoch: entry.epoch,
             protocol: entry.protocol,
             at_prompt: entry.at_prompt,
+            running: entry.running.clone(),
         }
     }
 }
@@ -710,6 +711,7 @@ impl From<Session> for DirectoryEntry {
             epoch: session.epoch,
             protocol: session.protocol,
             at_prompt: session.at_prompt,
+            running: session.running,
         }
     }
 }

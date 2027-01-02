@@ -2260,8 +2260,8 @@ struct HostedSession {
     /// This host's hosting epoch for the session; holders stating another
     /// epoch are stale.
     hosting_epoch: u64,
-    /// What the session directory last said of its prompt.
-    told_at_prompt: bool,
+    /// What the session directory last said of its prompt, and of what runs.
+    told_running: (bool, Option<String>),
     /// Frozen for an outgoing transfer: role changes, resize, tags and
     /// control operations wait; PTY input and output keep flowing.
     transferring: bool,
@@ -2314,15 +2314,20 @@ impl HostedSession {
             screen_stable_snapshot_generation: None,
             should_keep_session_dir,
             hosting_epoch,
-            told_at_prompt: false,
+            told_running: (false, None),
             transferring: false,
         }
     }
 
-    /// Whether the session came to its prompt or left it since this was asked.
-    fn prompt_changed(&mut self) -> bool {
-        let at_prompt = self.actor.observation().at_prompt();
-        std::mem::replace(&mut self.told_at_prompt, at_prompt) != at_prompt
+    /// Whether the session came to its prompt, left it, or runs something else
+    /// since this was asked.
+    fn running_changed(&mut self) -> bool {
+        let now = (self.actor.observation().at_prompt(), self.actor.observation().running());
+        if now == self.told_running {
+            return false;
+        }
+        self.told_running = now;
+        true
     }
 
     fn activity_session(&self, stable_threshold_ms: u64) -> ActivitySession {
@@ -3322,6 +3327,7 @@ fn directory_entry_for_session(
         epoch: Some(hosted.hosting_epoch),
         protocol: cleat_protocol::compact::VERSION,
         at_prompt: hosted.actor.observation().at_prompt(),
+        running: hosted.actor.observation().running(),
     })
 }
 
@@ -3752,7 +3758,7 @@ fn service_hosted_session(
     if seats_changed {
         announce_seat_state(hosted, packet_clients)?;
     }
-    if hosted.prompt_changed() || seats_changed {
+    if hosted.running_changed() || seats_changed {
         broadcast_directory_upsert(directory_entry_for_session(layout, hosted, packet_clients)?, packet_clients)?;
     }
 
