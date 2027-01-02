@@ -156,8 +156,7 @@ are a baseline, edits are kept over it, there is one for each template and ID, a
 closing it keeps the edits for the next time. Its name is the `name` given when
 opened, else the template's. The [inbox](inbox.md), [Home](../../design/home.md),
 [Settings](../../design/settings.md) and the connecting screen are opened this
-way. Give such a template a layout, even one panel: the native app opens a
-workspace with no tabs for one without.
+way.
 
 ## Panels and matchers
 

@@ -3495,7 +3495,8 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   }
   // A workspace just opened on its subject (`arrangement_fresh`) takes the
   // arrangement its Suggested Layout suggests, keeping the View it opened
-  // with; one with no suggestion keeps the arrangement it opened with. A
+  // with; one with no suggestion keeps the arrangement it opened with, unless
+  // it opened with no View at all, as a template's with no layout does. A
   // baseline of the primary alone (every workspace subject has one) suggests
   // nothing, but a Workspace Layout arranges even that, unless the workspace
   // opened with more than its primary.
@@ -3505,7 +3506,7 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
     WheelhouseOverlay *overlay = UIShell_StoreCall(state, wheelhouse_overlay_get(state->core, workspace, 0));
     B32 suggests = (overlay && overlay->has_baseline && !overlay->primary_only) || (stored->has_layout && doc.tab_count <= 1);
     wheelhouse_overlay_free(overlay);
-    if(stored->doc.panel_count && suggests)
+    if(stored->doc.panel_count && (suggests || !doc.tab_count))
     {
       if(uishell_store_assign_keys(arena, owner, &doc, slots)) { uishell_store_doc_set(&doc); }
       wheelhouse_arrangement_free(stored);
