@@ -175,6 +175,13 @@ pub enum LocalRecipe {
         name: String,
         thread: String,
     },
+    /// An agent session's conversation as a flotillad keeps it, whose crew has
+    /// ended: read by the session's address from the flotillad published as
+    /// `daemon` (`<scope>:<name>`), or from this machine's own when empty.
+    SavedConversation {
+        daemon: String,
+        session: String,
+    },
     /// State document `key` of an agent thread, reached as
     /// [`LocalRecipe::AgentSession`] is: a subagent's, or a pinned View's.
     AgentDocument {
@@ -286,6 +293,10 @@ enum LocalRecipeRepr {
         thread: String,
         key: String,
     },
+    SavedConversation {
+        daemon: String,
+        session: String,
+    },
     Text {
         markdown: String,
     },
@@ -309,6 +320,7 @@ impl From<LocalRecipeRepr> for LocalRecipe {
             }
             LocalRecipeRepr::AgentSession { transport, host, endpoint, thread } => Self::AgentSession { transport, host, endpoint, thread },
             LocalRecipeRepr::AgentBinding { scope, name, thread } => Self::AgentBinding { scope, name, thread },
+            LocalRecipeRepr::SavedConversation { daemon, session } => Self::SavedConversation { daemon, session },
             LocalRecipeRepr::AgentBindingDocument { scope, name, thread, key } => Self::AgentBindingDocument { scope, name, thread, key },
             LocalRecipeRepr::AgentDocument { transport, host, endpoint, thread, key } => {
                 Self::AgentDocument { transport, host, endpoint, thread, key }
@@ -413,6 +425,15 @@ pub fn invalid_agent_binding_field(scope: &str, name: &str, thread: &str) -> Opt
         .into_iter()
         .find(|(_, text)| text.is_empty() || text.chars().any(char::is_control))
         .map(|(field, _)| field)
+}
+
+/// The first field of a saved conversation that names nothing to read, if
+/// any: `daemon` is empty for this machine's own flotillad.
+pub fn invalid_saved_conversation_field(daemon: &str, session: &str) -> Option<&'static str> {
+    if daemon.chars().any(char::is_control) {
+        return Some("daemon");
+    }
+    (session.is_empty() || session.chars().any(char::is_control)).then_some("session")
 }
 
 /// The first agent session field a host could not use, if any. Each is
@@ -925,6 +946,13 @@ fn recipe(f: &Facts, key: &str) -> Result<LocalRecipe, LayoutError> {
                 return Err(invalid(&at(field), &required(field)?));
             }
             LocalRecipe::CleatBinding { scope, name, session }
+        }
+        "saved-conversation" => {
+            let (daemon, session) = (f.text(&at("daemon"))?.unwrap_or_default().to_owned(), required("session")?);
+            if let Some(field) = invalid_saved_conversation_field(&daemon, &session) {
+                return Err(invalid(&at(field), &required(field)?));
+            }
+            LocalRecipe::SavedConversation { daemon, session }
         }
         kind @ ("agent-session" | "agent-document") if f.text(&at("scope"))?.is_some() => {
             for direct in ["transport", "host", "endpoint"] {

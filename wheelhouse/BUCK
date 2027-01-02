@@ -2290,6 +2290,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2349,6 +2350,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2421,6 +2423,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2494,6 +2497,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2567,6 +2571,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2640,6 +2645,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2713,6 +2719,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2786,6 +2793,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2859,6 +2867,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -2932,6 +2941,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3005,6 +3015,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3078,6 +3089,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3151,6 +3163,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3224,6 +3237,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3297,6 +3311,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3370,6 +3385,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3443,6 +3459,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3516,6 +3533,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3589,6 +3607,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3662,6 +3681,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3735,6 +3755,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3808,6 +3829,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3881,6 +3903,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -3954,6 +3977,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4027,6 +4051,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4100,6 +4125,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4173,6 +4199,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4246,6 +4273,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4318,6 +4346,7 @@ rust_binary(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4384,6 +4413,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -4456,6 +4486,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8468,6 +8499,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8533,6 +8565,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8611,6 +8644,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8689,6 +8723,7 @@ rust_binary(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8761,6 +8796,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8839,6 +8875,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8918,6 +8955,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -8984,6 +9022,7 @@ rust_binary(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9057,6 +9096,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9136,6 +9176,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9215,6 +9256,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9280,6 +9322,7 @@ rust_binary(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9352,6 +9395,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9430,6 +9474,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9509,6 +9554,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9575,6 +9621,7 @@ rust_binary(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9648,6 +9695,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",
@@ -9727,6 +9775,7 @@ rust_test(
     ],
     deps = [
         "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-ffi",
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-memory",

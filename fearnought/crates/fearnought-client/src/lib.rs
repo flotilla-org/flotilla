@@ -89,6 +89,12 @@ impl From<&str> for Subject {
     }
 }
 
+impl From<&String> for Subject {
+    fn from(thread: &String) -> Subject {
+        thread.as_str().into()
+    }
+}
+
 impl From<&Subject> for Subject {
     fn from(subject: &Subject) -> Subject {
         subject.clone()

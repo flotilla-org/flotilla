@@ -605,6 +605,21 @@ fn a_published_agent_session_refuses_a_foreign_label_or_a_direct_endpoint() {
     }
 }
 
+#[test]
+fn a_saved_conversation_names_its_session_and_whose_flotillad_unless_it_is_this_machines() {
+    let slot = |fields: &[(&'static str, &str)]| {
+        let base = without(agent_slot(&[("layout.slot.chat.kind", "saved-conversation")]), &["layout.slot.chat.endpoint"]);
+        agent_content(&with(base, fields.iter().map(|(key, value)| (*key, text(value)))))
+    };
+    const SESSION: (&str, &str) = ("layout.slot.chat.session", "host:feta/convoy:c%231/role:coder/session:s%231");
+    let saved = |daemon: &str| LocalRecipe::SavedConversation { daemon: daemon.into(), session: SESSION.1.into() };
+    assert_eq!(slot(&[SESSION]), Ok(saved("")));
+    let published = "tender/ab12:flotilla/http/f/h";
+    assert_eq!(slot(&[SESSION, ("layout.slot.chat.daemon", published)]), Ok(saved(published)));
+    assert_eq!(slot(&[]), Err(LayoutError::MissingFact { key: SESSION.0.into() }));
+    assert_eq!(slot(&[(SESSION.0, "a\nb")]), Err(LayoutError::InvalidValue { key: SESSION.0.into(), value: "a\nb".into() }));
+}
+
 // A slot with only today's two fields, or a layout saved before #737
 // without `transport` and `host`, is a local session (#737).
 #[test]

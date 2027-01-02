@@ -175,7 +175,7 @@ Scope { name: "rich_text", inherits: Some("tab"), settings: &[
     text("thread", None).label("Thread").about("A conversation's subagent thread to show alone."),
     text("agent_endpoint", None).label("Agent Endpoint").about("The producer whose thread this watches: its socket, or over tender what it is published as."),
     text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or tender for a Tender publication."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, tender for a Tender publication, or flotillad for a finished crew's saved conversation."),
     text("agent_host", None).label("Agent Host").about("The host of an agent endpoint saved over ssh, which is not read any more."),
     text("container_styles", None).label("Container Styles").about("How Containers present: document or chat; by default chat for a conversation."),
     switch("auto", false).label("Transient").about("Controls whether or not this tab will be automatically replaced.").no_revert(),
@@ -185,7 +185,7 @@ Scope { name: "checklist", inherits: Some("tab"), settings: &[
     text("document", None).label("Document").about("The state document's key, such as checklist."),
     text("agent_endpoint", None).label("Agent Endpoint").about("The producer whose thread this watches: its socket, or over tender what it is published as."),
     text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or tender for a Tender publication."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, tender for a Tender publication, or flotillad for a finished crew's saved conversation."),
     text("agent_host", None).label("Agent Host").about("The host of an agent endpoint saved over ssh, which is not read any more."),
 ] },
 Scope { name: "agent_tasks", inherits: Some("tab"), settings: &[
@@ -193,7 +193,7 @@ Scope { name: "agent_tasks", inherits: Some("tab"), settings: &[
     text("document", None).label("Document").about("The state document's key, such as checklist."),
     text("agent_endpoint", None).label("Agent Endpoint").about("The producer whose thread this watches: its socket, or over tender what it is published as."),
     text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or tender for a Tender publication."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, tender for a Tender publication, or flotillad for a finished crew's saved conversation."),
     text("agent_host", None).label("Agent Host").about("The host of an agent endpoint saved over ssh, which is not read any more."),
 ] },
 Scope { name: "agent_output", inherits: Some("tab"), settings: &[
@@ -201,7 +201,7 @@ Scope { name: "agent_output", inherits: Some("tab"), settings: &[
     text("task", None).label("Task").about("The id of the task whose output this shows."),
     text("agent_endpoint", None).label("Agent Endpoint").about("The producer whose thread this watches: its socket, or over tender what it is published as."),
     text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or tender for a Tender publication."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, tender for a Tender publication, or flotillad for a finished crew's saved conversation."),
     text("agent_host", None).label("Agent Host").about("The host of an agent endpoint saved over ssh, which is not read any more."),
 ] },
 ];

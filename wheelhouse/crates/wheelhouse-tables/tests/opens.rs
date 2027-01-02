@@ -299,6 +299,72 @@ fn a_seat_shows_its_latest_launch_while_both_run() {
     assert_eq!(opens(&mut fleet, workspace, &member("coder")), conversing());
 }
 
+/// A session's row once its agent has begun a conversation.
+fn conversed(name: &str, role: &str, state: &str) -> serde_json::Value {
+    let mut row = session(name, "c1", role, state);
+    row["thread_id"] = json!("thread-1");
+    row
+}
+
+fn saved(name: &str, role: &str, daemon: &str) -> LocalRecipe {
+    LocalRecipe::SavedConversation { daemon: daemon.into(), session: session_address(name, "c1", role) }
+}
+
+/// A crew's panel, its own workspace's and its convoy's, goes over to the
+/// conversation flotillad kept once the crew has ended, whether it had a
+/// terminal or a feeder; the next launch takes the seat back.
+#[test]
+fn a_finished_crew_opens_on_its_saved_conversation() {
+    for state in ["Ended", "Retired"] {
+        let mut fleet = crewed();
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Live"), conversed("s2", "reviewer", "Live")]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+        fleet.rows("process", vec![feeder("p1", "s2", "Realised")]);
+        let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+        let workspace = open(&mut fleet, &convoy);
+        assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+        assert_eq!(opens(&mut fleet, workspace, &member("reviewer")), conversing());
+
+        fleet.rows("agent_session", vec![conversed("s1", "coder", state), conversed("s2", "reviewer", state)]);
+        fleet.rows("terminal_session", vec![terminal("t1", "s1", "Gone")]);
+        fleet.rows("process", vec![feeder("p1", "s2", "Gone")]);
+        for (name, role) in [("s1", "coder"), ("s2", "reviewer")] {
+            assert_eq!(opens(&mut fleet, workspace, &member(role)), saved(name, role, ""), "{role} {state}");
+        }
+
+        let mut next = conversed("s1#2", "coder", "Live");
+        next["address"] = json!("host:feta/convoy:c1/role:coder/session:s1%232");
+        fleet.upsert("agent_session", json!(["feta", "s1#2"]), next);
+        fleet.upsert("terminal_session", json!(["feta", "t2"]), terminal("t1", "s1#2", "Realised"));
+        assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
+
+        // Opened directly, in place of the convoy's.
+        for (name, role) in [("s1", "coder"), ("s2", "reviewer")] {
+            let subject = fleet.entity("session", &session_address(name, "c1", role));
+            let direct = open(&mut fleet, &subject);
+            assert_eq!(opened(&mut fleet, direct).1, saved(name, role, ""), "{role} {state}");
+        }
+    }
+}
+
+/// It is read where its fleet is: a fleet read through Tender by its
+/// publication, and this machine's own by none.
+#[test]
+fn a_saved_conversation_is_read_from_its_own_fleet() {
+    let published = "tender/ab12:flotilla/http/f/h";
+    for (daemon, from) in [(["--daemon", published], published), (["--socket", "/run/flotilla.sock"], "")] {
+        let mut fleet = Fleet::new();
+        fleet.subjects = std::mem::replace(&mut fleet.subjects, wheelhouse_tables::Subjects::new(&listing()))
+            .read_from(daemon.map(str::to_owned).to_vec());
+        fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+        fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Landed")]);
+        fleet.rows("agent_session", vec![conversed("s1", "coder", "Ended")]);
+        let subject = fleet.entity("session", &session_address("s1", "c1", "coder"));
+        let workspace = open(&mut fleet, &subject);
+        assert_eq!(opened(&mut fleet, workspace).1, saved("s1", "coder", from));
+    }
+}
+
 /// A crew that is over says so where its terminal would be, a failed one
 /// with the reason flotilla published, and none promises to connect.
 #[test]

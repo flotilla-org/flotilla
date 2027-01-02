@@ -1946,6 +1946,9 @@ struct UIShell_RichTextState
   U64 agent_endpoint_size;
   String8 agent_thread, agent_transport, agent_host;
   U64 agent_version;
+  // This frame's, of a saved conversation: why there is nothing to read, and
+  // else what its bar says of it for as long as it is so.
+  String8 unread, standing;
   U8 input[512];
   U64 input_size;
   // The composer's draft.
@@ -2116,6 +2119,9 @@ uishell_rt_collapsed(UIShell_RichTextState *s, U64 key)
   return collapsed;
 }
 
+internal B32 uishell_rt_saved(String8 transport);
+internal void uishell_rt_set_notice(UIShell_RichTextState *s, String8 notice);
+
 // A subagent's thread opens as a View of its own (#616): this View again,
 // with the thread as View state, beside it.
 internal void
@@ -2123,6 +2129,12 @@ uishell_rt_open_thread(RD_ViewAddress view, String8 thread)
 {
   CFG_Node *src = rd_cfg_from_view(view);
   if(src == &cfg_nil_node || thread.size == 0) { return; }
+  if(uishell_rt_saved(rd_view_setting_from_view(view, str8_lit("agent_transport"))))
+  {
+    UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view)->user_data;
+    if(s) { uishell_rt_set_notice(s, str8_lit("A subagent's own conversation isn't kept once its crew has finished")); }
+    return;
+  }
   RD_PanelAddress panel = rd_panel_from_cfg(src);
   CFG_Node *dst = cfg_node_deep_copy(rd_state->cfg, src);
   cfg_node_insert_child(rd_state->cfg, src->parent, src, dst);
@@ -5817,7 +5829,13 @@ uishell_rt_reopen(UIShell_RichTextState *s, String8 path, String8 thread)
   s->thread = push_str8_copy(s->arena, thread);
 }
 
-internal void uishell_rt_set_notice(UIShell_RichTextState *s, String8 notice);
+// Whether an agent View shows a crew's conversation as flotillad kept it: its
+// crew has ended, so nothing is sent there and nothing else of it is served.
+internal B32
+uishell_rt_saved(String8 transport)
+{
+  return str8_match(transport, str8_lit("flotillad"), 0);
+}
 
 internal void
 uishell_rt_agent_wake(void)
@@ -5834,6 +5852,7 @@ internal void
 uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 host, String8 endpoint, String8 thread)
 {
   char *error = 0;
+  s->unread = s->standing = str8_zero();
   if(!str8_match(endpoint, str8(s->agent_endpoint, s->agent_endpoint_size), 0) || !str8_match(thread, s->agent_thread, 0) ||
      !str8_match(transport, s->agent_transport, 0) || !str8_match(host, s->agent_host, 0))
   {
@@ -5891,14 +5910,15 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
     s->agent_host = push_str8_copy(s->arena, host);
     s->agent_version += 1;
   }
-  if(s->completion == 0)
+  B32 saved = uishell_rt_saved(transport);
+  if(s->completion == 0 && !saved)
   {
     s->completion = wheelhouse_composer_new(uishell_rt_wt(transport), uishell_rt_wt(host), uishell_rt_wt(endpoint), uishell_rt_agent_wake, &error);
     uishell_rt_error(&error);
   }
   // The composer shows while the thread takes input, and posts to its routes.
   s->input_size = 0;
-  if(s->doc && wheelhouse_rich_text_conversation_takes_input(s->doc, &error))
+  if(s->doc && !saved && wheelhouse_rich_text_conversation_takes_input(s->doc, &error))
   {
     s->input_size = Min(endpoint.size, sizeof(s->input));
     MemoryCopy(s->input, endpoint.str, s->input_size);
@@ -5908,9 +5928,19 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   WheelhouseBytes why = {0};
   U32 connection = wheelhouse_agent_watch_connection(s->watch, &why, &error);
   uishell_rt_error(&error);
-  if(connection == WHEELHOUSE_AGENT_OPEN) { s->heard = s->doc; }
+  if(connection == WHEELHOUSE_AGENT_OPEN || connection == WHEELHOUSE_AGENT_FINISHED) { s->heard = s->doc; }
   String8 reason = why.data ? push_str8_copy(rd_frame_arena(), str8(why.data, why.len)) : str8_zero();
   if(why.data) { wheelhouse_bytes_free(why); }
+  // flotillad's reasons are written for who reads the conversation. With
+  // nothing read yet they stand in its place.
+  if(saved)
+  {
+    B32 stands = connection == WHEELHOUSE_AGENT_RETRYING || connection == WHEELHOUSE_AGENT_FAILED;
+    if(stands && s->heard != s->doc) { s->unread = reason; }
+    else if(stands) { s->standing = reason; }
+    else if(connection == WHEELHOUSE_AGENT_FINISHED) { s->standing = reason.size ? push_str8f(rd_frame_arena(), "Finished, but %S", reason) : str8_lit("Finished"); }
+    return;
+  }
   if(connection == WHEELHOUSE_AGENT_RETRYING) { uishell_rt_set_notice(s, push_str8f(rd_frame_arena(), "Reconnecting to the agent: %S", reason)); }
   if(connection == WHEELHOUSE_AGENT_FAILED) { uishell_rt_set_notice(s, push_str8f(rd_frame_arena(), "Can't watch this thread: %S", reason)); }
 }
@@ -6689,12 +6719,13 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   {
     root = ui_build_box_from_string(UI_BoxFlag_Clip, str8_lit("rich_text_view"));
   }
-  if(s->doc == 0)
+  if(s->doc == 0 || s->unread.size)
   {
-    rd_store_view_loading_info(props.modified != 0 && s->load_error.size == 0, 0, 0);
+    rd_store_view_loading_info(props.modified != 0 && s->load_error.size == 0 && s->unread.size == 0, 0, 0);
     UI_Parent(root) UI_PrefWidth(ui_px(dim.x, 1)) UI_PrefHeight(ui_em(3, 1)) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
     {
-      if(props.modified == 0) { ui_labelf("Could not find \"%S\".", path); }
+      if(s->unread.size) { ui_label(s->unread); }
+      else if(props.modified == 0) { ui_labelf("Could not find \"%S\".", path); }
       else if(agent && s->load_error.size) { ui_labelf("Could not watch thread %S: %S", agent_thread, s->load_error); }
       else if(s->load_error.size) { ui_labelf("Could not show \"%S\": %S", path, s->load_error); }
       else { ui_label(str8_lit("Loading...")); }
@@ -6718,6 +6749,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       ui_label(str8(s->notice, s->notice_size));
       rd_request_frame_at(s->notice_until_us);
     }
+    else if(s->standing.size) { UI_TagF("weak") ui_label(s->standing); }
     ui_spacer(ui_px(t->look.space_xs + (s->conversation ? 2 : 1)*t->look.space_l, 1));
   }
   if(bar_h > 0) UI_Parent(root)

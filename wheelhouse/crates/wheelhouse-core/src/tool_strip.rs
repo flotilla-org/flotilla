@@ -302,7 +302,7 @@ pub(crate) fn recipe_kind(recipe: &LocalRecipe) -> &str {
             Some(page) => page.split('?').next().unwrap_or(page),
             None => "web",
         },
-        LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. } => "conversation",
+        LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. } | LocalRecipe::SavedConversation { .. } => "conversation",
         LocalRecipe::AgentDocument { key, .. } | LocalRecipe::AgentBindingDocument { key, .. } => {
             document_kind(key).map_or("", |kind| &kind.name)
         }

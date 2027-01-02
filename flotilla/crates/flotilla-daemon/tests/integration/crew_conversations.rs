@@ -5,8 +5,12 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use conversation_events::{Event, Page, Snapshot};
+use fearnought_client::{Connection, Endpoint, Route, Subject, Update, Watch};
 use flotilla_address::{encode, Address, Kind};
-use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
+use flotilla_daemon_testkit::{
+    daemon::{MainSocket, TestDaemon},
+    fearnought::binaries,
+};
 use flotilla_dummy_fleet::catalog::{dispatch, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::AgentHookTerminalRef;
 use flotilla_provider_runtime::ChannelLabel;
@@ -14,6 +18,7 @@ use http_body_util::BodyExt;
 use hyper::StatusCode;
 use rigging_http_wire::{Encoding, Items};
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
 use crate::{
     crew_away_from_home::{away, away_shipping_to},
@@ -307,6 +312,100 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
     let again = Viewer::open(&door, &crew.address, &format!("?after={last}")).await;
     assert_eq!(again.snapshot, None);
     assert_eq!(again.rest().await, (Vec::new(), None), "one that had it all is sent no more");
+}
+
+/// What `fearnought` answers `args` of the crews at `door`, on a host with no Tender.
+pub(crate) async fn fearnought(door: &Door, args: &[&str]) -> (Option<i32>, String, String) {
+    let (_, program) = binaries().iter().find(|(name, _)| name == "fearnought").expect("fearnought is built");
+    let mut command = std::process::Command::new(program);
+    command.args(args).env("FLOTILLA_DAEMON_SOCKET", &door.socket);
+    let ran = tokio::task::spawn_blocking(move || command.output().expect("fearnought runs")).await.expect("fearnought");
+    let text = |bytes| String::from_utf8(bytes).expect("text");
+    (ran.status.code(), text(ran.stdout), text(ran.stderr))
+}
+
+/// A session's conversation as Fearnought's client follows it from flotillad.
+pub(crate) struct Followed {
+    pub(crate) watch: Watch,
+    woken: mpsc::UnboundedReceiver<()>,
+}
+
+impl Followed {
+    pub(crate) fn open(door: &Door, crew: &Address) -> Self {
+        let (wake, woken) = mpsc::unbounded_channel();
+        let endpoint = Endpoint::open(&Route::Local(door.socket.clone())).expect("an endpoint");
+        let watch = endpoint.watch(Subject::Session(crew.to_string()), Arc::new(move || drop(wake.send(()))));
+        Self { watch, woken }
+    }
+
+    /// What came, up to the first update `done` holds of.
+    pub(crate) async fn until(&mut self, done: impl Fn(&Update) -> bool) -> Vec<Update> {
+        // The client works in real time: the runtime waits on it as its own work.
+        let _busy = rigging_process::busy::busy();
+        let mut came = Vec::new();
+        loop {
+            for update in self.watch.take() {
+                assert!(!matches!(update, Update::Connection(Connection::Failed(_))), "{update:?}");
+                came.push(update);
+            }
+            if came.iter().any(&done) {
+                return came;
+            }
+            self.woken.recv().await.expect("the watch wakes");
+        }
+    }
+}
+
+pub(crate) fn events(updates: &[Update]) -> Vec<Event> {
+    updates.iter().filter_map(|update| if let Update::Event(event) = update { Some(event.clone()) } else { None }).collect()
+}
+
+pub(crate) fn finished(update: &Update) -> bool {
+    *update == Update::Connection(Connection::Finished { cut_short: false })
+}
+
+// Fearnought's own client reads a terminal crew by its session's address, through its end: its
+// stream closes as the crew ends, and it is finished rather than asked for again. Read afresh it is
+// the same conversation, an older page with it, and `fearnought` finds it by the crew's name.
+#[tokio::test(start_paused = true)]
+async fn fearnoughts_client_follows_a_terminal_crew_to_its_end_and_reads_it_after() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let crew = Crew::of(&daemon, &daemon.home(), &convoy).await;
+    let door = Door::of(&daemon);
+    crew.writes(&daemon, &(0..20).flat_map(turn).collect::<Vec<_>>());
+    let ends =
+        |id: &'static str| move |update: &Update| matches!(update, Update::Event(Event::TextMessageEnd(end)) if end.message_id == id);
+    let mut live = Followed::open(&door, &crew.address);
+    live.until(ends("answer-19")).await;
+    crew.writes(&daemon, &turn(20));
+    let last = live.until(ends("answer-20")).await;
+    assert_eq!(texts(&items(&events(&last))), said(20..21));
+
+    assert!(daemon.end_crew(&convoy, "coder"));
+    live.until(finished).await;
+    crew.ended(&daemon).await;
+    let mut saved = Followed::open(&door, &crew.address);
+    let read = saved.until(finished).await;
+    let Some(Update::Hello(hello)) = read.iter().find(|update| matches!(update, Update::Hello(_))) else { panic!("{read:?}") };
+    let snapshot = hello.snapshot.clone().expect("a snapshot");
+    assert!(snapshot.earlier_items > 0);
+    saved.watch.older(snapshot.oldest_seq, 500, Duration::ZERO);
+    let older = saved.until(|update| matches!(update, Update::Page(_))).await;
+    let [Update::Page(Ok(page))] = &older[..] else { panic!("{older:?}") };
+    let whole: Vec<Event> = page.events.iter().cloned().chain(events(&read)).collect();
+    assert_eq!(texts(&items(&whole)), said(0..21));
+
+    let (code, page, why) = fearnought(&door, &["read", &convoy]).await;
+    assert!(code == Some(0) && page.contains("Answer 20.") && page.contains("finished"), "{page}{why}");
+    for verb in ["follow", "wait"] {
+        let (code, _, why) = fearnought(&door, &[verb, &convoy]).await;
+        assert_eq!(code, Some(0), "{verb} returns: {why}");
+    }
+    let (code, _, why) = fearnought(&door, &["send", &convoy, "More."]).await;
+    assert!(code != Some(0) && why.contains("finished"), "{why}");
+    let (code, listed, why) = fearnought(&door, &["list"]).await;
+    assert!(code == Some(0) && !listed.contains(&convoy), "{listed}{why}");
 }
 
 // A crew placed on another host is read through its convoy's home,

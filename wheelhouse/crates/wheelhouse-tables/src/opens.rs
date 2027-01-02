@@ -8,13 +8,17 @@
 //! `cleat-session` route the primary's direct Cleat endpoint, between which
 //! the core chooses by the Direct Cleat Attach setting.
 //!
+//! A crew's session that has ended has its saved conversation besides, which
+//! its flotillad keeps: nothing it described for its run opens any more.
+//!
 //! A subject's members (a convoy's seats, each its current session) follow as slots of their own,
 //! each showing its member's primary, which the core resolves from the
 //! member as opening it directly would.
 
 use binnacle_described::{group_by_presentation, Opening, PresentationRoutes, RowFacet, Wire};
 use wheelhouse_core::suggested_layout::{
-    default_primary_role, is_slot_key, posix_word, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, KEY_PRIMARY_OPENS, PRIMARY_SLOT,
+    default_primary_role, is_slot_key, posix_word, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, CONVERSATION_FACET,
+    KEY_PRIMARY_OPENS, PRIMARY_SLOT,
 };
 use wheelhouse_core::MetadataValue;
 
@@ -103,6 +107,18 @@ fn slot_route(facet: &RowFacet<'_>, daemon: &[String]) -> Option<Vec<(String, St
     }
 }
 
+/// The recipe fields of the saved conversation of the session at `address`,
+/// read where `daemon` is: its publication, or this machine's own.
+fn saved_route(address: &str, daemon: &[String]) -> Vec<(String, String)> {
+    let mut fields = vec![("kind".to_owned(), "saved-conversation".to_owned()), ("session".to_owned(), address.to_owned())];
+    if let [option, publication] = daemon {
+        if option == "--daemon" {
+            fields.push(("daemon".to_owned(), publication.clone()));
+        }
+    }
+    fields
+}
+
 /// Whether Wheelhouse knows `facet`'s recipe, reached or not.
 fn known(facet: &RowFacet<'_>) -> bool {
     matches!(facet.facet.recipe.as_str(), "command" | "cleat-session" | "agent-session")
@@ -110,12 +126,14 @@ fn known(facet: &RowFacet<'_>) -> bool {
 
 /// A subject's opens as its facts, from its `facets` in described order:
 /// its own, then those of the rows that are its Facets; then a slot for
-/// each of its `members`. `daemon` is where `flotilla` finds them.
+/// each of its `members`. `daemon` is where `flotilla` finds them, and `saved`
+/// whether it is a crew's session that has ended.
 pub(crate) fn publish_opens<'a>(
     subject: &Subject,
     facets: impl IntoIterator<Item = RowFacet<'a>>,
     members: &[Subject],
     daemon: &[String],
+    saved: bool,
     facts: &mut Facts,
 ) {
     let groups = group_by_presentation(facets);
@@ -123,7 +141,7 @@ pub(crate) fn publish_opens<'a>(
     let mut keys: Vec<String> = Vec::new();
     for group in &groups {
         let Some(key) = group.presentation.filter(|key| is_slot_key(key) && !keys.iter().any(|k| k == key)) else { continue };
-        if !group.routes.iter().any(known) {
+        if !group.routes.iter().any(known) || (saved && key == CONVERSATION_FACET) {
             continue;
         }
         let at = |field: &str| format!("layout.slot.{key}.{field}");
@@ -147,6 +165,15 @@ pub(crate) fn publish_opens<'a>(
             }
         }
         keys.push(key.to_owned());
+    }
+    if saved {
+        let at = |field: &str| format!("layout.slot.{CONVERSATION_FACET}.{field}");
+        facts.insert(at("entity"), MetadataValue::EntityRefs(vec![subject.entity()]));
+        facts.insert(at("facet"), text(CONVERSATION_FACET));
+        facts.insert(at("state"), text("ready"));
+        facts.insert(at("target"), text(&subject.address));
+        facts.extend(saved_route(&subject.address, daemon).into_iter().map(|(field, value)| (at(&field), text(&value))));
+        keys.push(CONVERSATION_FACET.to_owned());
     }
     for member in members {
         let key = member_key(member);

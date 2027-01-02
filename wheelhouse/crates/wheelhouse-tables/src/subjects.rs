@@ -41,6 +41,8 @@ pub const KEY_INBOX: &str = "subject.inbox";
 const AGENT_ROLE: &str = "agent";
 /// A session's states once its launch has stopped for good.
 const ENDED_STATES: [&str; 2] = ["Ended", "Retired"];
+/// The field of a session's row with its harness's id for its conversation.
+const THREAD: &str = "thread_id";
 /// The kind of a change request's address (`…/cr:5`).
 const CHANGE_REQUEST_KIND: &str = "cr";
 /// The kind of an issue's address (`…/issue:7`).
@@ -116,6 +118,8 @@ struct Read {
     /// Its table says how its subjects stand, as the one that lists them does.
     lists: bool,
     inbox: Option<String>,
+    /// A session whose agent has begun a conversation.
+    conversed: bool,
     badges: Vec<String>,
     /// A change request's readiness, from a row that observes it.
     readiness: Option<&'static str>,
@@ -486,6 +490,12 @@ impl Subjects {
             state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
             lists: schema.role_fields("state").next().is_some(),
             inbox: subject.as_ref().and_then(|_| fields("inbox").find_map(compared)),
+            conversed: subject.as_ref().is_some_and(|s| s.kind == SESSION_KIND)
+                && source
+                    .column_key(THREAD)
+                    .and_then(|column| source.cell(key, column))
+                    .and_then(compared)
+                    .is_some_and(|id| !id.is_empty()),
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
             readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
                 .then(|| readiness::of_row(|name| source.cell(key, source.column_key(name)?))),
@@ -587,7 +597,11 @@ impl Subjects {
                 }
             }
         }
-        publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &self.daemon, &mut facts);
+        // flotillad keeps the conversations of the crews it started alone, and
+        // those are in a convoy. One that began none says how it ended instead.
+        let saved = subject.address.contains("/convoy:")
+            && rows.iter().any(|r| r.conversed && r.state.as_deref().is_some_and(|state| ENDED_STATES.contains(&state)));
+        publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &self.daemon, saved, &mut facts);
         Some(facts)
     }
 

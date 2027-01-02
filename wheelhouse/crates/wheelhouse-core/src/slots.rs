@@ -553,6 +553,11 @@ fn check_spec(spec: &ViewSpec) -> Result<(), String> {
                 return Err(format!("a view spec's agent {field} must be nonempty text without control characters"));
             }
         }
+        Content::Local(LocalRecipe::SavedConversation { daemon, session }) => {
+            if let Some(field) = suggested_layout::invalid_saved_conversation_field(daemon, session) {
+                return Err(format!("a view spec's saved conversation has no usable {field}"));
+            }
+        }
         Content::Local(LocalRecipe::CleatBinding { scope, name, session }) => {
             if let Some(field) = suggested_layout::invalid_cleat_field(scope, name, session) {
                 return Err(format!("a view spec's Cleat {field} must be nonempty text without control characters"));

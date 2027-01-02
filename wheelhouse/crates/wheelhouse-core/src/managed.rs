@@ -100,6 +100,11 @@ impl Resolved {
                 field(name);
                 field(thread);
             }
+            LocalRecipe::SavedConversation { daemon, session } => {
+                field("saved-conversation");
+                field(daemon);
+                field(session);
+            }
             LocalRecipe::AgentBindingDocument { scope, name, thread, key } => {
                 field("agent-binding-document");
                 field(scope);
