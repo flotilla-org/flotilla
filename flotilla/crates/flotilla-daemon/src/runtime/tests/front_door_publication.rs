@@ -261,14 +261,16 @@ async fn a_designation_without_homes_shuts_the_door_naming_its_charter() {
 /// Waits until the Binding answers an HTTP request.
 async fn wait_for_binding(tender: &TestTender, binding: &Path) {
     let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel();
-    let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+    let mut watcher = rigging_watch::Watcher::new(move |_| {
         let _ = changed.send(());
     })
     .expect("watcher");
-    notify::Watcher::watch(&mut watcher, &tender.paths.runtime, notify::RecursiveMode::Recursive)
-        .expect("watch Tender's runtime directory");
+    watcher.watch_below(&tender.paths.runtime).expect("watch Tender's runtime directory");
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            // A Mac tells of a socket being bound only in a directory watched itself. Where it is not
+            // there yet, the runtime directory tells of it being made.
+            drop(watcher.watch(&tender_types::paths::bindings_dir(&tender.paths.runtime)));
             let tried = tokio::time::timeout(Duration::from_secs(2), get_tables(binding)).await;
             if tried.is_ok_and(|answer| answer.is_some_and(|(status, _)| status.contains("200"))) {
                 return;

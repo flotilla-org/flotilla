@@ -48,7 +48,7 @@ PLATFORMS = {
             "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "rigging-process",
-            "xtask",
+            "rigging-watch", "xtask",
         ],
         "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios",
                   # Tender's client, and the protocol it and the daemon speak.
@@ -104,6 +104,9 @@ PLATFORMS = {
             ("//rigging:rigging-sqlite-test-shared", []),
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
+            # Watching files and directories: kqueue and FSEvents, or what Linux has.
+            "rigging-watch",
+            ("//flotilla:flotilla-charter-unittest", ["charter_heads::"]),
             # Following a file of the host's own, which kqueue tells of.
             ("//flotilla:flotilla-environment-unittest", [
                 "only_this_hosts_vessel_follows_its_files_here",

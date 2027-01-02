@@ -60,7 +60,6 @@ flotilla-agent-connector = {workspace = true}
 fearnought-client = {workspace = true}
 conversation-events = {workspace = true}
 rigging-process = {workspace = true}
-notify = {workspace = true, features = ["macos_kqueue"]}
 flotilla-store = {workspace = true}
 flotilla-read-surface = {workspace = true}
 flotilla-paths = {workspace = true}
@@ -113,6 +112,7 @@ flotilla-drydock = {workspace = true}
 libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
+rigging-watch = {workspace = true}
 flotilla-people = {workspace = true}
 rigging-stream = {workspace = true}
 flotilla-cli = {workspace = true}
