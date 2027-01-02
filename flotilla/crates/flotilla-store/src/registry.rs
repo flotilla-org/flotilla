@@ -270,6 +270,19 @@ pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceE
     undeclared_fields(registered, Some(&decoded.spec), status)
 }
 
+/// The records, by kind and name in its own namespace, that `document` is refused without.
+pub fn required_records(document: &Value) -> Result<Vec<(&'static str, String)>, ResourceError> {
+    let kind = document.get("kind").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("kind: missing or non-string"))?;
+    let registered = lookup_resource_kind(kind)?;
+    let spec = document.get("spec").ok_or_else(|| ResourceError::decode("spec: missing"))?;
+    dispatch_resource_kind!(registered.resource, required_by_spec(spec))
+}
+
+fn required_by_spec<T: Resource>(spec: &Value) -> Result<Vec<(&'static str, String)>, ResourceError> {
+    let spec = T::Spec::deserialize(spec).map_err(|error| ResourceError::decode(format!("decode spec: {error}")))?;
+    Ok(T::required_records(&spec))
+}
+
 /// Refuses a document whose spec or status holds a field this build's type for its kind
 /// does not declare, naming each; checks nothing else.
 pub fn refuse_unknown_resource_fields(document: &Value) -> Result<(), ResourceError> {

@@ -32,6 +32,7 @@ use flotilla_resources::{CredentialSpec, Host, ManifestRootStatus, ResourceObjec
 use serde_json::{json, Value};
 
 const TOKEN: &str = "ghs_charterTokenOfTheApp";
+const CONSUMER_TOKEN: &str = "rtk_theHostsRelayToken";
 const HOST_PASSWORD: &str = "the-hosts-own-password";
 /// Nothing listens here: the daemon's event relay connection is refused, and minting goes to the
 /// stand-in.
@@ -43,6 +44,8 @@ enum Relay {
     #[default]
     Mints,
     Refuses,
+    /// It does not know the host's own relay token.
+    RefusesToken,
     Unreachable,
     /// It takes the request and never answers.
     Silent,
@@ -72,6 +75,7 @@ impl HttpClient for World {
             Relay::Unreachable => return Err("connection refused".into()),
             Relay::Silent => return std::future::pending().await,
             Relay::Refuses => (403, "installation 41 is not bound to install lab".to_owned()),
+            Relay::RefusesToken => (401, "unauthorized".to_owned()),
             Relay::Mints if path.starts_with("github/installation") => (200, json!({"installation_id": 41, "account": "acme"}).to_string()),
             Relay::Mints => {
                 let expires = flotilla_resources::clock::now() + chrono::Duration::hours(1);
@@ -223,7 +227,7 @@ impl Fleet {
         )
         .expect("git config");
         std::fs::write(home.join(".netrc"), format!("machine 127.0.0.1 login host password {HOST_PASSWORD}\n")).expect("netrc");
-        std::fs::write(dir.path().join("consumer"), "consumer\n").expect("consumer token");
+        std::fs::write(dir.path().join("consumer"), format!("{CONSUMER_TOKEN}\n")).expect("consumer token");
         let fleet = Self { world, dir, server };
         fleet.commit("app-reads");
         fleet
@@ -330,7 +334,7 @@ impl Fleet {
 const REPOSITORY: &str = "kind = \"repository\"\nrepo = \"https://github.com/acme/charter\"\nbranch = \"main\"\npath = \"fleet\"";
 const SETTING: &str = "git_credential = \"flotilla-work\"";
 
-async fn host_id(daemon: &TestDaemon) -> String {
+pub(super) async fn host_id(daemon: &TestDaemon) -> String {
     daemon.wait("this host", |_: &ResourceObject<Host>| true).await.metadata.name
 }
 
@@ -342,7 +346,7 @@ async fn status(daemon: &TestDaemon) -> ManifestRootStatus {
 }
 
 /// Waits for the charter's root to be as `done` says.
-async fn wait_status(daemon: &TestDaemon, what: &str, done: impl Fn(&ManifestRootStatus) -> bool) -> ManifestRootStatus {
+pub(super) async fn wait_status(daemon: &TestDaemon, what: &str, done: impl Fn(&ManifestRootStatus) -> bool) -> ManifestRootStatus {
     for _ in 0..240 {
         let read = status(daemon).await;
         if done(&read) {
@@ -366,6 +370,9 @@ async fn a_private_charter_is_fetched_with_a_minted_token() {
     let _logging = tracing::dispatcher::set_default(&dispatch);
     let fleet = Fleet::new().await;
     let daemon = fleet.start(SETTING, REPOSITORY, "app").await;
+    // Where the documentation says the id to bind the charter to is, `machine_id` being the host's name.
+    let id = std::fs::read_to_string(daemon.config_dir().join(daemon.host_name().as_str()).join("host-id")).expect("host-id");
+    assert_eq!(id.trim(), host_id(&daemon).await);
     applied(&daemon, "app-reads").await;
     let first = wait_status(&daemon, "applied", |status| status.applied_revision.is_some()).await;
     assert_eq!(first.source_error, None);
@@ -392,8 +399,10 @@ async fn a_private_charter_is_fetched_with_a_minted_token() {
 #[tokio::test(start_paused = true)]
 async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_applied() {
     const CREDENTIAL: &str = "the charter's `flotilla-work` credential";
-    let cases: [(Option<Relay>, &str, &str); 4] = [
+    let cases: [(Option<Relay>, &str, &str); 5] = [
         (Some(Relay::Refuses), "refused: flotilla.work at", "could not be checked"),
+        // The installation may be sound: it is this host's token that was not taken (#5573).
+        (Some(Relay::RefusesToken), "did not accept this host's relay token (HTTP 401 Unauthorized)", "no installation"),
         (Some(Relay::Unreachable), "could not be checked: flotilla.work at", "credential refused"),
         (Some(Relay::Silent), "could not be checked: no token within", "credential refused"),
         // flotilla.work mints, and GitHub does not take it: its answer is told to the first to fetch,
@@ -424,6 +433,8 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
         let failed = wait_status(&daemon, says, |status| status.source_error.as_ref().is_some_and(told)).await;
         let error = failed.source_error.expect("a cause");
         assert!(error.contains(CREDENTIAL) && !error.contains(never) && !error.contains(TOKEN), "{error}");
+        assert_eq!(error.contains("`[relay] consumer_token_file`"), relay == Some(Relay::RefusesToken), "{error}");
+        assert!(!error.contains(CONSUMER_TOKEN) && !logs.text().contains(CONSUMER_TOKEN), "{says}: the relay token was told");
         assert_eq!(failed.applied_revision, revision, "the last applied revision stays");
         let CommandValue::FleetHealth(health) = daemon.execute(CommandAction::QueryFleetHealth {}).await else { panic!("fleet health") };
         let conditions = health.hosts.iter().flat_map(|host| host.degraded_conditions.clone()).collect::<Vec<_>>();

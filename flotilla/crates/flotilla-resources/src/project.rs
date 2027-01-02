@@ -30,6 +30,10 @@ impl Resource for Project {
         SupervisionTarget::validate_addresses(spec.supervision.as_deref())
     }
 
+    fn required_records(spec: &Self::Spec) -> Vec<(&'static str, String)> {
+        spec.parent.iter().map(|parent| (Self::API_PATHS.kind, parent.clone())).collect()
+    }
+
     fn validate_spec_with_named_siblings(
         meta: &InputMeta,
         spec: &Self::Spec,

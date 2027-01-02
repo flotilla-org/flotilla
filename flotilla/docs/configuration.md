@@ -806,8 +806,8 @@ all answer and none lists the instance; until then, abandon the convoy to end it
 When the provider declares `host_path` storage and its `storage_host` is the id of the host of a vessel's adopted worktree, the
 vessel mounts that worktree and its main repository's `.git`, each at its own
 path, and runs its processes as the worktree's owner; otherwise it clones in the
-vessel. The id is what the `host-id` file under that host's state directory holds,
-not the host's name. The vessel's status records which, as `storage`.
+vessel. The id is what that host's `host-id` file holds
+([where it is](#the-hosts-id)), not the host's name. The vessel's status records which, as `storage`.
 
 Admission asks the drydockd of each drydock kind it could choose whether it has room
 ([Asking for room](../../drydock/README.md#asking-for-room)), through the host driving it, and waits
@@ -2130,6 +2130,15 @@ checkout. Other hosts receive authored definitions through federation. The
 cache is private to the daemon and must be outside development checkouts.
 `path` is relative to the repository; omit it to read the repository root.
 
+#### The host's id
+
+A host makes its id at its first start and keeps it in
+`<state>/<machine_id>/host-id`. `<state>` is `$XDG_STATE_HOME/flotilla`, or else
+`~/.local/state/flotilla`. `<machine_id>` is that setting of its `daemon.toml`, which
+`scripts/setup-fleet-host` sets to the host's `host_name`: there the file is
+`<state>/<host_name>/host-id`. Where `daemon.toml` does not set it, it is what
+`/etc/machine-id` holds, or on macOS the machine's `IOPlatformUUID`.
+
 #### A private charter on a new fleet
 
 By default the fetch signs in with whatever this host's Git has: a credential helper,
@@ -2153,7 +2162,7 @@ branch = "main"
    operator bind this host's install to that installation (`relay-admin github bind`,
    [GitHub App tokens](#github-app-tokens-minted-by-flotillawork)).
 2. Give the host its `[relay]`, start it once, and set `reconciler_root` to the id it made for
-   itself: what the `host-id` file under its state directory holds.
+   itself: what its [`host-id` file](#the-hosts-id) holds.
 3. Add `[manifests]` as above, and restart. `scripts/setup-fleet-host` writes both tables
    ([Setting up a fleet's host](host-setup.md)).
 4. `flotilla manifest status` shows the commit that was applied, or why there is none.
@@ -2172,6 +2181,7 @@ which of these it is:
 | The error says | What it means |
 |---|---|
 | ``the charter's `flotilla-work` credential refused: …`` | flotilla.work answered no, or GitHub stopped accepting the token; the reason follows |
+| `… did not accept this host's relay token …` | flotilla.work does not know the token in the file `[relay] consumer_token_file` names, or not for the install `install_id` names. It says nothing of the App's installation |
 | ``the charter's `flotilla-work` credential could not be checked: …`` | flotilla.work could not be reached or did not answer; it is tried again |
 | ``<repo> refused the charter's `flotilla-work` credential: …`` | flotilla.work gave a token, and GitHub did not accept it for this repository |
 
@@ -2350,6 +2360,11 @@ applied revision and refusal reason; source refusals also raise fleet-health
 attention. Fetch and parse failures retain the last applied revision and its
 records. Pre-roll `flotillad validate --from-daemon` reads the same bound heads,
 using raw inputs and the candidate binary's parser.
+
+A document that needs another to be there first, as a `FleetDesignation` needs its Project and a
+Project its `parent`, is applied after it when one revision declares both, whatever their files are
+called. One that needs a record neither the revision nor the store holds is refused, and so are
+documents that need each other.
 
 Reconciliation remains additive for fleet resource envelopes: removing a file
 does not delete its object. Live drift and unmanaged objects remain subject to

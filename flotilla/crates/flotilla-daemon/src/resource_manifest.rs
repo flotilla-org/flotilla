@@ -38,7 +38,10 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
-use crate::charter_delegation::BoundCharterReader;
+use crate::{
+    apply_order::{apply_order, Placed},
+    charter_delegation::BoundCharterReader,
+};
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -64,6 +67,39 @@ struct ManifestDocumentContext<'a> {
     revision: &'a str,
     key: &'a DocumentKey,
     identity: &'a ObjectIdentity,
+}
+
+/// One document of a revision: the `index`th of the file at `path`.
+struct DeclaredDocument {
+    path: PathBuf,
+    index: usize,
+    key: DocumentKey,
+    identity: Result<ObjectIdentity, String>,
+    document: Value,
+}
+
+/// The order `declared` is applied in: each document after those of the revision it is refused
+/// without, and otherwise as the files hold them. A suspended document is not written, so it waits
+/// for none.
+fn revision_order(declared: &[DeclaredDocument], spec: &ManifestRootSpec) -> Vec<Placed> {
+    let mut places = BTreeMap::<_, Vec<usize>>::new();
+    for (place, document) in declared.iter().enumerate() {
+        if let Ok(ObjectIdentity { kind, namespace, name }) = &document.identity {
+            let kind = flotilla_store::canonical_resource_kind(kind).unwrap_or(kind);
+            places.entry((kind, namespace.as_str(), name.as_str())).or_default().push(place);
+        }
+    }
+    let requires = declared.iter().map(|document| {
+        let Ok(identity) = &document.identity else { return BTreeSet::new() };
+        if spec.suspended.contains(&document.key) {
+            return BTreeSet::new();
+        }
+        // One that does not decode is refused for that as it is applied.
+        let required = flotilla_store::required_records(&document.document).unwrap_or_default();
+        let declared = required.iter().filter_map(|(kind, name)| places.get(&(*kind, identity.namespace.as_str(), name.as_str())));
+        declared.flatten().copied().collect()
+    });
+    apply_order(requires.collect())
 }
 
 impl fmt::Display for ObjectIdentity {
@@ -607,6 +643,7 @@ impl ResourceManifestReconciler {
         // Files this revision holds but that did not yield every document's identity: they may
         // still declare a document the root applied, so none of theirs is judged removed.
         let mut unread = BTreeSet::new();
+        let mut declared = Vec::new();
         for (path, parsed) in files {
             let relative = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
             let parsed = match parsed {
@@ -644,35 +681,50 @@ impl ResourceManifestReconciler {
                         }
                     }
                 };
-                let document_revision = document
-                    .pointer("/metadata/annotations/flotilla.work~1charter-revision")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&revision)
-                    .to_string();
-                let result = match identity {
-                    Ok(identity) => {
-                        self.reconcile_document(
-                            ManifestDocumentContext { path: &relative, revision: &document_revision, key: &key, identity: &identity },
-                            document,
-                            &root_resource.spec,
-                            previous.get(&key),
-                            &mut report,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason),
-                };
-                match result {
-                    Ok(state) => {
-                        documents.insert(key, state);
-                    }
-                    Err(reason) => {
-                        let state = refused_state(reason.clone(), previous.get(&key));
-                        documents.insert(key, state);
-                        let path =
-                            if index == 0 { relative.clone() } else { PathBuf::from(format!("{}#{}", relative.display(), index + 1)) };
-                        report.errors.push(ManifestDocumentError { path, reason });
-                    }
+                declared.push(DeclaredDocument { path: relative.clone(), index, key, identity, document });
+            }
+        }
+        let order = revision_order(&declared, &root_resource.spec);
+        let keys: Vec<_> = declared.iter().map(|declared| declared.key.clone()).collect();
+        let mut declared: Vec<_> = declared.into_iter().map(Some).collect();
+        for Placed { document, circle } in order {
+            let DeclaredDocument { path: relative, index, key, identity, document } =
+                declared[document].take().expect("each document has one place");
+            let document_revision = document
+                .pointer("/metadata/annotations/flotilla.work~1charter-revision")
+                .and_then(Value::as_str)
+                .unwrap_or(&revision)
+                .to_string();
+            let result = match identity {
+                Ok(identity) if !circle.is_empty() => {
+                    let others =
+                        circle.iter().map(|other| format!("{}/{}/{}", keys[*other].kind, keys[*other].namespace, keys[*other].name));
+                    Err(format!(
+                        "{identity} and {} refer to each other, so none of them can be applied first",
+                        others.collect::<Vec<_>>().join(", ")
+                    ))
+                }
+                Ok(identity) => {
+                    self.reconcile_document(
+                        ManifestDocumentContext { path: &relative, revision: &document_revision, key: &key, identity: &identity },
+                        document,
+                        &root_resource.spec,
+                        previous.get(&key),
+                        &mut report,
+                    )
+                    .await
+                }
+                Err(reason) => Err(reason),
+            };
+            match result {
+                Ok(state) => {
+                    documents.insert(key, state);
+                }
+                Err(reason) => {
+                    let state = refused_state(reason.clone(), previous.get(&key));
+                    documents.insert(key, state);
+                    let path = if index == 0 { relative.clone() } else { PathBuf::from(format!("{}#{}", relative.display(), index + 1)) };
+                    report.errors.push(ManifestDocumentError { path, reason });
                 }
             }
         }
