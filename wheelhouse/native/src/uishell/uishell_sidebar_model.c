@@ -169,6 +169,8 @@ uishell_sidebar_model_set_content(UIShell_SidebarModel *model, UIShell_SidebarMo
   v->outcome = uishell_sidebar_model_text(arena, view.outcome);
   v->refusal = uishell_sidebar_model_text(arena, view.refusal);
   v->why = uishell_sidebar_model_text(arena, view.why);
+  v->held = uishell_sidebar_model_text(arena, view.held);
+  v->close_all = uishell_sidebar_model_text(arena, view.close_all);
   v->short_label = uishell_sidebar_model_text(arena, view.short_label);
   v->medium_label = uishell_sidebar_model_text(arena, view.medium_label);
   v->table = uishell_sidebar_model_text(arena, view.table);

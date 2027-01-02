@@ -345,6 +345,8 @@ mod tests {
                 rows: 24,
                 epoch: None,
                 protocol: PROTOCOL_VERSION,
+                at_prompt: false,
+                running: None,
             }],
         };
         let known = PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory).expect("encode directory");

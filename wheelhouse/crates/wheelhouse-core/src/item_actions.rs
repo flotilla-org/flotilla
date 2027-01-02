@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use crate::sidebar::{Hold, Holder};
 use crate::{EntityRef, WorkspaceId};
 
 /// How an item opens.
@@ -50,7 +51,7 @@ pub enum MenuGroup {
     Link,
     /// The owner's verbs that destroy something.
     Destructive,
-    /// What only this Wheelhouse forgets.
+    /// What only this Wheelhouse forgets, or closes.
     Here,
 }
 
@@ -63,6 +64,13 @@ pub enum MenuAction<V> {
     OpenLink,
     CopyLink,
     Remove,
+    /// Show this terminal, which keeps a finished crew's workspace open.
+    GoTo {
+        workspace: WorkspaceId,
+        slot: String,
+    },
+    /// Close this workspace for good, whatever keeps it open.
+    CloseAnyway(WorkspaceId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +78,8 @@ pub struct MenuItem<V> {
     pub action: MenuAction<V>,
     pub label: Cow<'static, str>,
     pub group: MenuGroup,
+    /// What is asked first. An owner's verb has its own.
+    pub question: Option<String>,
 }
 
 /// What the Core can do with an item, beside its source's verbs.
@@ -82,9 +92,10 @@ pub struct Offers {
 }
 
 /// The menu of a row standing for an item whose source offers `verbs`, group
-/// by group, each in the order given.
-pub fn row_menu<V>(offers: Offers, verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
-    let own = |action, label, group| MenuItem { action, label: Cow::Borrowed(label), group };
+/// by group, each in the order given. What `held` says keeps a finished crew
+/// open can be gone to, or closed anyway.
+pub fn row_menu<V>(offers: Offers, held: &[Hold], verbs: impl IntoIterator<Item = SourceVerb<V>>) -> Vec<MenuItem<V>> {
+    let own = |action, label, group| MenuItem { action, label: Cow::Borrowed(label), group, question: None };
     let mut items = Vec::new();
     items.extend(offers.opens.then(|| own(MenuAction::Open, Opening::Best.label(), MenuGroup::Openings)));
     items.extend(offers.splits.then(|| own(MenuAction::OpenInSplit, Opening::InSplit.label(), MenuGroup::Openings)));
@@ -92,7 +103,24 @@ pub fn row_menu<V>(offers: Offers, verbs: impl IntoIterator<Item = SourceVerb<V>
         action: MenuAction::Verb(verb.verb),
         label: verb.label,
         group: if verb.destructive { MenuGroup::Destructive } else { MenuGroup::Verbs },
+        question: None,
     }));
+    for hold in held {
+        if let Holder::Running(terminals) = &hold.by {
+            items.extend(terminals.iter().map(|running| MenuItem {
+                action: MenuAction::GoTo { workspace: running.workspace, slot: running.slot.clone() },
+                label: format!("Go to {}", running.called()).into(),
+                group: MenuGroup::Openings,
+                question: None,
+            }));
+        }
+        items.push(MenuItem {
+            action: MenuAction::CloseAnyway(hold.workspace),
+            label: format!("Close “{}” anyway…", hold.name).into(),
+            group: MenuGroup::Here,
+            question: Some(hold.question()),
+        });
+    }
     if offers.has_link {
         items.push(own(MenuAction::OpenLink, "Open in browser", MenuGroup::Link));
         items.push(own(MenuAction::CopyLink, "Copy link", MenuGroup::Link));

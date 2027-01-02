@@ -268,6 +268,15 @@ Address).
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
 
+## From ABI 30
+
+ABI 31 says what holds a finished crew open (wheelhouse#1017).
+`wheelhouse_observe_running` takes each terminal something runs in
+(`WheelhouseRunningInput`: workspace, slot, name, whether closing stops it)
+rather than workspaces. A stream node gains `held` and, for the group,
+`close_all`, its button's words. A row menu item gains `workspace`, `slot` and
+`question`.
+
 ## From ABI 29
 
 ABI 30 adds a View's places to the [tool strip](tool-strip.md#a-views-places):

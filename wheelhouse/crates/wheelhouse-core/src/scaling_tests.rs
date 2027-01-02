@@ -609,7 +609,7 @@ fn kept_variables_follow_a_parents_change() {
         |membership: &str| patch("project", "p", vec![("group".into(), text("g")), ("flotilla.project".into(), text(membership))]);
     state.apply_provider_patch(PROVIDER, project("ordinary"));
     state.apply_provider_patch(PROVIDER, patch("vessel", "v", vec![("group".into(), text("g"))]));
-    let surface = |state: &ControllerState| state.presentation_in(&state.evaluate_revision());
+    let surface = |state: &ControllerState| state.presentation_in(&state.evaluate_revision(), &Default::default());
     let density = |surface: &SurfaceSnapshot| surface.sections[0].nodes[0].children[0].content.fields[0].value.clone();
     assert_eq!(density(&surface(&state)), "roomy");
     state.apply_provider_patch(PROVIDER, project("special"));
@@ -660,7 +660,7 @@ fn template_resolutions_follow_the_layers_that_apply() {
     {
         state.apply_provider_patch(PROVIDER, patch(kind, id, vec![("flotilla.project".into(), text(project))]));
     }
-    let surface = state.presentation_in(&state.evaluate_revision());
+    let surface = state.presentation_in(&state.evaluate_revision(), &Default::default());
     let shown: BTreeMap<String, String> = surface.sections[0]
         .nodes
         .iter()

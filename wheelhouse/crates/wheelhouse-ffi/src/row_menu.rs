@@ -22,12 +22,18 @@ pub struct WheelhouseRowMenuItem {
     /// WHEELHOUSE_ROW_MENU_*.
     pub group: u32,
     /// It is `act`, an index into the menu's acts; else `intent`, a
-    /// WHEELHOUSE_INTENT_*, of its entity.
+    /// WHEELHOUSE_INTENT_*, of its entity, or of `workspace` if it has one.
     pub is_act: u32,
     pub act: usize,
+    /// 0 for an item that shows the terminal `slot` of `workspace`.
     pub intent: u32,
     /// The act has a form to open: it asks for something, or whether to.
     pub asks: u32,
+    /// The workspace it is about; zero for none.
+    pub workspace: WorkspaceIdView,
+    pub slot: Text,
+    /// What to ask before its intent; empty to go ahead.
+    pub question: Text,
 }
 
 /// A row's menu, borrowed until the next wheelhouse_row_menu_read of it.
@@ -62,12 +68,21 @@ impl WheelhouseRowMenu {
         self.acts.fill(acts, &[]);
         self.items.clear();
         self.items.extend(self.menu.items().iter().map(|item| {
-            let (act, intent) = match item.action {
+            let (mut workspace, mut slot) = (None, "");
+            let (act, intent) = match &item.action {
                 MenuAction::Open | MenuAction::OpenLink => (None, WHEELHOUSE_INTENT_ACTIVATE),
                 MenuAction::OpenInSplit => (None, WHEELHOUSE_INTENT_OPEN_IN_SPLIT),
                 MenuAction::CopyLink => (None, WHEELHOUSE_INTENT_COPY_SUBJECT_URL),
                 MenuAction::Remove => (None, WHEELHOUSE_INTENT_REMOVE_ENDED),
-                MenuAction::Verb(act) => (Some(act), 0),
+                MenuAction::Verb(act) => (Some(*act), 0),
+                MenuAction::GoTo { workspace: of, slot: key } => {
+                    (workspace, slot) = (Some(*of), key);
+                    (None, 0)
+                }
+                MenuAction::CloseAnyway(of) => {
+                    workspace = Some(*of);
+                    (None, WHEELHOUSE_INTENT_CLOSE_WORKSPACE)
+                }
             };
             WheelhouseRowMenuItem {
                 label: Text::borrowed(&item.label),
@@ -82,6 +97,9 @@ impl WheelhouseRowMenu {
                 act: act.unwrap_or(0),
                 intent,
                 asks: act.is_some_and(|act| acts[act].asks()) as u32,
+                workspace: workspace_view(workspace),
+                slot: Text::borrowed(slot),
+                question: Text::borrowed(item.question.as_deref().unwrap_or_default()),
             }
         }));
     }
