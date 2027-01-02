@@ -8,7 +8,7 @@
 use std::{
     collections::BTreeMap,
     env, fs, io,
-    ops::Bound,
+    ops::{Bound, Range},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -233,6 +233,17 @@ fn media_type(headers: &HeaderMap) -> Option<String> {
     headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_owned)
 }
 
+/// The bytes of an object of `len` that `Range: bytes=<first>-[<last>]` or `bytes=-<count>` asks for, as far as
+/// it holds them.
+fn asked(range: &HeaderValue, len: usize) -> Option<Range<usize>> {
+    let (first, last) = range.to_str().ok()?.strip_prefix("bytes=")?.split_once('-')?;
+    if first.is_empty() {
+        return Some(len.saturating_sub(last.parse().ok()?)..len);
+    }
+    let end = if last.is_empty() { len } else { last.parse::<usize>().ok()?.saturating_add(1).min(len) };
+    Some(first.parse().ok()?..end)
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -294,9 +305,20 @@ impl State {
             }
             ("GET" | "HEAD", None) => {
                 let Some(object) = self.objects.get(&key) else { return refused(StatusCode::NOT_FOUND, "no such object") };
-                let mut response = respond(StatusCode::OK, object.body.clone());
+                let len = object.body.len();
+                let mut response = match request.headers.get(header::RANGE).and_then(|range| asked(range, len)) {
+                    None => respond(StatusCode::OK, object.body.clone()),
+                    Some(range) if range.start >= len => return refused(StatusCode::RANGE_NOT_SATISFIABLE, "the range is past the object"),
+                    Some(range) => {
+                        let mut response = respond(StatusCode::PARTIAL_CONTENT, &object.body[range.clone()]);
+                        let held = format!("bytes {}-{}/{len}", range.start, range.end - 1);
+                        response.headers_mut().insert(header::CONTENT_RANGE, held.parse().expect("a range is a header value"));
+                        response
+                    }
+                };
+                let sent = response.body().size_hint().exact().expect("a body in memory");
                 let headers = response.headers_mut();
-                headers.insert(header::CONTENT_LENGTH, object.body.len().into());
+                headers.insert(header::CONTENT_LENGTH, sent.into());
                 headers.insert(header::ETAG, HeaderValue::from_static("\"stand-in\""));
                 headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
                 response
@@ -341,7 +363,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use object_store::MultipartUpload;
+    use object_store::{GetOptions, GetRange, MultipartUpload, ObjectStoreExt};
 
     #[test]
     fn the_oldest_written_go_past_the_limit() {
@@ -355,6 +377,20 @@ mod tests {
         assert_eq!(write("a", 6), ("a b".to_owned(), 10), "written again, `a` counts once");
         assert_eq!(write("c", 1), ("a c".to_owned(), 7), "and is newer than `b`");
         assert_eq!(objects.by_age.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn part_of_an_object_is_read() {
+        let (store, key) = (store(), Path::from("object"));
+        store.put(&key, "0123456789".into()).await.expect("a write");
+        for (range, held) in [(0..4, "0123"), (7..10, "789"), (7..40, "789")] {
+            assert_eq!(store.get_range(&key, range).await.expect("a part of it"), held.as_bytes());
+        }
+        let options = GetOptions { range: Some(GetRange::Suffix(3)), ..GetOptions::default() };
+        let end = store.get_opts(&key, options).await.expect("its end");
+        assert_eq!((end.range.clone(), end.meta.size), (7..10, 10));
+        assert_eq!(end.bytes().await.expect("its bytes"), "789".as_bytes());
+        store.get_range(&key, 10..12).await.expect_err("it ends there");
     }
 
     #[tokio::test]

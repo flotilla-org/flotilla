@@ -540,7 +540,8 @@ sidecars such as a sub-agent's transcript), how the harness writes them (a
 resume or a compaction appends, a fork copies or references its parent's
 history, a replacement starts another transcript) and the restore set a resume
 needs. The connector's launcher, not the log, plans the resume. It ships as one stream per thread,
-keyed `sessions/<harness>/<thread>/<generation>/<seq>`, so a later
+keyed `sessions/<harness>/<thread>/<generation>/<seq>` (or, once generations are written in
+the append-only log format, `streams/sessions/<harness>/<thread>/…`), so a later
 AgentSession on the same thread appends to the same stream (#3796). Each launch
 writes its part in a generation of its own, starting where the last one ended
 if the file still holds it; a replaced or rewritten transcript starts a

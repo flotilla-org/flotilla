@@ -37,6 +37,7 @@ path = "lib.rs"
 "color-eyre" = {version = "=0.6.5"}
 "comfy-table" = {version = "=7.2.2"}
 "console_error_panic_hook" = {version = "=0.1.7"}
+"crc32c" = {version = "=0.6.9"}
 "crokey" = {version = "=1.5.1"}
 "crossterm" = {version = "=0.29.0", features = ["event-stream"]}
 "data-encoding" = {version = "=2.11.1"}
@@ -185,6 +186,7 @@ path = "lib.rs"
 "xa11y-core" = {version = "=0.17.2", default-features = false, features = ["test-support"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 "zeroize" = {version = "=1.9.2", features = ["derive"]}
+"zstd" = {version = "=0.14.6", default-features = false, features = ["arrays"]}
 
 [target."cfg(any(unix, windows))".dependencies]
 "image-webp" = {version = "=0.2.5"}

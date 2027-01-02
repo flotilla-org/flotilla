@@ -17,6 +17,11 @@
 //!   the last chunk's header, and advances only once the store has confirmed a write; after a
 //!   restart it carries on without a duplicate or a gap. A racing writer's chunk is kept.
 //!
+//! Streams are also read where their generations are stored in the append-only log format
+//! ([`flotilla_append_log`]), as the stream `sessions/<harness>/<thread>`, each file saying its `launch`
+//! and its `file`. Every reader here joins generations of either kind in order; nothing writes that format
+//! yet.
+//!
 //! The bytes come through a [`ByteSource`], so where the file lives is the source's business, not
 //! the shipper's. [`VesselTranscript`] reads a home in a vessel through the vessel's agent.
 //!
@@ -27,7 +32,9 @@
 
 mod ahead;
 mod chunk;
+mod chunks;
 mod follow;
+mod log;
 mod memory;
 mod page;
 mod read;
@@ -40,7 +47,7 @@ mod stream;
 pub use flotilla_agent_connector::{MemoryKey, StreamKey};
 pub use follow::{transcripts, Followed, Listed, ListedKind, VesselFiles, VesselTranscript};
 pub use memory::{newest_memory, Memory, MemoryFile};
-pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
+pub use page::{list, read_page, summary, Cursor, Page, Part, Place, StreamSummary};
 pub use read::{read, Generation, ReadError};
 pub use rebuild::{restore_set, NotRestored, Restored};
 pub use shipped::Shipped;

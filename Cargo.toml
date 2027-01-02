@@ -44,6 +44,7 @@ members = [
     "flotilla/crates/flotilla-agent",
     "flotilla/crates/flotilla-agent-connector",
     "flotilla/crates/flotilla-ai-utility",
+    "flotilla/crates/flotilla-append-log",
     "flotilla/crates/flotilla-build-features",
     "flotilla/crates/flotilla-capability-contract",
     "flotilla/crates/flotilla-change-request",
@@ -228,6 +229,7 @@ console_error_panic_hook = "0.1.7"
 conversation-events = {path = "fearnought/crates/conversation-events"}
 core-foundation = "0.10"
 core-graphics = "0.24"
+crc32c = "0.6"
 crokey = "1.4"
 crossterm = "0.29"
 data-encoding = "2"
@@ -264,6 +266,7 @@ flotilla-admission = {path = "flotilla/crates/flotilla-admission"}
 flotilla-agent = {path = "flotilla/crates/flotilla-agent"}
 flotilla-agent-connector = {path = "flotilla/crates/flotilla-agent-connector"}
 flotilla-ai-utility = {path = "flotilla/crates/flotilla-ai-utility"}
+flotilla-append-log = {path = "flotilla/crates/flotilla-append-log"}
 flotilla-build-features = {path = "flotilla/crates/flotilla-build-features"}
 flotilla-build-features-async = {path = "flotilla/crates/flotilla-build-features-async"}
 flotilla-build-features-base = {path = "flotilla/crates/flotilla-build-features-base"}
@@ -606,11 +609,15 @@ xa11y-windows = {version = "=0.17.2", default-features = false}
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"
+zstd = {version = "0.14", default-features = false, features = ["arrays"]}
 
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.zstd-sys]
 opt-level = 3
 
 [profile.dev.package.png]

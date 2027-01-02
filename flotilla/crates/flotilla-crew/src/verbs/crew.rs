@@ -597,7 +597,7 @@ struct SessionLog {
     /// The thread's harness, as `session-log list` names it before the colon.
     harness: String,
     thread: String,
-    /// Where the page starts (`<generation>.<seq>`); the log's start when absent.
+    /// Where the page starts (`<generation>.<seq>` or `<generation>@<byte>`, as the last page named it); the log's start when absent.
     from: Option<String>,
 }
 

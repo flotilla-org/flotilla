@@ -355,7 +355,7 @@ async fn assert_paged(store: &dyn ObjectStore, whole: &[Generation], page_bytes:
                     file: part.file,
                     start: part.offset,
                     bytes: part.bytes,
-                    chain: String::new(),
+                    chain: None,
                     closed: part.closed,
                 }),
             }
@@ -370,7 +370,7 @@ async fn assert_paged(store: &dyn ObjectStore, whole: &[Generation], page_bytes:
         from = page.next;
     }
     let drop_chain = |generations: &[Generation]| -> Vec<Generation> {
-        generations.iter().cloned().map(|generation| Generation { chain: String::new(), ..generation }).collect()
+        generations.iter().cloned().map(|generation| Generation { chain: None, ..generation }).collect()
     };
     // A generation with no chunk but its close marker holds no bytes in either read.
     assert_eq!(drop_chain(&joined), drop_chain(whole));
