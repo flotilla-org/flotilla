@@ -318,8 +318,8 @@ uishell_picker_act(UIShell_PickerPage *p, U32 act, WheelhouseText key, Wheelhous
   rd_request_frame();
 }
 
-// The menu that is open, of a value's choices or of the workflows with no
-// tile: first in the page, so it lies over the rest.
+// The menu that is open, of a value's choices or of the workflows that say
+// nothing of themselves: first in the page, so it lies over the rest.
 internal void
 uishell_picker_menu(UIShell_PickerPage *p, WheelhousePicker *shown)
 {
@@ -331,8 +331,8 @@ uishell_picker_menu(UIShell_PickerPage *p, WheelhousePicker *shown)
   UIShell_Choice *choices = push_array(p->scratch, UIShell_Choice, count);
   if(undo)
   {
-    String8 back = uishell_sidebar_string(row->back_to);
-    choices[0] = (UIShell_Choice){.label = str8_lit("Undo my pick"), .note = back.size ? push_str8f(p->scratch, "back to: %S", back) : str8_zero()};
+    String8 back = uishell_sidebar_string(row->back_to), source = uishell_sidebar_string(row->source);
+    choices[0] = (UIShell_Choice){.label = str8_lit("Undo my pick"), .note = back.size ? push_str8f(p->scratch, "%S, back to: %S", source, back) : source};
   }
   for(U64 i = undo; i < count; i += 1)
   {
@@ -372,30 +372,213 @@ uishell_picker_dismiss(UIShell_PickerPage *p)
   if(uishell_menu_dismissed(&p->v->menu, p->root, &p->v->focus, str8_lit("picker"))) { uishell_picker_act(p, WHEELHOUSE_PICKER_CLOSE_MENU, none, none); }
 }
 
-internal void
-uishell_picker_heading(UIShell_PickerPage *p, String8 text, String8 id)
+// A kind of work, by its name: the picked one is washed and ringed.
+internal B32
+uishell_picker_kind(UIShell_Look *l, Rng2F32 rect, WheelhousePickerKind *kind, String8 id)
 {
-  p->y += p->look.space_l;
-  p->y += uishell_text(&p->look, p->root, v2f32(p->x0, p->y), p->x1 - p->x0, text, p->look.muted, id, 0) + p->look.space_s;
+  UI_Box *box = &ui_nil_box;
+  UI_Rect(rect) UI_CornerRadius(ui_corner_radius_fit(rect, l->radius_pill)) UI_TextAlignment(UI_TextAlign_Center)
+    UI_BackgroundColor(kind->selected ? l->surface : v4f32(0, 0, 0, 0)) UI_TextColor(kind->selected ? l->text : l->muted)
+  {
+    ui_set_next_border_color(l->edge);
+    box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
+                                    UI_BoxFlag_DrawActiveEffects|(kind->selected ? UI_BoxFlag_DrawBorder : 0)|UI_BoxFlag_DisableFocusOverlay|
+                                    UI_BoxFlag_DisableFocusBorder, "%S###%S_kind", uishell_sidebar_string(kind->label), id);
+  }
+  uishell_focus_ring(l, box);
+  UI_Signal sig = ui_signal_from_box(box);
+  if(ui_pointed_at(box) && kind->help.len) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = box->key;
+    ui_label(uishell_sidebar_string(kind->help));
+  }
+  return ui_clicked(sig);
 }
 
-// A grid of as many tiles across as fit with all they say; returns the one clicked, or `count`.
-internal U64
-uishell_picker_tiles(UIShell_PickerPage *p, WheelhousePickerTile *tiles, U64 count, String8 id)
+// The kinds, in a row that wraps, and after them the menu of those that say
+// nothing of themselves. Returns the one clicked, or 0.
+internal const WheelhousePickerKind *
+uishell_picker_kinds(UIShell_PickerPage *p, WheelhousePicker *shown)
 {
   UIShell_Look *l = &p->look;
-  F32 w = p->x1 - p->x0, least = 1, gap = l->space_s, tile_h = uishell_tile_height(l);
-  for(U64 i = 0; i < count; i += 1) { least = Max(least, uishell_tile_width(l, uishell_sidebar_string(tiles[i].label), uishell_sidebar_string(tiles[i].help))); }
-  U64 across = Clamp(1, (U64)((w + gap)/(least + gap)), Max(count, 1)), clicked = count;
-  F32 tile_w = floor_f32((w - (across - 1)*gap)/across);
+  WheelhouseText none = {0};
+  const WheelhousePickerKind *clicked = 0;
+  UIShell_Chip others = {.label = str8_lit("Other"), .open = shown->more};
+  F32 x = p->x0;
+  U64 count = shown->kind_count + (shown->other_count != 0);
   for(U64 i = 0; i < count; i += 1)
   {
-    F32 x = p->x0 + (i % across)*(tile_w + gap), y = p->y + (i/across)*(tile_h + gap);
-    UI_Parent(p->root) if(uishell_tile(l, r2f32p(x, y, x + tile_w, y + tile_h), uishell_sidebar_string(tiles[i].label), uishell_sidebar_string(tiles[i].help),
-                                       push_str8f(p->scratch, "picker_%S_%llu", id, (unsigned long long)i), tiles[i].selected)) { clicked = i; }
+    WheelhousePickerKind *kind = i < shown->kind_count ? (WheelhousePickerKind *)&shown->kinds[i] : 0;
+    F32 w = kind ? uishell_text_width(l, l->font, uishell_sidebar_string(kind->label)) + 2*l->space_s : uishell_chip_value_width(l, &others);
+    w = Min(w, p->x1 - p->x0);
+    // The padding right of the menu's arrow isn't seen, and may hang over.
+    if(x > p->x0 && x + w > p->x1 + (kind ? 0 : l->space_m)) { x = p->x0; p->y += l->control_h + l->space_xs; }
+    Rng2F32 rect = r2f32p(x, p->y, x + w, p->y + l->control_h);
+    UI_Parent(p->root)
+    {
+      if(kind) { if(uishell_picker_kind(l, rect, kind, push_str8f(p->scratch, "picker_%llu", (unsigned long long)i))) { clicked = kind; } }
+      else
+      {
+        UI_Signal sig = {0};
+        UI_TextColor(l->muted) { sig = uishell_chip_value(l, rect, &others, str8_lit("picker_others")); }
+        if(ui_clicked(sig))
+        {
+          uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_MORE, none, none);
+          uishell_menu_from(&p->v->menu, p->root, sig.box->key, sig.box->key);
+        }
+      }
+    }
+    x += w;
   }
-  if(count) { p->y += ((count + across - 1)/across)*(tile_h + gap) - gap; }
+  p->y += l->control_h;
   return clicked;
+}
+
+// Under a value that can be changed: dashed, or whole once the person has
+// picked it.
+typedef struct UIShell_PickerUnderline UIShell_PickerUnderline;
+struct UIShell_PickerUnderline
+{
+  Vec4F32 color;
+  B32 whole;
+};
+
+internal UI_BOX_CUSTOM_DRAW(uishell_picker_underline_draw)
+{
+  UIShell_PickerUnderline *u = (UIShell_PickerUnderline *)user_data;
+  Rng2F32 r = box->rect;
+  F32 dash = floor_f32(box->font_size*0.25f);
+  if(u->whole) { dr_rect(r2f32p(r.x0, r.y1, r.x1, r.y1 + 1), u->color, 0, 0, 0); return; }
+  for(F32 x = r.x0; x < r.x1; x += 2*dash) { dr_rect(r2f32p(x, r.y1, Min(x + dash, r.x1), r.y1 + 1), u->color, 0, 0, 0); }
+}
+
+// A value in a sentence, which can be pressed.
+internal UI_Signal
+uishell_picker_word(UIShell_PickerPage *p, Rng2F32 rect, const WheelhousePickerWord *word, B32 waiting)
+{
+  UIShell_Look *l = &p->look;
+  UI_Box *box = &ui_nil_box;
+  UI_Parent(p->root) UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TextPadding(0) UI_HoverCursor(WM_Cursor_HandPoint)
+    UI_Font(word->own ? l->font_strong : l->font) UI_TextColor(waiting ? l->waiting : l->text)
+    UI_BackgroundColor(word->open ? l->hover : v4f32(0, 0, 0, 0))
+  {
+    box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
+                                    UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "%S###picker_%S_word",
+                                    uishell_sidebar_string(word->text), uishell_sidebar_string(word->key));
+  }
+  UIShell_PickerUnderline *u = push_array(ui_build_arena(), UIShell_PickerUnderline, 1);
+  u->color = word->own ? l->text : l->muted;
+  u->whole = word->own;
+  ui_box_equip_custom_draw(box, uishell_picker_underline_draw, u);
+  uishell_focus_ring(l, box);
+  UI_Signal sig = ui_signal_from_box(box);
+  String8 text = uishell_sidebar_string(word->text), about = uishell_sidebar_string(word->about);
+  B32 cut = uishell_text_width(l, word->own ? l->font_strong : l->font, text) > dim_2f32(rect).x + 1;
+  if(ui_pointed_at(box) && (cut || about.size)) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = box->key;
+    if(cut) { ui_label(text); }
+    if(about.size) { ui_label(about); }
+  }
+  return sig;
+}
+
+// Lays `words` out from `p->y` as running text, values unbroken where a line
+// has room for them, or with `measure` only says how tall they are at their
+// longest. Returns the value pressed, or `count`.
+internal U64
+uishell_picker_words(UIShell_PickerPage *p, const WheelhousePickerWord *words, U64 count, B32 asking, B32 measure, String8 id, F32 *height_out)
+{
+  UIShell_Look *l = &p->look;
+  U64 pressed = count, pieces = 0;
+  F32 x0 = p->x0, x1 = p->x1, x = x0, y = 0, step = l->line + l->space_xs;
+  for(U64 i = 0; i < count; i += 1)
+  {
+    const WheelhousePickerWord *word = &words[i];
+    String8 text = uishell_sidebar_string(measure ? word->longest : word->text);
+    if(word->key.len)
+    {
+      // What is written right after it stays with it.
+      String8 next = i + 1 < count ? uishell_sidebar_string(words[i + 1].text) : str8_zero();
+      F32 tail = uishell_text_width(l, l->font, str8_prefix(next, str8_find_needle(next, 0, str8_lit(" "), 0)));
+      F32 w = uishell_text_width(l, measure || word->own ? l->font_strong : l->font, text);
+      if(x > x0 && x + w + tail > x1) { x = x0; y += step; }
+      w = Min(w, x1 - x - tail);
+      if(!measure && ui_clicked(uishell_picker_word(p, r2f32p(x, p->y + y, x + w, p->y + y + l->line), word, asking && !word->own && !word->steady))) { pressed = i; }
+      x += w;
+      continue;
+    }
+    for(U64 at = 0; at < text.size;)
+    {
+      if(x == x0) { for(; at < text.size && text.str[at] == ' '; at += 1) {} }
+      String8 rest = str8_skip(text, at);
+      U64 fits = 0;
+      for(U64 end = 0; end < rest.size;)
+      {
+        for(; end < rest.size && rest.str[end] == ' '; end += 1) {}
+        for(; end < rest.size && rest.str[end] != ' '; end += 1) {}
+        if(x + uishell_text_width(l, l->font, str8_prefix(rest, end)) > x1) { break; }
+        fits = end;
+      }
+      B32 rests = str8_skip_chop_whitespace(str8_skip(rest, fits)).size != 0;
+      if(fits == 0 && rests && x > x0) { x = x0; y += step; continue; }
+      String8 piece = rests ? str8_prefix(rest, fits ? fits : str8_find_needle(rest, 1, str8_lit(" "), 0)) : rest;
+      F32 w = uishell_text_width(l, l->font, piece);
+      if(!measure && piece.size) UI_Parent(p->root) UI_Rect(r2f32p(x, p->y + y, x + w, p->y + y + l->line)) UI_TextPadding(0) UI_TextColor(l->muted)
+      {
+        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###%S_line_%llu", id, (unsigned long long)pieces);
+        ui_box_equip_display_string(box, piece);
+      }
+      pieces += 1;
+      x += w;
+      at += piece.size;
+      if(rests) { x = x0; y += step; }
+    }
+  }
+  *height_out = y + step;
+  return pressed;
+}
+
+// Opens the menu of the value `word` names, or what it is typed in.
+internal void
+uishell_picker_open_word(UIShell_PickerPage *p, const WheelhousePickerWord *word)
+{
+  WheelhouseText none = {0};
+  String8 id = push_str8f(p->scratch, "picker_%S", uishell_sidebar_string(word->key));
+  UI_Key key = ui_key_from_string(p->root->key, push_str8f(p->scratch, "###%S_word", id));
+  B32 typed = word->typed;
+  uishell_picker_act(p, WHEELHOUSE_PICKER_OPEN_WORD, word->key, none);
+  if(typed) { uishell_page_focus(&p->v->focus, uishell_text_box_key(id)); }
+  else { uishell_menu_from(&p->v->menu, p->root, key, key); }
+}
+
+// What Start will open, in one sentence, and the picks it has no place for.
+// Returns where what comes after it can go at the least, whatever it says.
+internal F32
+uishell_picker_sentence(UIShell_PickerPage *p, WheelhousePicker *shown)
+{
+  UIShell_Look *l = &p->look;
+  WheelhouseText none = {0};
+  U64 count = shown->word_count + 2;
+  WheelhousePickerWord *words = push_array(p->scratch, WheelhousePickerWord, count), *more = &words[count - 1];
+  MemoryCopy(words, shown->sentence, shown->word_count*sizeof(*words));
+  more[-1].text = more[-1].longest = uishell_sidebar_text(str8_lit(" "));
+  *more = (WheelhousePickerWord){.key = uishell_sidebar_text(str8_lit("more")), .text = uishell_sidebar_text(shown->options ? str8_lit("Less") : str8_lit("More…")),
+                                 .longest = uishell_sidebar_text(str8_lit("More…")), .steady = 1};
+  F32 most = 0, height = 0;
+  uishell_picker_words(p, words, count, 0, 1, str8_zero(), &most);
+  F32 least = p->y + most;
+  U64 pressed = uishell_picker_words(p, words, count, shown->asking, 0, str8_lit("picker_sentence"), &height);
+  p->y += height;
+  if(pressed == count - 1) { uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_OPTIONS, none, none); }
+  else if(pressed < count) { uishell_picker_open_word(p, &words[pressed]); }
+  if(shown->picked_count)
+  {
+    pressed = uishell_picker_words(p, shown->picked, shown->picked_count, shown->asking, 0, str8_lit("picker_picked"), &height);
+    p->y += height;
+    if(pressed < shown->picked_count) { uishell_picker_open_word(p, &shown->picked[pressed]); }
+  }
+  return least;
 }
 
 // A line that says something, with a link after it when it has one.
@@ -404,7 +587,7 @@ uishell_picker_said(UIShell_PickerPage *p, String8 text, Vec4F32 color, String8 
 {
   UIShell_Look *l = &p->look;
   Vec2F32 end = {0};
-  F32 x0 = p->x0 + l->space_xs;
+  F32 x0 = p->x0;
   p->y += l->space_s;
   p->y += uishell_text(l, p->root, v2f32(x0, p->y), p->x1 - x0, text, color, id, &end);
   return link.size && uishell_link(l, p->root, &end, x0, p->x1, &p->y, link, id);
@@ -418,7 +601,7 @@ uishell_picker_trouble(UIShell_PickerPage *p, WheelhousePickerTrouble *trouble, 
   UIShell_Look *l = &p->look;
   WheelhouseText none = {0};
   Vec2F32 end = {0};
-  F32 x0 = p->x0 + l->space_xs;
+  F32 x0 = p->x0;
   String8 fix = retry ? str8_lit("Try again") : uishell_sidebar_string(trouble->fix);
   p->y += l->space_s;
   p->y += uishell_text(l, p->root, v2f32(x0, p->y), p->x1 - x0, uishell_sidebar_string(trouble->text), l->refusal, id, &end);
@@ -531,89 +714,36 @@ uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown)
   p->y += y;
 }
 
-// The message box: what to do, what a start would use, and Start. Returns
-// whether it was started.
+// The message box: what to do, and Start. Returns whether it was started.
 internal B32
 uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
 {
   UIShell_PickerViewState *v = p->v;
   UIShell_Look *l = &p->look;
   F32 w = p->x1 - p->x0;
-  p->y += l->space_m;
   UIShell_TextFieldParams params = {
     .id = str8_lit("picker_message"),
     .focus = p->root->key,
     .width = w - 2*l->space_m,
-    .max_lines = 8,
-    .placeholder = uishell_sidebar_string(shown->prompt),
+    .max_lines = 12,
     .page = &v->focus,
   };
   UIShell_TextFieldFrame field = uishell_text_field_keys(l, &v->message, &params);
   B32 ready = shown->ready && str8_skip_chop_whitespace(uishell_text_field_text(&v->message)).size != 0;
 
-  // Two lines at the least, so it reads as a place to write.
-  F32 text_h = Max(field.height, 2*l->line), room = w - 2*l->space_s;
-  String8 options = str8_lit("Options"), start_label = str8_lit("Start");
-  F32 go = uishell_button_width(l, start_label);
-  F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go;
-  // A line has room for the longest each of its chips can say, so no choice
-  // or answer moves one to another line, nor Options and Start, at the end.
-  F32 *needs = push_array(p->scratch, F32, shown->chip_count + 1);
-  Vec2F32 *places = push_array(p->scratch, Vec2F32, shown->chip_count + 1);
-  F32 x = 0, most = 0, y = l->space_m + text_h + l->space_s;
-  for(U64 i = 0; i <= shown->chip_count; i += 1)
-  {
-    const WheelhousePickerChip *chip = i < shown->chip_count ? &shown->chips[i] : 0;
-    needs[i] = end_w;
-    if(chip)
-    {
-      UIShell_Chip picked = {.label = uishell_sidebar_string(chip->longest_own), .picked = 1};
-      needs[i] = Min(room, Max(uishell_chip_width(l, uishell_sidebar_string(chip->longest)), uishell_chip_value_width(l, &picked)));
-    }
-    if(most > 0 && most + needs[i] > room) { x = most = 0; y += l->control_h; }
-    places[i] = v2f32(l->space_s + x, y);
-    most += needs[i] + l->space_xs;
-    if(chip && chip->steady)
-    {
-      UIShell_Chip now = {.label = uishell_sidebar_string(chip->text), .picked = chip->own};
-      needs[i] = Min(needs[i], uishell_chip_value_width(l, &now));
-    }
-    x += needs[i] + l->space_xs;
-  }
-  F32 card_h = y + l->control_h + l->space_s, end_x = w - l->space_s - end_w;
-  UI_Box *card = uishell_card_of(l, WHEELHOUSE_PART_MESSAGE_BOX, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), l->surface, str8_lit("picker_message"), 0);
+  // Three lines at the least, so it reads as the place to write.
+  F32 text_h = Max(field.height, 3*l->line), card_h = l->space_m + text_h + l->space_s + l->control_h + l->space_s;
+  // Lighter than the page in a light theme too, where a card is darker.
+  Vec4F32 fill = uishell_look_luminance(l->background) < 0.2f ? l->surface : l->raised;
+  UI_Box *card = uishell_card_of(l, WHEELHOUSE_PART_MESSAGE_BOX, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), fill, str8_lit("picker_message"), 0);
+  card->flags |= UI_BoxFlag_DrawDropShadow;
   B32 start = field.enter;
   UI_Parent(card)
   {
     uishell_text_field_build(l, &v->message, &field, r2f32p(l->space_m, l->space_m, l->space_m + params.width, l->space_m + text_h));
-    WheelhouseText none = {0};
-    for(U64 i = 0; i < shown->chip_count; i += 1)
-    {
-      const WheelhousePickerChip *chip = &shown->chips[i];
-      UIShell_Chip value =
-      {
-        .label = uishell_sidebar_string(chip->text),
-        .picked = chip->own,
-        .waiting = shown->asking,
-        .open = chip->open,
-      };
-      String8 id = push_str8f(p->scratch, "picker_%S", uishell_sidebar_string(chip->key));
-      // The last on its line can say as much as there is room for.
-      F32 x1 = i + 1 < shown->chip_count && places[i + 1].y == places[i].y ? places[i].x + needs[i] : places[shown->chip_count].y == places[i].y ? end_x : w - l->space_s;
-      F32 chip_w = Min(uishell_chip_value_width(l, &value), x1 - places[i].x);
-      Rng2F32 rect = r2f32p(places[i].x, places[i].y, places[i].x + chip_w, places[i].y + l->control_h);
-      UI_Signal sig = {0};
-      UI_TextColor(l->muted) { sig = uishell_chip_value(l, rect, &value, id); }
-      if(ui_clicked(sig))
-      {
-        uishell_picker_act(p, WHEELHOUSE_PICKER_OPEN_CHIP, chip->key, none);
-        uishell_menu_from(&v->menu, p->root, sig.box->key, sig.box->key);
-      }
-    }
-    F32 go_y = card_h - l->space_s - l->control_h;
-    UI_TextColor(l->muted) if(uishell_chip(l, r2f32p(end_x, go_y, end_x + options_w, go_y + l->control_h), options, str8_lit("picker_options"), shown->options))
-    { uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_OPTIONS, none, none); }
-    if(uishell_button_primary(l, r2f32p(w - l->space_s - go, go_y, w - l->space_s, go_y + l->control_h), start_label, str8_lit("picker_start"), !ready)) { start = 1; }
+    String8 label = str8_lit("Start");
+    F32 y = card_h - l->space_s - l->control_h;
+    if(uishell_button_primary(l, r2f32p(w - l->space_s - uishell_button_width(l, label), y, w - l->space_s, y + l->control_h), label, str8_lit("picker_start"), !ready)) { start = 1; }
   }
   p->y += card_h;
   return start && ready;
@@ -674,7 +804,7 @@ uishell_picker_start(UIShell_PickerPage *p, WheelhouseStart *start, void (*wake)
   if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("start_refused")); }
 }
 
-// The picker's page. Returns what a local tile asked to make, and in
+// The picker's page. Returns what was asked to be made here, and in
 // `start_out` whether its message was started.
 internal UIShell_PickerMake
 uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, WheelhouseWorkspaceId workspace, Vec2F32 dim, void (*wake)(void), B32 *start_out, F32 *height_out)
@@ -686,66 +816,54 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
   WheelhouseText none = {0};
   p->root = uishell_page_begin(l, dim, str8_lit("picker"));
   Rng2F32 column = uishell_page(l, r2f32p(0, 0, dim.x, dim.y), 0).column;
-  p->x0 = column.x0, p->x1 = column.x1, p->y = column.y0 + l->space_l;
+  F32 w = Min(dim_2f32(column).x, floor_f32(l->px*41.25f));
+  p->x0 = column.x0 + floor_f32((dim_2f32(column).x - w)/2), p->x1 = p->x0 + w, p->y = column.y0 + l->space_l;
 
   uishell_picker_dismiss(p);
   WheelhouseText convoy = {0};
   WheelhousePicker shown = {0};
   WheelhouseStart start = {0};
-  if(wheelhouse_start_shown(core, workspace, &start)) { uishell_picker_start(p, &start, wake); }
+  if(wheelhouse_start_shown(core, workspace, &start)) { v->opened = 0; uishell_picker_start(p, &start, wake); }
   else if(wheelhouse_picker_started_convoy(core, workspace, &convoy))
   {
-    uishell_picker_said(p, push_str8f(scratch.arena, "Starting %S… its workspace opens once flotilla publishes it.", uishell_sidebar_string(convoy)),
+    WheelhouseText away = {0};
+    wheelhouse_picker_started_out_of_reach(core, workspace, &away);
+    uishell_picker_said(p, push_str8f(scratch.arena, "Starting %S… %S", uishell_sidebar_string(convoy),
+                                      away.len ? uishell_sidebar_string(away) : str8_lit("its workspace opens once flotilla publishes it.")),
                         l->muted, str8_zero(), str8_lit("picker_starting"));
   }
-  else if(wheelhouse_picker_show(core, workspace, wake, &shown, 0))
+  else if(wheelhouse_picker_show(core, workspace, v->beside, wake, &shown, 0))
   {
+    if(!v->opened) { v->opened = 1; uishell_page_focus(&v->focus, uishell_text_box_key(str8_lit("picker_message"))); }
     uishell_picker_menu(p, &shown);
-    UI_Parent(p->root) UI_Rect(r2f32p(p->x0, p->y, p->x1, p->y + l->line*1.6f)) UI_FontSize(l->size*1.5f) UI_TextPadding(0)
+    const WheelhousePickerKind *clicked = 0;
+    // Before flotilla first answers there is no kind to name.
+    if(shown.kind_count + shown.other_count) { clicked = uishell_picker_kinds(p, &shown); }
+    else
     {
-      ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###picker_title"), v->beside ? str8_lit("Start something") : uishell_sidebar_string(shown.heading));
+      F32 y = p->y;
+      if(shown.asking) { uishell_picker_said(p, str8_lit("Asking flotilla what it offers…"), l->muted, str8_zero(), str8_lit("picker_asking")); }
+      p->y = y + l->control_h;
     }
-    p->y += l->line*1.6f + l->space_l;
-
-    WheelhousePickerTile local[] = {
-      {.label = uishell_sidebar_text(str8_lit("Terminal")), .help = uishell_sidebar_text(str8_lit("Opens a shell straight away"))},
-      {.label = uishell_sidebar_text(str8_lit("Empty workspace")), .help = uishell_sidebar_text(str8_lit("Opens straight away"))},
-    };
-    U64 clicked = uishell_picker_tiles(p, local, ArrayCount(local), str8_lit("local"));
-    if(clicked < ArrayCount(local)) { make = clicked == 0 ? UIShell_PickerMake_Terminal : UIShell_PickerMake_Workspace; }
-
-    uishell_picker_heading(p, str8_lit("Give an agent work"), str8_lit("picker_work"));
-    const WheelhousePickerTile *chosen = 0;
-    clicked = uishell_picker_tiles(p, (WheelhousePickerTile *)shown.tiles, shown.tile_count, str8_lit("work"));
-    if(clicked < shown.tile_count) { chosen = &shown.tiles[clicked]; }
-    if(shown.other_count)
+    p->y += 2*l->space_l;
+    F32 question = l->size*1.5f;
+    UIShell_TextLines lines = uishell_text_lines(scratch.arena, uishell_sidebar_string(shown.question), l->font, question, p->x1 - p->x0);
+    UI_Parent(p->root) UI_FontSize(question) UI_TextPadding(0) for(U64 i = 0; i < lines.count; i += 1)
+    UI_Rect(r2f32p(p->x0, p->y + i*l->line*1.6f, p->x1, p->y + (i + 1)*l->line*1.6f))
     {
-      p->y += l->space_s;
-      // One of them chosen has no tile to show it is.
-      UIShell_Chip more = {.label = str8_lit("More"), .open = shown.more};
-      for(U64 i = 0; i < shown.other_count; i += 1) { if(shown.others[i].selected) { more.label = uishell_sidebar_string(shown.others[i].label); more.picked = 1; } }
-      F32 more_w = Min(uishell_chip_value_width(l, &more), p->x1 - p->x0);
-      UI_Signal sig = {0};
-      UI_Parent(p->root) UI_TextColor(l->muted) { sig = uishell_chip_value(l, r2f32p(p->x0, p->y, p->x0 + more_w, p->y + l->control_h), &more, str8_lit("picker_more")); }
-      if(ui_clicked(sig))
-      {
-        uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_MORE, none, none);
-        uishell_menu_from(&v->menu, p->root, sig.box->key, sig.box->key);
-      }
-      p->y += l->control_h;
+      UI_Box *line = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###picker_question_%llu", (unsigned long long)i);
+      ui_box_equip_display_string(line, str8_substr(uishell_sidebar_string(shown.question), lines.v[i]));
     }
-    // Before flotilla first answers there is nothing else to say.
-    if(shown.asking && shown.tile_count + shown.other_count == 0)
-    { uishell_picker_said(p, str8_lit("Asking flotilla what it offers…"), l->muted, str8_zero(), str8_lit("picker_asking")); }
-    if(shown.composing) { *start_out = uishell_picker_composer(p, &shown); }
-    if(chosen)
+    p->y += Max(lines.count, 1)*l->line*1.6f + l->space_s;
+    *start_out = uishell_picker_composer(p, &shown);
+    p->y += l->space_m;
+    F32 rest = shown.word_count ? uishell_picker_sentence(p, &shown) : p->y;
+    if(clicked)
     {
-      uishell_picker_act(p, WHEELHOUSE_PICKER_CHOOSE_WORKFLOW, chosen->workflow, none);
-      uishell_page_focus(&p->v->focus, uishell_text_box_key(str8_lit("picker_message")));
+      uishell_picker_act(p, WHEELHOUSE_PICKER_CHOOSE_WORKFLOW, clicked->workflow, none);
+      uishell_page_focus(&v->focus, uishell_text_box_key(str8_lit("picker_message")));
       v->refusal_size = 0;
     }
-    if(shown.row_count) { uishell_picker_rows(p, &shown); }
-    // Under everything, so none of it moves for them.
     if(shown.changed.len && uishell_picker_said(p, uishell_sidebar_string(shown.changed), l->muted, str8_lit("Undo"), str8_lit("picker_changed")))
     { uishell_picker_act(p, WHEELHOUSE_PICKER_RESTORE, none, none); }
     for(U64 i = 0; i < shown.trouble_count; i += 1)
@@ -762,6 +880,22 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
     { uishell_picker_said(p, push_str8f(scratch.arena, "flotilla refused the start: %S", uishell_sidebar_string(refused)), l->refusal, str8_zero(), str8_lit("picker_refused")); }
+    // Room for a line or two about the sentence, so most leave the rest where it is.
+    p->y = Max(p->y, rest + 2*(l->space_s + l->line));
+    if(shown.row_count || shown.options) { uishell_picker_rows(p, &shown); }
+    p->y += l->space_l;
+
+    WheelhousePickerWord local[] = {
+      {.text = uishell_sidebar_text(str8_lit("Or just open "))},
+      {.key = uishell_sidebar_text(str8_lit("terminal")), .text = uishell_sidebar_text(str8_lit("a terminal")), .steady = 1},
+      {.text = uishell_sidebar_text(str8_lit(" or "))},
+      {.key = uishell_sidebar_text(str8_lit("empty")), .text = uishell_sidebar_text(str8_lit("an empty workspace")), .steady = 1},
+      {.text = uishell_sidebar_text(str8_lit("."))},
+    };
+    F32 height = 0;
+    U64 made = uishell_picker_words(p, local, ArrayCount(local), 0, 0, str8_lit("picker_local"), &height);
+    if(made < ArrayCount(local)) { make = made == 1 ? UIShell_PickerMake_Terminal : UIShell_PickerMake_Workspace; }
+    p->y += height;
   }
   *height_out = p->y + l->space_l;
   uishell_page_end(l, p->root, &v->focus, *height_out);

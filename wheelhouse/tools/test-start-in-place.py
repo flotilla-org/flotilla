@@ -115,7 +115,6 @@ class StartInPlace(ServedApp):
         (root / 'bin').mkdir()
         (root / 'bin/flotilla').write_text(FLOTILLA.replace('%s', str(self.names)).replace('WORKFLOW', workflow))
         (root / 'bin/flotilla').chmod(0o755)
-        self.workflow = workflow
         self.env = {'PATH': '%s:%s' % (root / 'bin', os.environ['PATH']), **env}
         self.open(self.serve(fleet()), restores=False)
         card = self.until('the project', lambda: self.row('Harbour'))['bounds']
@@ -151,11 +150,9 @@ class StartInPlace(ServedApp):
         return self.until('its row in place', found)
 
     def write(self, message):
-        """Picks the one kind of work and starts it with `message`."""
+        """Starts the one kind of work, which is picked, with `message`, the
+        message box having the keys."""
         self.previewed('--project=p1')
-        self.screen.click(*self.page(300, 210))
-        self.previewed('--workflow=' + self.workflow)
-        self.screen.click(*self.page(300, 270))
         self.screen.type(message)
 
         def sent():

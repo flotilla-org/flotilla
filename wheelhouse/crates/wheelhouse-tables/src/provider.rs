@@ -703,6 +703,12 @@ impl Provider {
         self.standing().1
     }
 
+    /// The machine it is read through, by its front door's name, while there is no route to it.
+    pub fn unrouted_host(&self) -> Option<&str> {
+        let binding = self.binding.as_ref()?;
+        matches!(binding.status(), Some((Standing::NoRoute, _))).then(|| front_door(&binding.publication.name))?.map(|(_, home)| home)
+    }
+
     /// [`Provider::status`], with how the subscription stands.
     pub fn standing(&self) -> (Standing, Option<String>) {
         if let Some((standing, says)) = self.binding.as_ref().and_then(Following::status) {

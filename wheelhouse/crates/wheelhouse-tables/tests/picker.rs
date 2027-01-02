@@ -116,6 +116,13 @@ fn what_plus_starts_takes_its_workspace_from_start_to_ready() {
     assert!(shown(&fleet, workspace).1.starts_with("flotilla has taken it"));
     let remembered = fleet.sidebar.picker_memory().choices("wheelhouse", "conversation");
     assert_eq!(remembered, conversation(&[("surface", "agent-view")]).choices, "the next one opens with its choices, not its title");
+    let last = |origin| fleet.sidebar.picker_memory().last(&origin).map(str::to_owned);
+    assert_eq!(
+        last(Origin::Project("wheelhouse".into())).as_deref(),
+        Some("conversation"),
+        "where + was pressed, though it is the convoy's now"
+    );
+    assert_eq!(last(Origin::Outside), None);
 
     fleet.upsert("convoys", json!([name]), row(&name, "provisioning"));
     assert_eq!(shown(&fleet, workspace).1, "Making its sandbox ready on feta…");
@@ -225,6 +232,7 @@ fn a_start_flotilla_says_nothing_of_has_ended_but_not_finished() {
 /// asked about again once its fleet is back.
 #[test]
 fn a_start_that_couldnt_be_asked_about_is_waited_for() {
+    const TAKEN: &str = "flotilla has taken it. Waiting to hear how it is going…";
     let mut fleet = crewed();
     let workspace = picker(&mut fleet);
     let (_, name) = started(&mut fleet, workspace, titled());
@@ -233,19 +241,19 @@ fn a_start_that_couldnt_be_asked_about_is_waited_for() {
     let asked = reads(&fleet.sidebar.follow_finished(1));
     fleet.sidebar.set_provider_stale(PROVIDER, true);
     fleet.sidebar.outcome_unasked(asked[0]);
-    let waits = |fleet: &mut Fleet| {
+    let waits = |fleet: &mut Fleet, says: &str| {
         let (heading, detail, over) = shown(fleet, workspace);
-        assert_eq!((heading.as_str(), detail.starts_with("flotilla has taken it"), over), ("Starting", true, false));
+        assert_eq!((heading.as_str(), detail.as_str(), over), ("Starting", says, false));
         assert_eq!(crew_row(fleet, "Picker chat"), (Some(workspace), None, None));
         assert!(fleet.sidebar.dispatch(Action::RetryStart { workspace }).is_err());
     };
-    waits(&mut fleet);
+    waits(&mut fleet, "Can't reach the fleet. Still trying.");
     assert_eq!(fleet.sidebar.follow_finished(2), [], "its fleet is away");
     fleet.sidebar.set_provider_stale(PROVIDER, false);
     let asked = reads(&fleet.sidebar.follow_finished(3));
     fleet.sidebar.outcome_unasked(asked[0]);
     assert_eq!(fleet.sidebar.follow_finished(4), [], "it isn't asked over and over");
-    waits(&mut fleet);
+    waits(&mut fleet, TAKEN);
 
     // Started again meanwhile, Wheelhouse knows no more than that it was taken.
     let mut later = Fleet::new();
@@ -257,15 +265,43 @@ fn a_start_that_couldnt_be_asked_about_is_waited_for() {
     later.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
     later.rows("convoys", vec![]);
     later.read();
-    waits(&mut later);
+    waits(&mut later, TAKEN);
     let asked = reads(&later.sidebar.follow_finished(5));
     later.sidebar.complete_outcome(asked[0], Some("Active"), None);
-    waits(&mut later);
+    waits(&mut later, TAKEN);
     later.upsert("convoys", json!([name]), row(&name, "ready"));
     assert!(shown(&later, workspace).1.contains("is ready"));
 }
 
 /// A start a person ended before its agent was up is finished with.
+#[test]
+fn a_start_says_what_cant_be_reached_until_it_can() {
+    let mut fleet = crewed();
+    let workspace = picker(&mut fleet);
+    let (_, name) = started(&mut fleet, workspace, titled());
+    fleet.sidebar.convoy_start_accepted(workspace);
+    fleet.upsert("convoys", json!([name]), row(&name, "provisioning"));
+    let says = |fleet: &Fleet| shown(fleet, workspace).1;
+    let making = "Making its sandbox ready on feta…";
+    assert_eq!(says(&fleet), making);
+    fleet.sidebar.set_provider_stale(PROVIDER, true);
+    fleet.sidebar.set_provider_unrouted(PROVIDER, Some("kiwi"));
+    assert_eq!(says(&fleet), "Can't reach kiwi. Still trying.", "the machine the fleet is read through");
+    fleet.sidebar.set_provider_unrouted(PROVIDER, None);
+    assert_eq!(says(&fleet), "Can't reach the fleet. Still trying.");
+    fleet.sidebar.set_provider_unrouted(PROVIDER, Some("kiwi"));
+    fleet.sidebar.set_provider_stale(PROVIDER, false);
+    assert_eq!(says(&fleet), making);
+    fleet.sidebar.set_provider_stale(PROVIDER, true);
+    assert_eq!(says(&fleet), "Can't reach the fleet. Still trying.", "why it was away before isn't why it is now");
+    fleet.sidebar.set_provider_stale(PROVIDER, false);
+
+    // One that failed has nothing to wait for.
+    fleet.upsert("convoys", json!([name]), convoy(&name, "wheelhouse", "conversation", "Failed"));
+    fleet.sidebar.set_provider_stale(PROVIDER, true);
+    assert_eq!(shown(&fleet, workspace).0, "This failed");
+}
+
 #[test]
 fn a_start_a_person_ended_is_over_and_forgotten() {
     let mut fleet = crewed();
@@ -296,7 +332,7 @@ fn a_failed_start_can_be_changed_first() {
     assert_eq!(fleet.sidebar.start_shown(workspace), None, "its picker shows");
     let origin = fleet.sidebar.picker_origin(workspace).unwrap();
     assert_eq!(origin, Origin::Project("wheelhouse".into()));
-    let mut form = Form::new(&origin, "Wheelhouse".into());
+    let mut form = Form::new(&origin, fleet.sidebar.picker_memory());
     form.fill(fleet.sidebar.changing_start(workspace).unwrap(), fleet.sidebar.picker_memory());
     let command = form.command("Let's go over the picker").unwrap();
     assert!(command.contains("--surface=agent-view") && command.contains("Picker chat"), "{command}");
@@ -329,6 +365,11 @@ fn a_picker_among_other_views_starts_a_convoy_and_stays() {
     let [HostEffect::RunCommand { argv }] = &effects[..] else { panic!("expected the start: {effects:?}") };
     let name = argv.iter().find_map(|word| word.strip_prefix("--name=")).unwrap().to_owned();
     assert_eq!(fleet.sidebar.overlay(workspace).unwrap().name, named);
+
+    fleet.sidebar.set_provider_stale(PROVIDER, true);
+    assert_eq!(fleet.sidebar.started_out_of_reach(workspace).as_deref(), Some("Can't reach the fleet. Still trying."));
+    fleet.sidebar.set_provider_stale(PROVIDER, false);
+    assert_eq!(fleet.sidebar.started_out_of_reach(workspace), None);
 
     fleet.upsert("convoys", json!([name]), convoy(&name, "wheelhouse", "conversation", "Active"));
     let effects = fleet.sidebar.dispatch(Action::OpenStartedConvoy { workspace }).unwrap();

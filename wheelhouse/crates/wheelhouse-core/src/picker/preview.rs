@@ -107,6 +107,10 @@ pub fn read(document: &str) -> Result<Preview, String> {
 }
 
 impl Preview {
+    pub fn workflows(&self) -> Option<&Field> {
+        self.fields.iter().find(|field| field.name == "workflow")
+    }
+
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.key().as_deref() == Some(key))
     }

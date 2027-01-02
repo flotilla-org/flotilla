@@ -92,6 +92,8 @@ struct UIShell_PickerViewState
   B32 beside;
   // It holds a failed start's choices, to change.
   B32 filled;
+  // Its message box was given the keys as it opened.
+  B32 opened;
 };
 
 // What is typed in the connecting screen (uishell_connect.c).

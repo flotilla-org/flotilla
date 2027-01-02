@@ -10,7 +10,7 @@ use std::mem::take;
 use serde::{Deserialize, Serialize};
 
 use preview::{Clash, Field, Preview, Refusal};
-pub use view::{Chip, Choice, Row, RowKind, Tile, Trouble, View};
+pub use view::{Choice, Kind, Row, RowKind, Trouble, View, Word};
 
 /// Where `+` was pressed: a local group, a project, or neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +18,16 @@ pub enum Origin {
     Group(String),
     Project(String),
     Outside,
+}
+
+impl Origin {
+    fn key(&self) -> String {
+        match self {
+            Origin::Group(group) => format!("group:{group}"),
+            Origin::Project(project) => format!("project:{project}"),
+            Origin::Outside => String::new(),
+        }
+    }
 }
 
 const PROJECT: &str = "project";
@@ -84,15 +94,23 @@ impl Choices {
 pub struct Memory {
     #[serde(default)]
     chosen: BTreeMap<String, Choices>,
+    /// The workflow last started from each origin, by its key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    last: BTreeMap<String, String>,
 }
 
 impl Memory {
+    pub fn last(&self, origin: &Origin) -> Option<&str> {
+        self.last.get(&origin.key()).map(String::as_str)
+    }
+
     pub fn choices(&self, project: &str, workflow: &str) -> Choices {
         self.chosen.get(&format!("{project}\n{workflow}")).cloned().unwrap_or_default()
     }
 
     /// A title names one convoy, so the next start doesn't open with it.
-    pub fn started(&mut self, start: &ConvoyStart) {
+    pub fn started(&mut self, origin: &Origin, start: &ConvoyStart) {
+        self.last.insert(origin.key(), start.workflow.clone());
         self.chosen.insert(format!("{}\n{}", start.project, start.workflow), start.choices.without(TITLE));
     }
 }
@@ -222,24 +240,28 @@ struct Replaced {
 /// workflows and values is from an answer; [`Form::wants`] says what to ask next.
 #[derive(Clone, Debug)]
 pub struct Form {
-    /// The name of the project or group `+` was pressed in.
-    place: String,
     /// The daemon asked, as `flotilla`'s arguments.
     daemon: Vec<String>,
     origin: Option<String>,
     /// The project flotilla uses when none is chosen and the picker was opened in none.
     usual_project: Option<String>,
+    /// The workflow flotilla would use were none asked for.
+    usual_workflow: Option<String>,
     project: Option<String>,
     workflow: Option<String>,
     chosen: Chosens,
+    /// The choices last started with are yet to be looked up, as the project isn't known.
+    unread: bool,
     /// The choices made for the other workflows and projects of this picker.
     set_aside: BTreeMap<(String, String), Chosens>,
     replaced: Option<Replaced>,
     more: bool,
     options: bool,
-    /// The row whose menu is open, and whether from its chip.
+    /// Its workspace holds more than the picker, so what it starts opens in one of its own.
+    stays: bool,
+    /// The row whose menu is open, and whether from its word in the sentence.
     row: Option<String>,
-    at_chip: bool,
+    at_word: bool,
     /// The trouble whose reasons are shown, by its text.
     why: Option<String>,
     /// Counts the times a text changed other than by its typing.
@@ -252,32 +274,42 @@ pub struct Form {
 }
 
 impl Form {
-    /// The form of a picker opened at `origin`, which people call `place`.
-    pub fn new(origin: &Origin, place: String) -> Self {
+    /// The form of a picker opened at `origin`, with the workflow last started from there.
+    pub fn new(origin: &Origin, memory: &Memory) -> Self {
+        let last = memory.last(origin).map(str::to_owned);
         let origin = match origin {
             Origin::Project(project) => Some(project.clone()),
             Origin::Group(_) | Origin::Outside => None,
         };
-        Self {
-            place,
+        let mut form = Self {
             daemon: Vec::new(),
             origin,
             usual_project: None,
+            usual_workflow: None,
             project: None,
             workflow: None,
             chosen: Chosens::new(),
+            unread: true,
             set_aside: BTreeMap::new(),
             replaced: None,
             why: None,
             more: false,
             options: false,
+            stays: false,
             row: None,
-            at_chip: false,
+            at_word: false,
             texts: 0,
             answer: None,
             known: None,
             undone: BTreeMap::new(),
-        }
+        };
+        form.go(None, last, memory);
+        form
+    }
+
+    /// Whether its workspace `stays` as it is when it starts something; true when that is news.
+    pub fn set_stays(&mut self, stays: bool) -> bool {
+        std::mem::replace(&mut self.stays, stays) != stays
     }
 
     /// Asks `daemon` from now on; true when it is another than before, whose
@@ -302,7 +334,7 @@ impl Form {
 
     /// Takes flotilla's answer to `request`: the preview document, or why there is none. One to
     /// choices changed since is dropped.
-    pub fn answered(&mut self, request: Request, document: Result<&str, String>) {
+    pub fn answered(&mut self, request: Request, document: Result<&str, String>, memory: &Memory) {
         let answer = document.and_then(preview::read);
         if request == self.request(None) {
             if let Ok(preview) = &answer {
@@ -312,9 +344,39 @@ impl Form {
                 }
             }
             self.undone.clear();
+            let known = answer.is_ok();
             self.answer = Some((request, answer));
+            if known {
+                self.settle(memory);
+            }
         } else if self.settled().is_some_and(|preview| self.undoable(preview).iter().any(|key| request == self.request(Some(key)))) {
             self.undone.insert(request, answer);
+        }
+    }
+
+    /// Has a workflow picked: the one held while flotilla has it, else flotilla's own for a start
+    /// that names none.
+    fn settle(&mut self, memory: &Memory) {
+        let Some(workflows) = self.known.as_ref().and_then(Preview::workflows) else { return };
+        let has = |name: &String| workflows.options.iter().any(|offer| offer.value == *name) || self.usual_workflow.as_ref() == Some(name);
+        match &self.workflow {
+            Some(held) if has(held) && !self.unread => return,
+            Some(held) if has(held) => {}
+            // It is gone: asked again without it, flotilla says its own.
+            Some(_) => return self.go(self.project.clone(), None, memory),
+            None => {
+                let offered = workflows.options.iter().find(|offer| offer.offered == Some(true));
+                self.usual_workflow = workflows.text().or_else(|| offered.map(|offer| offer.value.clone()));
+            }
+        }
+        let asked = self.workflow.clone().or_else(|| self.usual_workflow.clone());
+        self.go(self.project.clone(), asked, memory);
+        // Naming what flotilla took by itself changes nothing else it said.
+        if self.chosen.is_empty() {
+            let request = self.request(None);
+            if let Some((answered, _)) = &mut self.answer {
+                *answered = request;
+            }
         }
     }
 
@@ -430,10 +492,10 @@ impl Form {
         self.open(key, false);
     }
 
-    fn open(&mut self, key: &str, at_chip: bool) {
-        let held = self.row.as_deref() == Some(key) && self.at_chip == at_chip;
+    fn open(&mut self, key: &str, at_word: bool) {
+        let held = self.row.as_deref() == Some(key) && self.at_word == at_word;
         self.row = (!held).then(|| key.to_owned());
-        self.at_chip = at_chip;
+        self.at_word = at_word;
         self.more = false;
     }
 
@@ -448,8 +510,15 @@ impl Form {
         self.why = (self.why.as_deref() != Some(text)).then(|| text.to_owned());
     }
 
-    /// Opens or closes row `key`'s menu at its chip.
-    pub fn toggle_chip(&mut self, key: &str) {
+    /// Opens or closes row `key`'s menu at its word in the sentence, or the other options where the
+    /// row is typed in.
+    pub fn toggle_word(&mut self, key: &str) {
+        let field = self.known.as_ref().and_then(|known| known.field(key));
+        if field.is_some_and(|field| view::kind(field) == RowKind::Text) {
+            self.close_menu();
+            self.options = true;
+            return;
+        }
         self.open(key, true);
     }
 
@@ -487,6 +556,7 @@ impl Form {
         self.go(Some(start.project.clone()), Some(start.workflow.clone()), memory);
         let choices = start.choices.0.iter();
         self.chosen = choices.map(|(key, values)| (key.clone(), Chosen { values: values.clone(), last_time: false })).collect();
+        self.unread = false;
     }
 
     /// Goes to `workflow` in `project`, with the choices last made there: in this picker, else by
@@ -500,6 +570,7 @@ impl Form {
         self.replaced = None;
         self.row = None;
         self.texts += 1;
+        self.unread = self.project_name().is_none() || self.workflow.is_none();
         self.chosen = match (self.project_name(), &self.workflow) {
             (Some(project), Some(workflow)) => {
                 let remembered = || {

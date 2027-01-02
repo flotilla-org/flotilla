@@ -7,17 +7,20 @@ use super::{Chosen, Form, PROJECT, REASON, TITLE};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
-    pub heading: String,
-    pub tiles: Vec<Tile>,
+    /// What the picked workflow asks; empty until flotilla says what there is.
+    pub question: String,
+    /// The workflows flotilla offers, and the picked one where that isn't among them.
+    pub kinds: Vec<Kind>,
     /// The workflows with no description, by name; and whether their list is open.
-    pub others: Vec<Tile>,
+    pub others: Vec<Kind>,
     pub more: bool,
-    /// Whether a workflow is chosen, so the message box shows; and what that asks for.
-    pub composing: bool,
-    pub prompt: String,
-    pub chips: Vec<Chip>,
+    /// What a start would open, where and with what.
+    pub sentence: Vec<Word>,
+    /// The person's choices that the sentence has no place for.
+    pub picked: Vec<Word>,
     pub options: bool,
-    /// The rows under the message box: all of them with Options open, else those a workflow needs.
+    /// The values the sentence doesn't say: all of them with the options open, else those a
+    /// workflow needs.
     pub rows: Vec<Row>,
     /// The row whose menu is open.
     pub menu: Option<Row>,
@@ -34,24 +37,36 @@ pub struct View {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Tile {
+pub struct Kind {
     pub workflow: String,
     pub label: String,
     pub help: String,
     pub selected: bool,
 }
 
+/// A piece of a sentence: the value of row `key`, which can be changed, or words around it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Chip {
+pub struct Word {
+    /// Empty for words that only join.
     pub key: String,
     pub text: String,
     pub own: bool,
     pub open: bool,
-    /// The longest it can show, not picked and picked, so what is after it stays where it is.
-    pub longest: String,
-    pub longest_own: String,
-    /// No answer changes it, so what is after it on its line can go right after it.
+    /// Changed by typing, among the options.
+    pub typed: bool,
+    /// No answer changes it.
     pub steady: bool,
+    /// Why it is what it is.
+    pub about: String,
+    /// The longest it can say, so what is under the sentence stays where it is.
+    pub longest: String,
+}
+
+impl Word {
+    fn plain(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self { longest: text.clone(), text, ..Self::default() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,6 +123,29 @@ const NOT_SET: &str = "not set";
 const YOUR_PICK: &str = "your pick";
 const LAST_TIME: &str = "from last time";
 
+/// For a workflow that says nothing of itself.
+const QUESTION: &str = "What should it do?";
+
+/// The values the sentence says.
+const SAID: [&str; 4] = [PROJECT, SURFACE, "model", PLACEMENT];
+const SURFACE: &str = "surface";
+const PLACEMENT: &str = "placement";
+
+/// The longest text the sentence repeats of one typed.
+const TYPED: usize = 40;
+
+/// What opens, for a value of `surface`.
+fn opens(surface: &str, many: bool) -> Option<&'static str> {
+    Some(match (surface, many) {
+        ("agent-view", false) => "a conversation",
+        ("agent-view", true) => "the agents' conversations",
+        ("cli", false) => "the agent's terminal",
+        ("cli", true) => "the agents' terminals",
+        ("any", _) => "a conversation or a terminal",
+        _ => return None,
+    })
+}
+
 /// How a person sets `field`.
 pub(super) fn kind(field: &Field) -> RowKind {
     match field.name.as_str() {
@@ -130,13 +168,8 @@ impl Form {
     pub fn view(&self) -> View {
         let settled = self.settled();
         let mut view = View {
-            heading: match self.place.is_empty() {
-                true => "New".to_owned(),
-                false => format!("New in {}", self.place),
-            },
             more: self.more,
             options: self.options,
-            composing: self.workflow.is_some(),
             texts: self.texts,
             ready: settled.is_some_and(|preview| preview.ready) && self.workflow.is_some(),
             ..View::default()
@@ -148,10 +181,10 @@ impl Form {
             }
             _ => view.asking = settled.is_none(),
         }
-        let Some(known) = &self.known else { return view };
-        if let (Some(origin), Some(projects)) = (&self.origin, known.field(PROJECT)) {
-            view.heading = format!("New in {}", named(projects, origin));
+        if self.known.is_some() || view.unreachable {
+            view.question = QUESTION.to_owned();
         }
+        let Some(known) = &self.known else { return view };
         self.workflows(known, &mut view);
         if self.workflow.is_none() {
             return view;
@@ -159,19 +192,25 @@ impl Form {
         let mut fields: Vec<&Field> = known.fields.iter().filter(|field| field.key().is_some()).collect();
         fields.sort_by_key(|field| rank(field));
         let roles = known.fields.iter().filter(|field| field.name == "harness").count();
-        for field in fields {
-            let row = self.row_of(known, field, !view.unreachable, roles > 1);
-            let open = self.row.as_ref() == Some(&row.key);
-            if matches!(field.name.as_str(), PROJECT | "model") {
-                view.chips.push(self.chip(field, &row, open && self.at_chip, roles > 1));
-            }
-            if open && view.menu.is_none() {
-                view.menu = Some(row.clone());
+        let rows: Vec<(&Field, Row)> =
+            fields.into_iter().map(|field| (field, self.row_of(known, field, !view.unreachable, roles > 1))).collect();
+        view.menu = rows.iter().map(|(_, row)| row).find(|row| self.row.as_ref() == Some(&row.key)).cloned();
+        view.sentence = self.sentence(&rows, roles > 1);
+        for (field, row) in rows {
+            if SAID.contains(&field.name.as_str()) {
+                continue;
             }
             let empty = row.kind == RowKind::Many && row.choices.is_empty();
             if (self.options && !empty) || field.required() {
                 view.rows.push(row);
+            } else if row.own && !view.picked.iter().any(|word| word.key == row.key) {
+                let before = if view.picked.is_empty() { "Also picked: " } else { ", " };
+                view.picked.push(Word::plain(format!("{before}{} ", lower(&row.label))));
+                view.picked.push(self.word(&row, short(&row.value)));
             }
+        }
+        if !view.picked.is_empty() {
+            view.picked.push(Word::plain("."));
         }
         if let Some(preview) = settled {
             view.changed = self.changed(preview);
@@ -198,38 +237,102 @@ impl Form {
     }
 
     fn workflows(&self, known: &Preview, view: &mut View) {
-        let Some(workflows) = known.fields.iter().find(|field| field.name == "workflow") else { return };
+        let Some(workflows) = known.workflows() else { return };
         for offer in &workflows.options {
             let selected = self.workflow.as_ref() == Some(&offer.value);
             let label = offer.label.clone().unwrap_or_else(|| offer.value.clone());
-            let tile = Tile { workflow: offer.value.clone(), label, help: offer.help.clone().unwrap_or_default(), selected };
+            let kind = Kind { workflow: offer.value.clone(), label, help: offer.help.clone().unwrap_or_default(), selected };
             if selected {
-                view.prompt = offer.prompt.clone().unwrap_or_default();
+                view.question = offer.prompt.clone().unwrap_or_else(|| QUESTION.to_owned());
             }
-            match offer.offered {
-                Some(true) => view.tiles.push(tile),
-                _ => view.others.push(tile),
+            if offer.offered != Some(true) {
+                view.others.push(kind.clone());
+            }
+            if offer.offered == Some(true) || selected {
+                view.kinds.push(kind);
             }
         }
     }
 
-    fn chip(&self, field: &Field, row: &Row, open: bool, many_roles: bool) -> Chip {
-        let project = field.name == PROJECT;
-        let said = |value: &str| match (&field.role, value) {
-            (Some(role), value) if many_roles => format!("{role}: {value}"),
-            (_, NOT_SET) => format!("{} {NOT_SET}", field.label.to_lowercase()),
-            _ => value.to_owned(),
-        };
-        let longest = field.options.iter().map(|offer| named(field, &offer.value)).max_by_key(|label| label.chars().count());
-        let longest = longest.unwrap_or_default();
-        Chip {
+    /// What a start would open, where and with what.
+    fn sentence(&self, rows: &[(&Field, Row)], many: bool) -> Vec<Word> {
+        let find = |name: &str| rows.iter().find(|(field, _)| field.name == name);
+        let mut said = Vec::new();
+        match find(SURFACE) {
+            Some((field, row)) => {
+                let value = |value: &str| opens(value, many).map_or_else(|| value.to_owned(), str::to_owned);
+                let held = self.chosen.get(SURFACE).and_then(|chosen| chosen.values.first()).cloned().or_else(|| field.text());
+                let text = held.filter(|_| row.value != UNKNOWN).map_or_else(|| row.value.clone(), |held| value(&held));
+                let longest = longest(field.options.iter().map(|offer| value(&offer.value)).chain([text.clone()]));
+                said.extend([Word::plain("Opens "), Word { longest, ..self.word(row, text) }, Word::plain(" ")]);
+            }
+            None => said.push(Word::plain("Starts ")),
+        }
+        said.push(Word::plain(if self.stays { "in a workspace of its own" } else { "here" }));
+        if let Some((_, row)) = find(PROJECT) {
+            said.extend([Word::plain(", in "), Word { steady: true, ..self.word(row, row.value.clone()) }]);
+        }
+        let agents = self.agents(rows);
+        let last = agents.len().saturating_sub(1);
+        for (at, (word, roles)) in agents.into_iter().enumerate() {
+            said.push(Word::plain(match at {
+                0 => ", with ",
+                at if at == last => " and ",
+                _ => ", ",
+            }));
+            said.push(word);
+            if many {
+                said.push(Word::plain(format!(" as {}", roles.join(" and "))));
+            }
+        }
+        if let Some((field, row)) = find(PLACEMENT) {
+            // Flotilla's kinds with no sandbox are those that run on the host itself.
+            let held = self.chosen.get(PLACEMENT).and_then(|chosen| chosen.values.first()).cloned().or_else(|| field.text());
+            let bare = held.is_some_and(|kind| kind.starts_with("host-direct"));
+            let text = if row.value == NOT_SET { "a machine yet to be settled".to_owned() } else { row.value.clone() };
+            let longest = longest(field.options.iter().map(|offer| named(field, &offer.value)).chain([text.clone()]));
+            said.extend([Word::plain(if bare { ", on " } else { ", in a sandbox on " }), Word { longest, ..self.word(row, text) }]);
+        }
+        said.push(Word::plain("."));
+        said
+    }
+
+    /// Each agent's model, or its harness where flotilla gives it none, with the roles that have it.
+    fn agents(&self, rows: &[(&Field, Row)]) -> Vec<(Word, Vec<String>)> {
+        let mut agents: Vec<(Word, Vec<String>)> = Vec::new();
+        let of = |name: &str, role: &Option<String>| rows.iter().find(|(field, _)| field.name == name && field.role == *role);
+        for (field, row) in rows.iter().filter(|(field, _)| matches!(field.name.as_str(), "model" | "harness")) {
+            if field.name == "harness" && of("model", &field.role).is_some() {
+                continue;
+            }
+            let role = field.role.clone().unwrap_or_default();
+            if let Some((_, roles)) = agents.iter_mut().find(|(word, _)| word.key == row.key) {
+                roles.push(role);
+                continue;
+            }
+            let mut text = said(field, row);
+            if row.value == NOT_SET {
+                let harness = of("harness", &field.role).filter(|(held, harness)| held.name != field.name && harness.value != NOT_SET);
+                let harness = harness.map_or_else(|| "an agent".to_owned(), |(field, row)| said(field, row));
+                text = format!("{harness} ({} {NOT_SET})", field.label.to_lowercase());
+            }
+            let most = longest(field.options.iter().map(|offer| named(field, &offer.value)));
+            let longest = longest([format!("{most} {USUAL}"), format!("usually {most}"), text.clone()]);
+            agents.push((Word { longest, ..self.word(row, text) }, vec![role]));
+        }
+        agents
+    }
+
+    fn word(&self, row: &Row, text: String) -> Word {
+        Word {
             key: row.key.clone(),
-            text: said(&row.value),
+            longest: text.clone(),
+            text,
             own: row.own,
-            open,
-            longest: said(&if project { longest.clone() } else { format!("Usually {longest}") }),
-            longest_own: said(&longest),
-            steady: project,
+            open: self.row.as_ref() == Some(&row.key) && self.at_word,
+            typed: row.kind == RowKind::Text,
+            steady: false,
+            about: row.source.clone(),
         }
     }
 
@@ -256,7 +359,7 @@ impl Form {
                 _ => field.label.clone(),
             },
             own,
-            open: self.row.as_ref() == Some(&key) && !self.at_chip,
+            open: self.row.as_ref() == Some(&key) && !self.at_word,
             source: self.source(field, &key, chosen, reached),
             value: match (own, kind) {
                 (true, _) => own_value(),
@@ -302,7 +405,10 @@ impl Form {
                     let (note, dimmed) = self.note(known, field, offer);
                     Choice {
                         value: offer.value.clone(),
-                        label: named(field, &offer.value),
+                        label: match field.name.as_str() {
+                            SURFACE => upper(&named(field, &offer.value)),
+                            _ => named(field, &offer.value),
+                        },
                         note,
                         selected: held(offer),
                         dimmed,
@@ -399,8 +505,54 @@ impl Form {
     }
 }
 
+/// How the sentence says it is a value set for a start that picks none.
+const USUAL: &str = "(the usual)";
+
+/// What the sentence says of an agent's `row`: a draw reads on from "with".
+fn said(field: &Field, row: &Row) -> String {
+    let set = matches!(field.source.kind, SourceKind::Project | SourceKind::Fleet | SourceKind::Workflow | SourceKind::Builtin);
+    if row.own || row.value == UNKNOWN || row.value == NOT_SET {
+        return row.value.clone();
+    }
+    match set && !field.value.is_null() {
+        true => format!("{} {USUAL}", row.value),
+        false if field.value.is_null() => lower(&row.value),
+        false => row.value.clone(),
+    }
+}
+
+fn longest(texts: impl IntoIterator<Item = String>) -> String {
+    texts.into_iter().max_by_key(|text| text.chars().count()).unwrap_or_default()
+}
+
+/// `text` as it reads inside a sentence, and at the start of one.
+fn lower(text: &str) -> String {
+    recased(text, |first| first.to_lowercase().collect())
+}
+
+fn upper(text: &str) -> String {
+    recased(text, |first| first.to_uppercase().collect())
+}
+
+fn recased(text: &str, recase: impl Fn(char) -> String) -> String {
+    let mut rest = text.chars();
+    rest.next().map_or_else(String::new, |first| recase(first) + rest.as_str())
+}
+
+/// A typed text on one line, cut short.
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(TYPED) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line,
+    }
+}
+
 /// What people call `value` of `field`.
 fn named(field: &Field, value: &str) -> String {
+    if let (SURFACE, Some(opens)) = (field.name.as_str(), opens(value, false)) {
+        return opens.to_owned();
+    }
     if field.input_type.as_deref() == Some("flag") {
         return if value == "true" { "Yes" } else { "No" }.to_owned();
     }

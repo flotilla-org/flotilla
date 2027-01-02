@@ -192,10 +192,12 @@ mod tests {
                     ]),
                 )]),
                 picker: {
-                    use crate::picker::{Choices, ConvoyStart, Memory};
+                    use crate::picker::{Choices, ConvoyStart, Memory, Origin};
                     let mut memory = Memory::default();
                     let choices = Choices::new([("model=code".into(), vec!["claude-opus".into()])]);
-                    memory.started(&ConvoyStart { project: "p".into(), workflow: "task".into(), choices, ..ConvoyStart::default() });
+                    let origin = Origin::Project("p".into());
+                    memory
+                        .started(&origin, &ConvoyStart { project: "p".into(), workflow: "task".into(), choices, ..ConvoyStart::default() });
                     memory
                 },
             },
