@@ -10030,7 +10030,6 @@ rust_library(
         "//rigging:rigging-stream",
         "//rigging:rigging-watch",
         "//rigging:tender-protocol",
-        "//rigging:tender-tunnel",
         "//rigging:tender-types",
         "//third-party:async-trait",
         "//third-party:http",
@@ -10039,7 +10038,18 @@ rust_library(
         "//third-party:serde_json",
         "//third-party:tokio",
         "//third-party:tracing",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:windows": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:none": [],
+        "DEFAULT": [
+            "//rigging:tender-tunnel",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
@@ -10085,7 +10095,6 @@ rust_test(
         "//rigging:rigging-stream",
         "//rigging:rigging-watch",
         "//rigging:tender-protocol",
-        "//rigging:tender-tunnel",
         "//rigging:tender-types",
         "//third-party:async-trait",
         "//third-party:http",
@@ -10098,7 +10107,18 @@ rust_test(
         "//third-party:wasm-bindgen",
         "//third-party:wasm-bindgen-futures",
         "//third-party:wasm-bindgen-test",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:windows": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:none": [],
+        "DEFAULT": [
+            "//rigging:tender-tunnel",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("tender-client"),
@@ -10150,7 +10170,6 @@ rust_binary(
         "//rigging:rigging-stream",
         "//rigging:rigging-watch",
         "//rigging:tender-protocol",
-        "//rigging:tender-tunnel",
         "//rigging:tender-types",
         "//third-party:async-trait",
         "//third-party:http",
@@ -10164,7 +10183,18 @@ rust_binary(
         "//third-party:wasm-bindgen-futures",
         "//third-party:wasm-bindgen-test",
         ":tender-client",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:windows": [
+            "//rigging:tender-tunnel",
+        ],
+        "prelude//os:none": [],
+        "DEFAULT": [
+            "//rigging:tender-tunnel",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("tender-client"),
@@ -11055,11 +11085,21 @@ rust_library(
     deps = [
         "//rigging:rigging-stream",
         "//rigging:tender-protocol--no-local",
-        "//rigging:tender-tunnel--no-local",
         "//rigging:tender-types--no-local",
         "//third-party:async-trait",
         "//third-party:tokio",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+        "prelude//os:windows": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+        "prelude//os:none": [],
+        "DEFAULT": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
@@ -11099,7 +11139,6 @@ rust_test(
     deps = [
         "//rigging:rigging-stream",
         "//rigging:tender-protocol--no-local",
-        "//rigging:tender-tunnel--no-local",
         "//rigging:tender-types--no-local",
         "//third-party:async-trait",
         "//third-party:js-sys",
@@ -11108,7 +11147,18 @@ rust_test(
         "//third-party:wasm-bindgen",
         "//third-party:wasm-bindgen-futures",
         "//third-party:wasm-bindgen-test",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+        "prelude//os:windows": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+        "prelude//os:none": [],
+        "DEFAULT": [
+            "//rigging:tender-tunnel--no-local",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental("tender-client"),
