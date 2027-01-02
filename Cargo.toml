@@ -19,9 +19,16 @@ members = [
     "drydock/crates/drydock-client",
     "drydock/crates/drydock-host",
     "drydock/crates/drydock-init",
+    "drydock/crates/drydock-kit",
+    "drydock/crates/drydock-network",
     "drydock/crates/drydock-oci",
+    "drydock/crates/drydock-part",
+    "drydock/crates/drydock-part-reference",
+    "drydock/crates/drydock-part-sprites",
     "drydock/crates/drydock-protocol",
     "drydock/crates/drydock-provider",
+    "drydock/crates/drydock-reference",
+    "drydock/crates/drydock-sprites",
     "drydock/crates/drydock-transport",
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
@@ -232,10 +239,15 @@ drydock = {path = "drydock/crates/drydock"}
 drydock-agent = {path = "drydock/crates/drydock-agent"}
 drydock-client = {path = "drydock/crates/drydock-client"}
 drydock-host = {path = "drydock/crates/drydock-host"}
+drydock-kit = {path = "drydock/crates/drydock-kit"}
+drydock-network = {path = "drydock/crates/drydock-network"}
 drydock-init = {path = "drydock/crates/drydock-init"}
 drydock-oci = {path = "drydock/crates/drydock-oci"}
+drydock-part = {path = "drydock/crates/drydock-part"}
 drydock-protocol = {path = "drydock/crates/drydock-protocol"}
 drydock-provider = {path = "drydock/crates/drydock-provider"}
+drydock-reference = {path = "drydock/crates/drydock-reference"}
+drydock-sprites = {path = "drydock/crates/drydock-sprites"}
 drydock-transport = {path = "drydock/crates/drydock-transport"}
 ed25519 = {version = "2", default-features = false}
 ed25519-dalek = "2"
@@ -400,6 +412,7 @@ jsonwebtoken = "11"
 kdl = {version = "4.7.1", default-features = false, features = ["span"]}
 lazy_static = {version = "1", default-features = false}
 libc = "0.2"
+libloading = "0.8"
 linux-raw-sys = {version = "0.12", default-features = false}
 log = {version = "0.4", default-features = false}
 # Without std, which the unpacker of packed programs (rigging-packed) has none of.
@@ -471,6 +484,9 @@ rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
 rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
 rigging-mcp = {path = "rigging/crates/rigging-mcp"}
 rigging-packed = {path = "rigging/crates/rigging-packed"}
+rigging-part = {path = "rigging/crates/rigging-part"}
+rigging-part-echo = {path = "rigging/crates/rigging-part-echo"}
+rigging-part-wasm = {path = "rigging/crates/rigging-part-wasm"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-pinned-file = {path = "rigging/crates/rigging-pinned-file"}
 rigging-process = {path = "rigging/crates/rigging-process"}
@@ -566,6 +582,8 @@ visibility = "0.1.1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
+wasmtime = {version = "52.0.1", default-features = false}
+wasmtime-wasi = {version = "52.0.1", default-features = false}
 webpki-root-certs = "1"
 webpki-roots = "1"
 wheelhouse-core = {path = "wheelhouse/crates/wheelhouse-core"}
@@ -578,6 +596,8 @@ wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
 windows = "0.62.2"
 windows-core = "0.62.2"
 windows-sys = "0.61.2"
+wit-bindgen = {version = "0.64.1", features = ["async-spawn"]}
+wit-parser = {version = "0.264.0", default-features = false, features = ["std"]}
 winnow = "1"
 worker = "0.9.0"
 xa11y-core = {version = "=0.17.2", default-features = false}
@@ -658,6 +678,38 @@ opt-level = 3
 
 [profile.dev.package.tokio]
 opt-level = 3
+
+# wasmtime's compiler. Unoptimized, it takes longer over one of drydock's provider files on a CI
+# machine than a request to drydock-host may.
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 1
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 1
+
+[profile.dev.package.cranelift-bitset]
+opt-level = 1
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 1
+
+[profile.dev.package.cranelift-entity]
+opt-level = 1
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 1
+
+[profile.dev.package.regalloc2]
+opt-level = 1
+
+[profile.dev.package.wasmparser]
+opt-level = 1
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 1
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 1
 
 # And the workspace crates every daemon's reads and writes go through. Level 1 costs little to
 # compile and keeps assertions and overflow checks.

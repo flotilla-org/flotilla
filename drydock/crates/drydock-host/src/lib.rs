@@ -14,10 +14,11 @@ pub use drydock_provider as module;
 pub mod local;
 pub use drydock_oci as oci;
 pub mod archil;
-pub mod reference;
+pub use drydock_reference as reference;
+pub mod parts;
 pub mod runtime;
 pub mod sail;
-pub mod sprites;
+pub use drydock_sprites as sprites;
 /// Host-direct vessels over OpenSSH, which forwards the agent's Unix socket.
 #[cfg(unix)]
 pub mod ssh_host;
@@ -28,24 +29,16 @@ use drydock_client::{
     Error,
     api::{ConfigUpdate, ProviderApi, router},
 };
+use drydock_network::HostNetwork;
 use drydock_protocol::*;
 use module::*;
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{RwLock, watch};
-trait RecoverLock<T> {
-    fn recover(&self) -> std::sync::MutexGuard<'_, T>;
-}
-impl<T> RecoverLock<T> for Mutex<T> {
-    fn recover(&self) -> std::sync::MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
 struct Binding {
     config: ProviderConfiguration,
+    /// The provider file's digest, when it runs from one.
+    file: Option<[u8; 32]>,
     provider: Arc<dyn Provider>,
 }
 /// Loads modules and serves their providers through the public API. Every call
@@ -57,7 +50,10 @@ pub struct Host {
     configuring: Arc<tokio::sync::Mutex<()>>,
     stopping: watch::Sender<bool>,
     credentials: Credentials,
+    files: Arc<parts::Files>,
 }
+/// What the log says once a server is bound, and so takes connections.
+pub const SERVING: &str = "serving";
 impl Host {
     pub fn new(registry: Registry) -> Self {
         Self {
@@ -66,7 +62,12 @@ impl Host {
             configuring: Arc::default(),
             stopping: watch::channel(false).0,
             credentials: Credentials::default(),
+            files: Arc::default(),
         }
+    }
+    /// Also runs providers from the files in a folder.
+    pub fn with_files(self, folders: parts::Folders) -> Self {
+        Self { files: Arc::new(parts::Files::new(folders)), ..self }
     }
     async fn instance(&self, name: &str) -> Result<Arc<dyn Provider>> {
         let bindings = self.bindings.read().await;
@@ -113,8 +114,9 @@ impl Host {
     ) -> std::io::Result<()> {
         use rigging_http_serve::{Caller, UnixServer};
         let stopping = self.stopping.clone();
-        UnixServer::bind(path, 0o600)
-            .await?
+        let server = UnixServer::bind(path, 0o600).await?;
+        tracing::info!("{SERVING}");
+        server
             .serve(self.router(), Caller::<()>::Unix, async move {
                 shutdown.await;
                 stopping.send_replace(true);
@@ -130,7 +132,9 @@ impl Host {
         shutdown: F,
     ) -> std::io::Result<()> {
         let stopping = self.stopping.clone();
-        rigging_http_serve::PipeServer::bind(name)?
+        let server = rigging_http_serve::PipeServer::bind(name)?;
+        tracing::info!("{SERVING}");
+        server
             .serve(self.router(), rigging_http_serve::Caller::<()>::Custom(()), async move {
                 shutdown.await;
                 stopping.send_replace(true);
@@ -155,6 +159,7 @@ impl Host {
         server: rigging_http_serve::TcpServer,
         shutdown: F,
     ) -> std::io::Result<()> {
+        tracing::info!("{SERVING}");
         // The host protocol specifies bearer auth, so disallow rigging's optional cookie mode.
         use axum::{
             extract::Request,
@@ -199,6 +204,8 @@ impl ProviderApi for Host {
         })
     }
     /// Unchanged entries keep their provider, and with it any in-memory state.
+    /// An entry whose provider file has changed is a changed one: new calls go
+    /// to the new version, and what is open finishes in the old.
     /// The whole document is built before any of it applies.
     async fn configure(&self, update: ConfigUpdate) -> ApiResult<()> {
         let _guard = self.configuring.lock().await;
@@ -210,17 +217,20 @@ impl ProviderApi for Host {
             if config.credential.is_some() || config.parent.is_some() {
                 return Err(refused("credential and parent are server-only configuration keys").into());
             }
-            let existing = self.bindings.read().await.get(&name).filter(|b| b.config == config).map(|b| b.provider.clone());
-            let provider = match existing {
-                Some(provider) => provider,
-                None => {
-                    let module = self.registry.get(&config.module).ok_or_else(|| refused("unknown module"))?;
-                    let http = rigging_http_client::ReqwestHttpClient::restricted(None, None)
-                        .map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?;
-                    module.configure(&name, &config, Arc::new(http)).await?
+            let file = self.files.read(&config.run).await?;
+            let digest = file.as_ref().map(|file| file.digest);
+            let same = |b: &&Binding| b.config == config && b.file == digest;
+            let existing = self.bindings.read().await.get(&name).filter(same).map(|b| b.provider.clone());
+            let module = self.registry.get(&config.module).ok_or_else(|| refused("unknown module"))?;
+            let provider = match (existing, file) {
+                (Some(provider), _) => provider,
+                (None, Some(file)) => Arc::new(self.files.load(&name, &config, file).await?),
+                (None, None) => {
+                    let network = HostNetwork::new().map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?;
+                    module.configure(&name, &config, Arc::new(network)).await?
                 }
             };
-            bindings.insert(name, Binding { config, provider });
+            bindings.insert(name, Binding { config, file: digest, provider });
         }
         *self.bindings.write().await = bindings;
         Ok(())

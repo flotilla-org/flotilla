@@ -328,7 +328,7 @@ impl Module for DockerEngineModule {
     }
     /// The engine is reached through its own endpoint, never the host's HTTPS
     /// client.
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, _: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Docker Engine settings: {e}")))?;
         if [settings.poll_seconds, settings.pull_seconds, settings.exec_seconds, settings.upload_seconds].contains(&0) {
@@ -768,7 +768,7 @@ impl DockerEngine {
     async fn exec_start(&self, exec: &str) -> Result<ByteStream> {
         let url = self.url(&["exec", exec, "start"])?;
         let operation = operation(&Method::POST, &url);
-        let mut request = reqwest::Request::new(Method::POST, url);
+        let mut request = Request::new(Method::POST, url);
         *request.timeout_mut() = Some(HANDSHAKE);
         request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(json!({"Detach": false, "Tty": false}).to_string().into());
@@ -777,7 +777,7 @@ impl DockerEngine {
     /// The engine's answer to a `GET`, read as it arrives.
     async fn stream(&self, url: reqwest::Url) -> Result<ByteStream> {
         let operation = operation(&Method::GET, &url);
-        self.opened(&operation, self.endpoint.stream(reqwest::Request::new(Method::GET, url)).await)
+        self.opened(&operation, self.endpoint.stream(Request::new(Method::GET, url)).await)
     }
     fn opened(&self, operation: &str, answer: std::result::Result<Opened, String>) -> Result<ByteStream> {
         match answer {

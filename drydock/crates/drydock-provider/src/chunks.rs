@@ -1,7 +1,5 @@
-//! A vendor's streaming answer as a byte stream drydock reads: what is written
-//! to it goes nowhere.
-use crate::module::ByteStream;
-use rigging_http_client::StreamingBody;
+//! A vendor's streaming answer as a byte stream drydock reads.
+use crate::ByteStream;
 use std::{
     io,
     pin::Pin,
@@ -9,17 +7,8 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub fn body(body: StreamingBody) -> ByteStream {
-    chunks(futures::stream::unfold(Some(body), |body| async move {
-        let mut body = body?;
-        match body.chunk().await {
-            Ok(Some(chunk)) => Some((Ok(chunk), Some(body))),
-            Ok(None) => None,
-            Err(error) => Some((Err(io::Error::other(error)), None)),
-        }
-    }))
-}
-pub fn chunks(chunks: impl futures::Stream<Item = io::Result<bytes::Bytes>> + Send + 'static) -> ByteStream {
+/// `chunks` as a byte stream; what is written to it goes nowhere.
+pub fn chunks(chunks: impl futures_util::Stream<Item = io::Result<bytes::Bytes>> + Send + 'static) -> ByteStream {
     Box::new(ReadOnly(tokio_util::io::StreamReader::new(Box::pin(chunks))))
 }
 struct ReadOnly<R>(R);

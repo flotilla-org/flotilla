@@ -1,0 +1,2 @@
+# It lists its own tests.
+buildscript.run = true

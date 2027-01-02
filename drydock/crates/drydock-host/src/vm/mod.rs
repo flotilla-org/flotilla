@@ -86,7 +86,7 @@ pub async fn check_kernel(setting: &KernelSetting) -> Result<String> {
 
 /// What building a base needs from its module.
 pub struct BaseBuild<'a> {
-    pub http: Arc<dyn rigging_http_client::HttpClient>,
+    pub http: Arc<dyn drydock_provider::Network>,
     /// The module's name for itself, in refusals.
     pub vendor: &'a str,
     /// The most the image's layers, the tools image's included, may unpack to.

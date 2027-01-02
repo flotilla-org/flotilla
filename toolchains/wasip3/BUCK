@@ -1,0 +1,27 @@
+# Rust's wasm32-wasip3 target: a WASM component whose imports are WASI 0.3's.
+# drydock's provider files are built for it, through configured_alias
+# (drydock/targets.bzl).
+platform(
+    name = "wasip3",
+    constraint_values = [
+        "prelude//os/constraints:os[wasi]",
+        "prelude//cpu/constraints:cpu[wasm32]",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# Its standard library, for the toolchain rust-toolchain.toml pins. Fetched
+# here, not listed there, as toolchains/ios does: nobody installs it.
+RUST_VERSION = "1.101.0"
+
+http_archive(
+    name = "rust-std",
+    urls = ["https://static.rust-lang.org/dist/rust-std-{}-wasm32-wasip3.tar.xz".format(RUST_VERSION)],
+    sha256 = "360b82c4ca8b01a3b9f54173fbb87a9ea004eca0ac9ad0ba65b19f877b6704bf",
+    strip_prefix = "rust-std-{}-wasm32-wasip3/rust-std-wasm32-wasip3/lib/rustlib/wasm32-wasip3/lib".format(RUST_VERSION),
+    type = "tar.xz",
+    visibility = ["PUBLIC"],
+)
+
+# The linker for that target (toolchains//:cxx).
+export_file(name = "wasm-component-ld", visibility = ["PUBLIC"])

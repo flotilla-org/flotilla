@@ -26,6 +26,10 @@ target = "x86_64-pc-windows-msvc"
 [platform.wasm32]
 target = "wasm32-unknown-unknown"
 
+# drydock's provider files as WASM components (//toolchains/wasip3).
+[platform.wasi]
+target = "wasm32-wasip3"
+
 [buck]
 # A crate one platform alone uses is incompatible with the others, so
 # `buck2 build //...` on Linux skips Windows- and macOS-only crates.

@@ -1,0 +1,8 @@
+# On Windows it compiles one C file; elsewhere it does nothing.
+buildscript.run = false
+
+[['cfg(target_os = "windows")'.cxx_library]]
+name = "wasmtime-fiber"
+srcs = ["src/windows.c"]
+preferred_linkage = "static"
+preprocessor_flags = ["-DVERSIONED_SUFFIX=_52_0_1", "-DCFG_TARGET_OS_windows"]

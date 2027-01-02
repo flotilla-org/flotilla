@@ -1,0 +1,10 @@
+# Its build script links a prebuilt object, chosen by the WASI version, and says whether rustc
+# provides `_initialize`, as Rust 1.100 and later do. Only wasm32-wasip3 uses the crate here.
+buildscript.run = false
+
+['cfg(target_os = "wasi")']
+cfgs = ["wasi_has_initialize"]
+
+[['cfg(target_os = "wasi")'.prebuilt_cxx_library]]
+name = "wit_bindgen_cabi_wasip3_tls"
+static_libs = ["src/rt/libwit_bindgen_cabi_wasip3_tls.a"]

@@ -345,6 +345,11 @@ test("shared UDS API delegates lifecycle and atomic configuration", async (t) =>
     ).status,
     422,
   );
+  const file = { providers: { a: { run: { as: "native", file: "a" } } } };
+  assert.equal(
+    (await request(f.socketPath, "/v1/config", file, "PATCH")).status,
+    422,
+  );
   const afterFailure = f.configurations();
   await request(f.socketPath, "/v1/config", {}, "PATCH");
   assert.equal(

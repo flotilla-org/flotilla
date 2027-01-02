@@ -655,7 +655,7 @@ async fn polling_respects_declared_list_budget() {
     }
 }
 
-// Modules receive the shared HttpClient port independently of credentials. A
+// Modules receive the shared Network port independently of credentials. A
 // Rigging replay client can replace production transport without changing a module.
 #[tokio::test]
 async fn module_uses_rigging_replay_http_port() {
@@ -677,7 +677,8 @@ interactions:
 "#,
         Masks::new(),
     );
-    let http = std::sync::Arc::new(ReplayHttpClient::new(session.clone()));
+    let http =
+        std::sync::Arc::new(drydock_network::HostNetwork::over(std::sync::Arc::new(ReplayHttpClient::new(session.clone()))).unwrap());
     let config: ProviderConfiguration = serde_json::from_value(json!({"module":"reference","settings":{}})).unwrap();
     let module = ControlledModule(control);
     let provider = module.configure("a", &config, http).await.unwrap();

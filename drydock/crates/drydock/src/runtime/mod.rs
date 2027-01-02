@@ -175,15 +175,14 @@ impl Runtime {
             }
             let module = &registry[&p.module];
             let relay = p.events.as_ref().map(relay::stream).transpose().map_err(|e| refused(format!("provider {name}: {e}")))?.flatten();
-            let http = Arc::new(
-                rigging_http_client::ReqwestHttpClient::restricted(None, None)
-                    .map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?,
+            let network = Arc::new(
+                drydock_network::HostNetwork::new().map_err(|error| refused(format!("invalid HTTP transport configuration: {error}")))?,
             );
             let sink = EventSink { shared: self.events.clone(), provider: name.clone() };
             let provider = tokio::select! {
                 biased;
                 _ = stopping.wait_for(|stopped| *stopped) => return Err(ProtocolError::unavailable("host stopping", None)),
-                result = module.configure(name, p, http) => result.map_err(|error| {
+                result = module.configure(name, p, network) => result.map_err(|error| {
                     let masker = self.diagnostic_secrets.recover().masker.clone();
                     let error = masker.context(error, name, "configure");
                     tracing::warn!(provider = %name, route = "configure", error_class = error.class(), error = %error, "provider call failed");

@@ -1,6 +1,7 @@
 //! The one provider API, served by the drydock server and by language hosts.
 //! [`ProviderApi`] is the seam; [`router`] is the one HTTP adapter over it, and
 //! the socket [`Client`] implements it over HTTP for remote callers.
+use crate::rest::{ApiJson, ApiPath, ApiQuery, Refusal, switch, upgrade};
 use crate::{Client, Error, Method, ProvisionError};
 use axum::{
     Json, Router,
@@ -16,7 +17,6 @@ use drydock_protocol::{
     *,
 };
 pub use drydock_provider::Provisioned;
-use drydock_provider::rest::{ApiJson, ApiPath, ApiQuery, Refusal, switch, upgrade};
 use rigging_stream::ByteStream;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

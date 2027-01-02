@@ -6,16 +6,17 @@
 //! hand-written or generated from the vendor's OpenAPI document, keeping only
 //! the fields it reads. Nothing here retries: modules don't (ADR 0070).
 use super::Vendor;
-use crate::module::{Credentials, HttpClient, Result, refused};
 use bytes::Bytes;
 use drydock_protocol::ProtocolError;
-use reqwest::{
-    Method, Url,
+use drydock_provider::{Credentials, Network, Request, Result, refused};
+use http::{
+    Method,
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt, ops::Deref, str::FromStr, sync::Arc};
+use url::Url;
 
 /// How the API key travels.
 #[derive(Clone)]
@@ -179,7 +180,7 @@ pub struct Api {
     pub vendor: Vendor,
     base: Url,
     auth: Auth,
-    http: Arc<dyn HttpClient>,
+    network: Arc<dyn Network>,
     classify: fn(&Failure) -> ProtocolError,
     retry_after: fn(&HeaderMap) -> Option<u64>,
     /// Sent with every request, before the caller's own.
@@ -187,18 +188,18 @@ pub struct Api {
 }
 impl Api {
     /// `base` must be an HTTPS URL without credentials or query.
-    pub fn new(vendor: Vendor, base: &str, auth: Auth, http: Arc<dyn HttpClient>) -> Result<Self> {
+    pub fn new(vendor: Vendor, base: &str, auth: Auth, network: Arc<dyn Network>) -> Result<Self> {
         let base = https_base(vendor, base)?;
-        Ok(Self::over(vendor, base, auth, http))
+        Ok(Self::over(vendor, base, auth, network))
     }
     /// An API on a client that dials its own endpoint
-    /// ([`super::endpoint::Endpoint`]), `base` under that endpoint's origin.
-    pub fn over(vendor: Vendor, base: Url, auth: Auth, http: Arc<dyn HttpClient>) -> Self {
+    /// (`drydock-host`'s `kit::endpoint`), `base` under that endpoint's origin.
+    pub fn over(vendor: Vendor, base: Url, auth: Auth, network: Arc<dyn Network>) -> Self {
         Self {
             vendor,
             base,
             auth,
-            http,
+            network,
             classify: |f| f.standard(f.reason(&f.message())),
             retry_after: retry_after_header,
             headers: Vec::new(),
@@ -224,8 +225,8 @@ impl Api {
     pub fn headers(&self) -> &[(HeaderName, HeaderValue)] {
         &self.headers
     }
-    pub fn http(&self) -> &Arc<dyn HttpClient> {
-        &self.http
+    pub fn network(&self) -> &Arc<dyn Network> {
+        &self.network
     }
     /// The base URL with `segments` appended, each percent-encoded.
     pub fn url(&self, segments: &[&str]) -> Result<Url> {
@@ -270,7 +271,7 @@ impl Api {
         deadline: Option<std::time::Duration>,
     ) -> Result<http::Response<Bytes>> {
         let operation = operation(&method, &url);
-        let mut request = reqwest::Request::new(method, url);
+        let mut request = Request::new(method, url);
         *request.timeout_mut() = deadline;
         for (name, value) in self.headers.iter().chain(headers) {
             request.headers_mut().insert(name.clone(), value.clone());
@@ -287,16 +288,16 @@ impl Api {
             Body::None => {}
             Body::Json(bytes) => {
                 request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                *request.body_mut() = Some(bytes.into());
+                *request.body_mut() = Some(bytes);
             }
             Body::Bytes(bytes, content_type) => {
                 if !content_type.is_empty() {
                     request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
                 }
-                *request.body_mut() = Some(bytes.into());
+                *request.body_mut() = Some(bytes);
             }
         }
-        rigging_http_client::http_execute!(self.http, request).map_err(|error| ProtocolError::Unavailable {
+        self.network.fetch(request).await.map_err(|error| ProtocolError::Unavailable {
             provider_error: Some(error),
             reason: format!("{} {operation} transport failed", self.vendor),
             retry_after: None,
@@ -451,10 +452,9 @@ pub fn join(base: &Url, segments: &[&str]) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::module::Credentials;
     use async_trait::async_trait;
     use drydock_protocol::Secret;
-    use rigging_http_client::ChannelLabel;
+    use drydock_provider::Credentials;
     use std::sync::Mutex;
 
     /// A scripted answer: status, headers, body.
@@ -466,11 +466,11 @@ mod tests {
         answers: Mutex<Vec<Answer>>,
         /// Whole responses, answered before `answers`.
         raw: Mutex<Vec<http::Response<Bytes>>>,
-        asked: Mutex<Vec<reqwest::Request>>,
+        asked: Mutex<Vec<Request>>,
     }
     #[async_trait]
-    impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+    impl Network for Script {
+        async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
             self.asked.lock().unwrap().push(request);
             if let Some(answer) = self.raw.lock().unwrap().pop() {
                 return Ok(answer);
@@ -622,7 +622,7 @@ mod tests {
             let asked = script.asked.lock().unwrap();
             assert_eq!(asked[0].headers()[AUTHORIZATION], "Bearer k");
             assert_eq!(asked[1].headers()[CONTENT_TYPE], "application/json");
-            assert_eq!(asked[1].body().unwrap().as_bytes(), Some(&br#"{"x":1}"#[..]));
+            assert_eq!(asked[1].body().unwrap().as_ref(), br#"{"x":1}"#);
         }
         for _ in 0..4 {
             let error = api.get::<Row>(url.clone(), &key()).await.unwrap_err();
