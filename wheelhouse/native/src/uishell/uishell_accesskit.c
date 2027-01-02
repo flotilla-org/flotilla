@@ -155,6 +155,17 @@ uishell_accesskit_choose_strip_entry(const WheelhouseIngressAutomationId *entry)
   if(ws != &rd_nil_window_state) { uishell_tool_strip_request(ws, uishell_accesskit_string(entry->view.key)); }
 }
 
+internal void
+uishell_accesskit_press_button(const WheelhouseIngressAutomationId *button)
+{
+  UIShell_WorkspaceId id = {0};
+  MemoryCopy(id.v, button->view.id, sizeof(id.v));
+  RD_ViewOwnerKind owner = button->view.owner == WHEELHOUSE_AUTOMATION_OWNER_WINDOW ? RD_ViewOwnerKind_Window : RD_ViewOwnerKind_Workspace;
+  RD_ViewAddress view = rd_view_address_make(owner, id, uishell_accesskit_string(button->view.key),
+                                             button->view.previous ? RD_ViewInstance_Previous : RD_ViewInstance_Current);
+  uishell_rt_request_press(view, uishell_accesskit_string(button->row));
+}
+
 // Runs inside wheelhouse_accesskit_drain, which refuses a call back into it.
 // What it does is only asked for, by commands and intents, for a later frame.
 internal void
@@ -191,6 +202,7 @@ uishell_accesskit_route(void *unused, const WheelhouseAccessKitAction *a)
     case WHEELHOUSE_ACCESSKIT_RUN_ITEM: { uishell_accesskit_run_item(&a->node, uishell_accesskit_string(a->item)); }break;
     case WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK: { uishell_accesskit_activate_mark(&a->node); }break;
     case WHEELHOUSE_ACCESSKIT_CHOOSE_STRIP_ENTRY: { uishell_accesskit_choose_strip_entry(&a->node); }break;
+    case WHEELHOUSE_ACCESSKIT_PRESS_BUTTON: { uishell_accesskit_press_button(&a->node); }break;
     case WHEELHOUSE_ACCESSKIT_OPEN_WORKSPACE: { uishell_accesskit_open_workspace(&a->node); }break;
   }
   rd_request_frame();

@@ -382,17 +382,19 @@ int main(void) {
             self.assertIn('Readiness: ' + readiness, self.values(snapshot, chip, detail=True))
             self.assertIn(readiness, [status for _, _, status in self.strip(7)['Go to']])
 
-    # A linked change request or issue has no URL: activating its chip
-    # inspects it, and its hover gives what its rows observed.
-    def test_linked_subjects_inspect_and_detail_their_rows(self):
+    # A linked change request or issue whose Forge isn't declared has no URL:
+    # activating its chip says so, and its hover gives what its rows observed.
+    def test_linked_subjects_say_why_they_have_no_page_and_detail_their_rows(self):
         self.publish_fixture()
         for identity in (cr('wheelhouse', 281), FIXTURE_ISSUE):
-            # Inspecting changes the snapshot.
+            # Activating changes the snapshot.
             snapshot, nodes = self.snapshot()
             node = next(n for n in nodes if n.entity_id.string() == identity)
             self.assertFalse(node.openable)
             self.assertEqual(node.copy_url, Size(-1).value)
-            self.assertEqual(self.dispatch(snapshot, node.activate)[0], 2)  # inspect, no URL launch
+            kind, _, _, text = self.dispatch(snapshot, node.activate)
+            self.assertEqual(kind, 10)  # say, no URL launch
+            self.assertIn('flotilla declares no GitHub or Forgejo Forge named', text)
         pr = next(n for n in nodes if n.entity_id.string() == cr('cleat', 1000))
         details = self.values(snapshot, pr, detail=True)
         for expected in ['Readiness: ci_failing', 'operator']:

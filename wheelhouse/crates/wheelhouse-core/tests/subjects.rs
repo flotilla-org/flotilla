@@ -65,10 +65,9 @@ fn subjects_render_in_natural_order_and_rejoin_after_link_updates() {
     assert!(convoy.children.iter().all(|n| n.entity.id != "github/org/a!1000"));
 }
 
-// Row activation and the copy action must both resolve the current forge's
-// subject-specific template, including the repository scope and text number.
+// Row activation and the copy action must both go to the subject's page.
 #[test]
-fn subject_click_and_copy_resolve_forge_templates() {
+fn subject_click_and_copy_go_to_its_page() {
     let mut sidebar = Sidebar::new(include_str!("../../../templates/flotilla-default.kdl")).unwrap();
     replay().advance_to(&mut sidebar, 0).unwrap();
     for (kind, id, url) in [
@@ -94,44 +93,31 @@ fn subject_click_and_copy_resolve_forge_templates() {
     assert!(sidebar.dispatch(Action::CopySubjectUrl { entity: reference("issue", "unknown") }).is_err());
 }
 
-// URLs are resolved from current metadata on every action. Incomplete,
-// multi-forge, unsafe-scheme and unsupported-placeholder records cannot copy
-// a URL; expiry removes a once-available forge template.
+// The page is read on every action. One that isn't the web's, or is withdrawn,
+// is neither opened nor copied, and the person is told which Forge to look at.
 #[test]
-fn subject_urls_follow_updates_and_reject_incomplete_forges() {
+fn a_subject_without_a_page_says_why() {
     let mut sidebar = Sidebar::new(include_str!("../../../templates/flotilla-default.kdl")).unwrap();
-    replay().advance_to(&mut sidebar, 0).unwrap();
-    let entity = reference("cr", "github/org/b!281");
-    for (template, expected) in [
-        ("{web_url}/{scope}/merge/{number}", Some("https://github.com/org/b/merge/281")),
-        ("javascript:{number}", None),
-        ("{web_url}/{missing}", None),
-        ("{web_url}/{scope}/{number", None),
-    ] {
-        let patch = serde_json::json!({
-            "target":{"kind":"entity","value":{"kind":"forge","id":"github"}},"source_id":"flotilla",
-            "set":{"flotilla.forge.change_request_url_template":{"value":{"type":"text","value":template}}}
-        });
+    let entity = reference("issue", "forge:lab/repo:org%2Fb/issue:7");
+    let publish = |sidebar: &mut Sidebar, set: serde_json::Value, unset: serde_json::Value| {
+        let patch = serde_json::json!({"target": {"kind": "entity", "value": entity}, "source_id": "flotilla", "set": set, "unset": unset});
         sidebar.apply(0, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
-        assert_eq!(sidebar.subject_url(&entity).as_deref(), expected);
-        assert_eq!(sidebar.dispatch(Action::CopySubjectUrl { entity: entity.clone() }).is_ok(), expected.is_some());
-    }
-    for refs in [
-        serde_json::json!([]),
-        serde_json::json!([{"kind":"forge","id":"github"},{"kind":"forge","id":"other"}]),
-        serde_json::json!([{"kind":"vessel","id":"github"}]),
-    ] {
-        let patch = serde_json::json!({"target":{"kind":"entity","value":entity},"source_id":"flotilla","set":{"flotilla.forge":{"value":{"type":"entity-refs","value":refs}}}});
-        sidebar.apply(0, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
-        assert!(sidebar.subject_url(&entity).is_none());
-    }
-    let patch = serde_json::json!({"target":{"kind":"entity","value":entity},"source_id":"flotilla","set":{"flotilla.forge":{"value":{"type":"entity-refs","value":[{"kind":"forge","id":"github"}]}}}});
-    sidebar.apply(0, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
-    let patch = serde_json::json!({"target":{"kind":"entity","value":{"kind":"forge","id":"github"}},"source_id":"flotilla","set":{"flotilla.forge.change_request_url_template":{"value":{"type":"text","value":"{web_url}/{scope}/pull/{number}"}}}});
-    sidebar.apply(0, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
-    assert!(sidebar.subject_url(&entity).is_some());
-    // The forge withdraws its template.
-    let patch = serde_json::json!({"target":{"kind":"entity","value":{"kind":"forge","id":"github"}},"source_id":"flotilla","set":{},"unset":["flotilla.forge.change_request_url_template"]});
-    sidebar.apply(11, replay::PROVIDER, [serde_json::from_value::<MetadataPatch>(patch).unwrap()]).unwrap();
-    assert!(sidebar.subject_url(&entity).is_none());
+    };
+    let text = |value: &str| serde_json::json!({"value": {"type": "text", "value": value}});
+    let why = "No page to open for org/b#7: flotilla declares no GitHub or Forgejo Forge named \"lab\"";
+    let says_why = |sidebar: &mut Sidebar| {
+        assert!(!sidebar.offers(&entity).has_link);
+        assert_eq!(sidebar.dispatch(Action::Activate { entity: entity.clone() }).unwrap(), [HostEffect::Say { text: why.into() }]);
+        assert_eq!(sidebar.dispatch(Action::CopySubjectUrl { entity: entity.clone() }).unwrap_err(), why);
+    };
+    publish(&mut sidebar, serde_json::json!({"display.label": text("org/b#7")}), serde_json::json!([]));
+    says_why(&mut sidebar);
+    publish(&mut sidebar, serde_json::json!({"subject.web_url": text("javascript:alert(7)")}), serde_json::json!([]));
+    says_why(&mut sidebar);
+    let url = "https://lab.example/org/b/issues/7";
+    publish(&mut sidebar, serde_json::json!({"subject.web_url": text(url)}), serde_json::json!([]));
+    assert!(sidebar.offers(&entity).has_link);
+    assert_eq!(sidebar.dispatch(Action::Activate { entity: entity.clone() }).unwrap(), [HostEffect::OpenUrl { url: url.into() }]);
+    publish(&mut sidebar, serde_json::json!({}), serde_json::json!(["subject.web_url"]));
+    says_why(&mut sidebar);
 }
