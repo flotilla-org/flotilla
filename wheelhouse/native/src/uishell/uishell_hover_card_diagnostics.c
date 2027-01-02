@@ -906,15 +906,15 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
                 !fixture.card_has_action && card_taken(&fixture) == 0,
                 "a queued intent resolves against the refreshed card exactly once");
       CardCheck(row_copies_url(&fixture, str8_lit(HoverCr281)) == 0, "a subject's row without a URL offers no Copy URL");
-      // Without a URL its primary action inspects it: applied as its intent,
-      // its effect reaches the sidebar.
+      // Without a URL its primary action says why: applied as its intent, its
+      // effect reaches the sidebar.
       WheelhouseCardAction primary = {0};
       CardCheck(uishell_sidebar_card_action(&fixture, action_index, 0, &primary) &&
-                str8_match(uishell_sidebar_string(primary.intent), str8_lit("inspect"), 0), "a card without a URL inspects it");
+                str8_match(uishell_sidebar_string(primary.intent), str8_lit("inspect"), 0), "a card without a URL has no link to open");
       uishell_sidebar_card_queue_action(&fixture, action_node, 0);
       uishell_notices_dismiss_all();
       uishell_sidebar_cards_dispatch(ws);
-      CardCheck(str8_match(uishell_notice_newest(), str8_lit("cr: " HoverCr281), 0),
+      CardCheck(str8_match(uishell_notice_newest(), str8_lit("No page to open for Refreshed title: flotilla declares no GitHub or Forgejo Forge named \"fixture\""), 0),
                 "a card's action is applied as its intent, and its effect runs");
       uishell_notices_dismiss_all();
     }
