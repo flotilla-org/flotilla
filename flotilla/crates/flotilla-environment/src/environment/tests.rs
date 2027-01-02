@@ -1576,6 +1576,7 @@ async fn recorded_container_deaths_are_classified_through_the_provider() {
         let handles = provider.list().await.expect("list");
         let observed = handles[0].observe().await;
         assert_eq!(observed.state, ObservationState::Stopped { cause: Some(StoppedCause::GuestHalted) }, "its container is still there");
+        assert_eq!(observed.stopped_of_itself(), cause == EnvironmentExitCause::NonzeroExit, "{cause:?}: another would end alike");
         let observation = observed.runtime.expect("Docker observation");
         let termination = observation.termination.expect("terminated");
         assert_eq!(

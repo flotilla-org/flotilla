@@ -80,6 +80,26 @@ async fn a_container_is_given_the_device_its_request_names() {
     assert!(said.contains("no device nvidia.com/gpu=1"), "{said}");
 }
 
+// flotilla-org/flotilla#6194: a container that goes while it is made refused nothing, so another
+// may be made: the provision says it is unavailable. One that only did not start is not that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_container_that_goes_as_it_is_made_is_unavailable() {
+    for (goes, unavailable) in
+        [(Some(("start", true)), true), (Some(("exec", true)), true), (Some(("exec", false)), true), (Some(("start", false)), false)]
+    {
+        let engine = Engine { goes, ..Default::default() };
+        let dir = private_dir();
+        let socket = dir.path().join("engine.sock");
+        engine.serve(&socket);
+        let config = format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display());
+        let drydock = Drydock::start(&config, None).await;
+        let failed =
+            ProviderApi::provision(&drydock.local(), "engine", &request("engine", "crew", "sha256:i", json!([]))).await.unwrap_err();
+        assert!(matches!(failed.left, Left::Made { .. }), "{goes:?}: {failed:?}");
+        assert_eq!(matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. })), unavailable, "{goes:?}: {failed:?}");
+    }
+}
+
 /// A vessel's agent, on a socket every environment's relay leads to. Its card
 /// has 24 GiB, 1 GiB of them the driver's.
 struct Vessel {

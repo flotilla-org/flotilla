@@ -875,6 +875,8 @@ dependencies = [
  "log",
  "mio",
  "notify-types",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
 ]
@@ -1042,6 +1044,16 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-contacts",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -1432,8 +1444,8 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
- "notify",
  "prism-core",
+ "rigging-watch",
  "wgpu",
 ]
 
@@ -1541,6 +1553,14 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "rigging-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "rustix 1.1.7",
+]
 
 [[package]]
 name = "rustc-hash"

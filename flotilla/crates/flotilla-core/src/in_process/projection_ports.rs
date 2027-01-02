@@ -55,9 +55,9 @@ impl ProjectionEnvironmentSummaries<'_> {
             LifecycleReading::Ready { .. } => EnvironmentStatus::Running,
             LifecycleReading::InProgress | LifecycleReading::Retrying { .. } => EnvironmentStatus::Starting,
             LifecycleReading::Released | LifecycleReading::Lost { .. } => EnvironmentStatus::Stopped,
-            LifecycleReading::Failed { reason: cause } | LifecycleReading::Exhausted { cause } | LifecycleReading::GaveUp { cause } => {
-                EnvironmentStatus::Failed(cause)
-            }
+            LifecycleReading::Failed { reason: cause }
+            | LifecycleReading::Exhausted { cause, .. }
+            | LifecycleReading::GaveUp { cause, .. } => EnvironmentStatus::Failed(cause),
         }
     }
 }

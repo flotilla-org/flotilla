@@ -1548,8 +1548,11 @@ mod clone_retry_tests {
             stall(LifecycleReading::Retrying { failures: 1, next: long_ago, cause: "network".into() }),
             Some(Some("retrying without progress".into()))
         );
-        assert_eq!(stall(LifecycleReading::Exhausted { cause: "network".into() }), Some(Some("retrying without progress".into())));
-        assert_eq!(stall(LifecycleReading::GaveUp { cause: "repository not found".into() }), None);
+        assert_eq!(
+            stall(LifecycleReading::Exhausted { cause: "network".into(), may_pass: false }),
+            Some(Some("retrying without progress".into()))
+        );
+        assert_eq!(stall(LifecycleReading::GaveUp { cause: "repository not found".into(), may_pass: false }), None);
         assert_eq!(stall(LifecycleReading::Ready { identity: "/clone".into() }), None);
         assert_eq!(stall(LifecycleReading::InProgress), None);
     }

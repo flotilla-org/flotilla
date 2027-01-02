@@ -49,9 +49,9 @@ pub(crate) fn joined(
         .flat_map(|home| works.iter().map(|work| (home.to_string(), crate::vessel_resource_name(crate::convoy::launch_of(name), work))))
         .collect();
     let launches = vessels.newest_of_each(name, &wanted)?;
-    // A standing convoy's works are relaunched in place (#4957): which crew launch a work's
-    // newest vessel launch serves is read from every launch of it.
-    let every = if records.iter().any(|record| record.standing()) { vessels.of_convoy(name)? } else { Vec::new() };
+    // A work is relaunched in place (#4957): which crew launch its newest vessel launch serves is
+    // read from every launch of it.
+    let every = if records.iter().any(|record| relaunched(record)) { vessels.of_convoy(name)? } else { Vec::new() };
     let mut joined_vessels = BTreeSet::new();
     for record in records {
         for work in &record.workflow().vessels {
@@ -84,6 +84,12 @@ pub(crate) fn joined(
         .collect())
 }
 
+/// Whether any work of `record` was relaunched: until one is, no vessel launch serves an earlier crew
+/// launch than the current one.
+fn relaunched(record: &ConvoyRecord) -> bool {
+    record.seats.keys().any(|work| record.relaunches(work) > 0)
+}
+
 /// What one launch is joined with.
 #[derive(Default)]
 pub(crate) struct Joined {
@@ -94,8 +100,8 @@ pub(crate) struct Joined {
 }
 
 /// What `record` is joined with: its convoy's Vessel `launches` and every launch of the crew sessions
-/// held for each from `sessions_of`, its home's `notes` telling which crew agents are wanted running. A standing
-/// convoy's work whose newest launch serves an earlier crew launch than the one its relaunches
+/// held for each from `sessions_of`, its home's `notes` telling which crew agents are wanted running. A
+/// work whose newest launch serves an earlier crew launch than the one its relaunches
 /// call for, among `every` launch of the convoy, reads as gone: its next launch replaces it.
 fn join(
     record: &ConvoyRecord,
@@ -106,7 +112,7 @@ fn join(
 ) -> Joined {
     let mut joined = Joined::default();
     for requirement in &record.workflow().vessels {
-        if record.standing() {
+        if relaunched(record) {
             let own: Vec<VesselRecord> = every.iter().filter(|vessel| vessel.convoy_home == record.home).cloned().collect();
             let work = WorkLaunches::of(&requirement.name, &own, record.relaunches(&requirement.name));
             if work.stale() {

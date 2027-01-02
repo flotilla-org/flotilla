@@ -31,7 +31,7 @@ use flotilla_state_machines::{
     machines::lifecycle::{
         Ending, Lifecycle, LifecycleEdge, LifecycleEdgeKind, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause,
     },
-    Cause, Resource,
+    Cause, CauseCategory, Resource,
 };
 
 use super::{controller::Backing, LiveKind};
@@ -956,12 +956,16 @@ impl Judgement {
                 }
                 LifecycleReading::Retrying { failures: *failures, next: converted.unwrap_or_default(), cause: last.detail.to_string() }
             }
-            Judgement::Exhausted { last } => LifecycleReading::Exhausted { cause: last.detail.to_string() },
+            Judgement::Exhausted { last } => {
+                LifecycleReading::Exhausted { cause: last.detail.to_string(), may_pass: last.category == CauseCategory::Transient }
+            }
             Judgement::Ready { identity } => LifecycleReading::Ready { identity: identity.clone() },
             Judgement::Failed { reason } => LifecycleReading::Failed { reason: reason.clone() },
             Judgement::Lost { reason } => LifecycleReading::Lost { reason: reason.clone() },
             Judgement::Released => LifecycleReading::Released,
-            Judgement::GaveUp { cause } => LifecycleReading::GaveUp { cause: cause.detail.to_string() },
+            Judgement::GaveUp { cause } => {
+                LifecycleReading::GaveUp { cause: cause.detail.to_string(), may_pass: cause.category == CauseCategory::Transient }
+            }
         }
     }
 }

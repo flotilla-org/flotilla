@@ -188,6 +188,10 @@ RUNTIME_SHARED_LIBS = '\n    runtime_dependency_handling = "symlink",'
 # daemon needs an 8 MiB main-thread stack on Windows (cleat's build.rs).
 BIN_LINK_ARGS = {("cleat", "cleat"): {"windows": ["-Clink-arg=/STACK:8388608"]}}
 
+# Programs a release links with everything below them optimized as one (release_lto in defs.bzl):
+# drydock's agent, which is sent to every vessel (#6186).
+RELEASE_LTO = {("drydock-agent", "drydock-agent")}
+
 # Files a build script reads beyond its own crate, tree-relative. Each is a
 # declared input of that script's run, so editing it reruns the script.
 BUILDSCRIPT_INPUTS = {
@@ -224,17 +228,21 @@ TEST_SHARDS = {"flotilla-daemon-test-integration": 8}
 # crate's tests, its path in the named variable when they run; under Cargo
 # the variable is unset and the test falls back to Cargo's way.
 WORKSPACE_GRAPH = {"FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)"}
+# The agent's own tests run it packed too, as it is sent.
+PACKED_AGENT = {"DRYDOCK_TEST_PACKED_AGENT_BIN": "$(location //drydock:drydock-agent-packed-test)"}
 DRYDOCK_AGENT = {"DRYDOCK_TEST_AGENT_BIN": "$(location //drydock:drydock-agent-bin-drydock-agent)"}
 # Run-time variables left out on a platform whose build lacks the program
 # they name: drydock's agent is a Unix program, which Windows's drydock-host
-# tests never start, and a WebAssembly component's linker is a shell script
-# (toolchains/wasip3).
+# tests never start; a WebAssembly component's linker is a shell script
+# (toolchains/wasip3); and a packed program is Linux's.
 RUN_ENV_NOT_ON = {
     "DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"],
+    "DRYDOCK_TEST_PACKED_AGENT_BIN": ["prelude//os:macos", "prelude//os:windows"],
     "DRYDOCK_TEST_PART_WASM": ["prelude//os:windows"],
     "DRYDOCK_TEST_PART_WASM_SECOND": ["prelude//os:windows"],
     "RIGGING_PART_ECHO_WASM": ["prelude//os:windows"],
     "RIGGING_PART_ECHO_WASM_SECOND": ["prelude//os:windows"],
+    "RIGGING_TEST_UNPACKER": ["prelude//os:macos", "prelude//os:windows"],
 }
 TEST_RUN_ENV = {
     "binnacle-cli": WORKSPACE_GRAPH,
@@ -246,6 +254,7 @@ TEST_RUN_ENV = {
     "cleat": {"CLEAT_GHOSTTY_PREFIX": "$(location //cleat/ghostty:ghostty-vt-install)"},
     "cleat--no-vt": {},
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
+    "drydock-agent": PACKED_AGENT,
     "drydock-host": DRYDOCK_AGENT | {
         "DRYDOCK_TEST_PART": "$(location :drydock-part-reference[cdylib])",
         "DRYDOCK_TEST_PART_SECOND": "$(location :drydock-part-reference--second[cdylib])",
@@ -273,6 +282,7 @@ TEST_RUN_ENV = {
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
+    "rigging-packed": {"RIGGING_TEST_UNPACKER": "$(location :rigging-unpacker)"},
     "rigging-text": {"RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data"},
     # A variant's own entry (`<package>--<variant>`) replaces its package's.
     # The SSH proof drives the tree's Cleat.
@@ -930,7 +940,7 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""}{f" + dev_opt_level({DEV_OPT_LEVELS[pkg]})" if rule == "rust_library" and pkg in DEV_OPT_LEVELS else ""}{f" + release_opt_level({q(str(RELEASE_OPT_LEVELS[pkg]))})" if not is_test and pkg in RELEASE_OPT_LEVELS else ""},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""}{f" + dev_opt_level({DEV_OPT_LEVELS[pkg]})" if rule == "rust_library" and pkg in DEV_OPT_LEVELS else ""}{f" + release_opt_level({q(str(RELEASE_OPT_LEVELS[pkg]))})" if not is_test and pkg in RELEASE_OPT_LEVELS else ""}{" + release_lto()" if rule == "rust_binary" and (pkg, t["name"]) in RELEASE_LTO else ""},
     deps = {fmt_sel_list(deps)},
     named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if is_test else ""}{RUNTIME_SHARED_LIBS if is_test or rule == "rust_binary" else ""}
     visibility = ["PUBLIC"],
@@ -1152,6 +1162,8 @@ for proj, rules in sorted(out.items()):
             header = header.replace('"compile_fail_diagnostics", ', '"compile_fail_diagnostics", "dev_opt_level", ')
         if any("release_opt_level(" in rule for rule in rules):
             header = header.replace('"output_path", ', '"output_path", "release_opt_level", ')
+        if any("release_lto(" in rule for rule in rules):
+            header = header.replace('"output_path", ', '"output_path", "release_lto", ')
         f.write(header.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
                 + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

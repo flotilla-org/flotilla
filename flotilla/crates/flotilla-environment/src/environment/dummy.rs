@@ -240,6 +240,8 @@ pub struct DummyEnvironmentProvider {
     /// does the rest, as a drydockd does.
     making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
+    /// See [`cut_off`](Self::cut_off).
+    unreachable: Arc<AtomicBool>,
     /// The backings the vendor's machine holds at once; any number while none.
     room: Mutex<Option<u64>>,
     room_reports: tokio::sync::broadcast::Sender<()>,
@@ -265,6 +267,7 @@ impl DummyEnvironmentProvider {
             handles: Mutex::new(HashMap::new()),
             making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
+            unreachable: Arc::default(),
             room: Mutex::default(),
             room_reports: tokio::sync::broadcast::channel(8).0,
             exiting: Mutex::default(),
@@ -333,6 +336,7 @@ impl DummyEnvironmentProvider {
             ..DummyCommandRunner::default()
         });
         DummyEnvironment {
+            unreachable: Arc::clone(&self.unreachable),
             commands: Arc::new(DaemonCommands {
                 inner: Arc::clone(&runner),
                 trouble: Mutex::default(),
@@ -487,7 +491,8 @@ impl DummyEnvironmentProvider {
     /// one: it leaves the inventory, its handles report it gone, and the
     /// processes inside it end. False when the vendor holds no such backing.
     pub fn vanish(&self, environment: &str) -> bool {
-        let Some(handle) = self.backing(environment) else { return false };
+        let making = self.making().get(&EnvironmentId::new(environment)).cloned();
+        let Some(handle) = making.or_else(|| self.backing(environment)) else { return false };
         if handle.vendor.swap(VANISHED, Ordering::AcqRel) == VANISHED {
             return false;
         }
@@ -669,6 +674,27 @@ impl DummyEnvironmentProvider {
         Some(format!("{} holds {}", holder.id, devices.join(" ")))
     }
 
+    /// While set, nothing asked of the vendor gets an answer, as while the Docker daemon is down: it
+    /// makes, lists and destroys nothing, and every link to its backings is down. The backings and
+    /// the processes in them carry on.
+    pub fn cut_off(&self, unreachable: bool) {
+        self.unreachable.store(unreachable, Ordering::Release);
+        let held: Vec<_> = self.handles().values().chain(self.making().values()).cloned().collect();
+        for handle in held {
+            if handle.vendor.load(Ordering::Acquire) != RUNNING {
+                continue;
+            }
+            let link = if unreachable { Link::Dropped } else { Link::Up };
+            if handle.agent.link.send_replace(link) == Link::Up && unreachable {
+                handle.agent.end_connection();
+            }
+        }
+    }
+
+    fn reached(&self) -> Result<(), String> {
+        unanswered_while(&self.unreachable)
+    }
+
     /// While set, the vendor refuses to realise any new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::Release);
@@ -801,6 +827,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         opts: ProvisionOpts,
     ) -> Result<EnvironmentHandle, super::EnvironmentProvisionError> {
         let image = prepared.get::<String>(&self.owner)?.clone();
+        self.reached().map_err(super::EnvironmentProvisionError::Unanswered)?;
         self.handles().retain(|_, handle| handle.held());
         let existing = self.handles().get(&id).cloned();
         if let Some(existing) = existing {
@@ -831,7 +858,12 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
             tokio::time::sleep(self.behaviour.realise_delay).await;
             self.making().remove(&id);
             if !handle.held() {
-                return Err(format!("dummy environment {id} was destroyed while it was made").into());
+                let went = format!("dummy environment {id} was destroyed while it was made");
+                return Err(match self.class {
+                    // A drydock reports one that went as not up; its container says it went.
+                    DummyEnvironmentClass::CloudSandbox => super::EnvironmentProvisionError::NotUp(went),
+                    _ => super::EnvironmentProvisionError::Went(went),
+                });
             }
         }
         if self.refusing.load(Ordering::Acquire) {
@@ -869,6 +901,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
                 "provision: agent exited during startup; its agent.log ends:\n{said}"
             )));
         }
+        self.reached().map_err(super::EnvironmentProvisionError::Unanswered)?;
         if ended != RUNNING {
             // Its connections dropped before anything said it stopped.
             return Err(super::EnvironmentProvisionError::Unanswered("operation was canceled".into()));
@@ -882,6 +915,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         _spec: &flotilla_resources::EnvironmentSpec,
         _launched: &flotilla_resources::environment_records::LaunchFacts,
     ) -> Result<EnvironmentHandle, String> {
+        self.reached()?;
         let held = self.backing(id.as_str()).ok_or_else(|| format!("the dummy vendor holds no backing for {id}"))?;
         // As a drydock does, which hands a sandbox over with its agent connected.
         held.agent.hello().await?;
@@ -890,6 +924,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     }
 
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
+        self.reached()?;
         let (handles, making) = (self.handles(), self.making());
         let held = handles.values().chain(making.values()).filter(|handle| handle.held());
         Ok(held
@@ -902,6 +937,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     }
 
     async fn destroy(&self, container_id: &str) -> Result<(), String> {
+        self.reached()?;
         let destroyed = self
             .handles()
             .iter()
@@ -986,6 +1022,8 @@ impl super::docker_image::HostImages {
 
 #[derive(Clone)]
 struct DummyEnvironment {
+    /// Its vendor's: see [`DummyEnvironmentProvider::cut_off`].
+    unreachable: Arc<AtomicBool>,
     destroyed: Arc<AtomicBool>,
     /// The vendor's view of the backing: running, stopped or vanished.
     vendor: Arc<AtomicU8>,
@@ -1528,13 +1566,21 @@ impl ProvisionedEnvironment for DummyEnvironment {
     }
     async fn observe(&self) -> super::ProviderObservation {
         self.observed_count.fetch_add(1, Ordering::Relaxed);
+        if let Err(message) = unanswered_while(&self.unreachable) {
+            let reason = super::UnknownReason::ProviderApiError { message };
+            return super::ProviderObservation::new(super::ObservationState::Unknown { reason });
+        }
         let vendor = self.vendor.load(Ordering::Acquire);
         let state = if self.destroyed.load(Ordering::Acquire) {
             super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
         } else {
             match vendor {
                 VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
-                STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
+                // A drydockd's Docker engine does not say what stopped one.
+                STOPPED => {
+                    let cause = self.descriptor.is_none().then_some(super::StoppedCause::PausedByProvider);
+                    super::ObservationState::Stopped { cause }
+                }
                 AGENT_EXITED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
                 // A drydockd's Docker engine states no cause beside the kill itself.
                 KILLED_FOR_MEMORY => {
@@ -1591,6 +1637,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Some(format!("dummy destroy {}", self.container_name))
     }
     async fn destroy(&self) -> Result<(), String> {
+        unanswered_while(&self.unreachable)?;
         #[cfg(unix)]
         {
             self.runner.fearnought.stop_all();
@@ -1606,6 +1653,13 @@ impl ProvisionedEnvironment for DummyEnvironment {
             }
         }
         Ok(())
+    }
+}
+
+fn unanswered_while(unreachable: &AtomicBool) -> Result<(), String> {
+    match unreachable.load(Ordering::Acquire) {
+        true => Err("cannot connect to the dummy vendor: is its daemon running?".to_owned()),
+        false => Ok(()),
     }
 }
 

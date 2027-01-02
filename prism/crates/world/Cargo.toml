@@ -12,7 +12,7 @@ glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = {version="1",features=["derive"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-notify = { version = "8", default-features = false, features = ["macos_kqueue"], optional = true }
+rigging-watch = { workspace = true, optional = true }
 
 [dev-dependencies]
 log = "0.4"
@@ -20,7 +20,7 @@ png.workspace = true
 rigging-alloc = {workspace = true}
 
 [features]
-rehearsal = ["dep:notify"]
+rehearsal = ["dep:rigging-watch"]
 lakeside-shaders = ["opaque-terrain"]
 opaque-terrain = []
 single-sample = []

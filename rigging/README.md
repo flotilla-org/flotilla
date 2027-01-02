@@ -56,6 +56,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-alloc` | A global allocator over the system one that counts what each thread allocates and frees, in a slot no other thread writes: no lock and no allocation of its own, about 2 to 3 ns for an allocation and its free. The process's totals keep what ended threads counted. `held` is what each part of a program says it holds now, and what no part claims |
 | `rigging-alloc-derive` | `#[derive(HeapBytes)]`: what a value holds on the heap, field by field, for `rigging-alloc`'s `held` |
 | `rigging-pinned-file` | A file too large to hold in memory, sent to others under its SHA-256: read once for its length and digests, then in small pieces from any place, and never a byte it did not have that first time |
+| `rigging-packed` | A Linux program made small to send: one executable that, the first time it is run, puts the program in its own place and runs it. The machine needs no tool to unpack it |
 | `rigging-process` | Command execution, the one implementation behind runner wrappers, whole-file replacement, helper programs run for an owner and ended with it, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, work on a thread of its own, scan cache, binary/version probes, another running process's executable, arguments and environment and, on Windows, this process's account SID |
 | `rigging-service` | A program kept running for one account by the system's own service manager: installs, removes and reports a systemd user unit, a launchd LaunchAgent or a Windows logon task, and leaves alone any it did not write |
 | `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
@@ -70,6 +71,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-sqlite` | A SQLite store written once, on a local file (private, write-ahead log, copied before an upgrade) or in a Cloudflare Durable Object: opening and versions, typed values, transactions, durability, one writer thread sharing a commit between waiting writes with readers beside it, and a look at or a copy of any store's file. Its interface builds for wasm32 |
 | `rigging-sqlite-testkit` | Dev-only: what every `rigging-sqlite` driver does, as one suite, and the Worker that runs it in a Durable Object |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
+| `rigging-watch` | Tells of changes to the files and directories it is asked to watch, and holds open nothing else: inotify, `ReadDirectoryChangesW` and, on macOS, kqueue for one file or the names in a directory and FSEvents for everything below one |
 | `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
 
 ## Tender.app

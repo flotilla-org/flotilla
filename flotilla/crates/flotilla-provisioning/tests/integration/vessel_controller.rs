@@ -170,7 +170,7 @@ async fn a_planning_error_gives_the_vessel_up() {
     let launch = world.vessels.request("convoy", "work", HOME);
     world.planner.set(&launch, VesselPlan::Failed { cause: "vessel work missing from convoy snapshot".into(), retryable: false });
     world.until("given up", |world| matches!(world.reading(&launch), LifecycleReading::GaveUp { .. })).await;
-    let LifecycleReading::GaveUp { cause } = world.reading(&launch) else { unreachable!() };
+    let LifecycleReading::GaveUp { cause, .. } = world.reading(&launch) else { unreachable!() };
     assert!(cause.contains("missing from convoy snapshot"), "{cause}");
 }
 

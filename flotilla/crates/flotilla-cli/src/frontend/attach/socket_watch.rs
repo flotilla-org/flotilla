@@ -5,14 +5,14 @@ use std::{
     sync::Arc,
 };
 
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rigging_watch::Watcher;
 use tokio::sync::Notify;
 
 /// Watches the directory of one socket for that socket being bound. A socket whose directory cannot
 /// be watched, such as a Windows pipe, is never told of: the caller's clock covers it.
 pub(super) struct SocketWatch {
     woken: Arc<Notify>,
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<Watcher>,
     watching: Option<PathBuf>,
 }
 
@@ -20,13 +20,8 @@ impl SocketWatch {
     pub(super) fn new() -> Self {
         let woken = Arc::new(Notify::new());
         let wake = Arc::clone(&woken);
-        // Any change there wakes a look, whatever it names: kqueue may name another entry than the
-        // one that changed, and an error may hide a change.
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if !event.is_ok_and(|event| matches!(event.kind, EventKind::Access(_))) {
-                wake.notify_one();
-            }
-        });
+        // Any change there wakes a look: the directory holds little else.
+        let watcher = Watcher::new(move |_| wake.notify_one());
         Self { woken, watcher: watcher.ok(), watching: None }
     }
 
@@ -35,13 +30,11 @@ impl SocketWatch {
     pub(super) fn arm(&mut self, endpoint: &Path) {
         let socket = std::fs::read_link(endpoint).unwrap_or_else(|_| endpoint.to_owned());
         let (Some(watcher), Some(directory)) = (self.watcher.as_mut(), socket.parent()) else { return };
-        if self.watching.as_deref() == Some(directory) {
-            return;
-        }
         if let Some(earlier) = self.watching.take() {
-            let _ = watcher.unwatch(&earlier);
+            watcher.unwatch(&earlier);
         }
-        if watcher.watch(directory, RecursiveMode::NonRecursive).is_ok() {
+        // Again even where it is the same path: another directory may have taken its place.
+        if watcher.watch(directory).is_ok() {
             self.watching = Some(directory.to_owned());
         }
     }

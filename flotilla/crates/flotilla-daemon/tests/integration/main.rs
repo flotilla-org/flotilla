@@ -92,6 +92,7 @@ mod unsaved_conversations;
 mod unstarted_convoys;
 mod vessel_clones;
 mod vessel_providers;
+mod vessel_retries;
 mod work_given_at_landing;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};

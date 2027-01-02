@@ -24,7 +24,7 @@ use flotilla_schema::{
         Logged, Page, PageLimit, Queued, ReadPart, SnapshotDraft, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
     },
     reads::operation,
-    ChangeHeader, Event, Hash, KindCode, Timestamp, LOG_LIMITS,
+    ChangeHeader, Event, Hash, KindCode, LentChange, LentEvent, Timestamp, LOG_LIMITS,
 };
 use rigging_sqlite::{
     file::{Held, Jobs, Options, Readers, Reading, Shared as SharedStore, SharedOptions, WalCheckpoints},
@@ -320,6 +320,59 @@ impl SqliteLog {
     fn meta(&self, log: &str) -> Option<Meta> {
         self.published.metas().get(log).copied()
     }
+
+    /// [`EntryLog::read`]'s entries, each lent to `each`: how many.
+    pub(crate) fn lend_page(&self, log: &str, from: u64, limit: PageLimit, each: impl FnMut(Lent<'_>)) -> Result<usize, LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(0) };
+        let from = to_i64(from.max(1))?;
+        self.read_with(|read| lend(read, ENTRY_PAGE, params![meta.id, from, i64::from(limit.entries.max(1))], limit.bytes, each))
+    }
+
+    /// [`EntryLog::entry`], lent to `each` where there is one.
+    pub(crate) fn lend_entry(&self, log: &str, position: u64, each: impl FnMut(Lent<'_>)) -> Result<(), LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(()) };
+        let position = to_i64(position)?;
+        self.read_with(|read| lend(read, ENTRY_AT, params![meta.id, position], usize::MAX, each).map(drop))
+    }
+
+    /// [`EntryLog::history`], each lent to `each`: how many.
+    pub(crate) fn lend_history(&self, history: History<'_>, each: impl FnMut(Lent<'_>)) -> Result<usize, LogError> {
+        let Some(meta) = self.meta(history.log) else { return Ok(0) };
+        self.read_with(|read| history_of(&history, &meta, |sql, params| lend(read, sql, params, usize::MAX, each)))
+    }
+
+    /// The position of `history`'s first entry, and what it is.
+    pub(crate) fn first_of(&self, history: History<'_>) -> Result<Option<(u64, What)>, LogError> {
+        let mut first = None;
+        self.lend_history(History { limit: 1, ..history }, |lent| first = Some((lent.position(), lent.what())))?;
+        Ok(first)
+    }
+
+    /// [`EntryLog::of_kind`], each lent to `each`: how many.
+    pub(crate) fn lend_of_kind(
+        &self,
+        log: &str,
+        kind: &str,
+        from: u64,
+        limit: PageLimit,
+        each: impl FnMut(Lent<'_>),
+    ) -> Result<usize, LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(0) };
+        let from = to_i64(from)?;
+        self.read_with(|read| lend(read, ENTRY_OF_KIND, params![meta.id, from, i64::from(limit.entries.max(1)), kind], limit.bytes, each))
+    }
+}
+
+/// Hands `run` the statement that reads `history` of the log `meta` is of, and its parameters.
+fn history_of<T>(history: &History<'_>, meta: &Meta, run: impl FnOnce(&str, &[&dyn ToValue]) -> T) -> T {
+    let clamped = |position| i64::try_from(position).unwrap_or(i64::MAX);
+    let (from, down_to) = (clamped(history.from), clamped(history.down_to));
+    let what = history.only.map(What::name);
+    let params = params![meta.id, history.kind, history.name, from, i64::from(history.limit.max(1)), what, down_to];
+    match history.newest_first {
+        true => run(ENTRY_HISTORY_BACK, params),
+        false => run(ENTRY_HISTORY, &params[..6]),
+    }
 }
 
 fn directory_of(path: &Path) -> PathBuf {
@@ -387,6 +440,57 @@ fn decode_body(what: &str, body: &[u8]) -> Done<Entry> {
         Some(_) => Event::decode(body).map(Entry::Event).map_err(|error| corrupt(error.to_string())),
         None => Err(corrupt(format!("unknown entry what {what:?}"))),
     }
+}
+
+/// An entry lent from its row: what a reader of a kind's log shows of it.
+pub(crate) enum Lent<'a> {
+    Change(LentChange<'a>),
+    Event(LentEvent<'a>),
+}
+
+impl<'a> Lent<'a> {
+    /// The entry of a row of position, what and body, refused as [`decode_body`] refuses it, and its
+    /// body's length.
+    fn of(row: &'a Row<'_>) -> Done<(Self, usize)> {
+        let (ValueRef::Text(what), ValueRef::Bytes(body)) = (row.value(1)?, row.value(2)?) else {
+            // The table is strict: reading the row as it must be says what it is instead.
+            return Err(raw(row).err().map_or_else(|| Failed(LogError::Storage("an entry of other types".into())), Failed::from));
+        };
+        let corrupt = |reason: String| Failed(LogError::Storage(reason));
+        let lent = match What::parse(what) {
+            Some(What::Change) => LentChange::read(body).map(Self::Change).map_err(|error| corrupt(error.0.to_string()))?,
+            Some(_) => LentEvent::read(body).map(Self::Event).map_err(|error| corrupt(error.to_string()))?,
+            None => return Err(corrupt(format!("unknown entry what {what:?}"))),
+        };
+        Ok((lent, body.len()))
+    }
+
+    pub(crate) fn position(&self) -> u64 {
+        match self {
+            Self::Change(change) => change.seq,
+            Self::Event(event) => event.home_seq,
+        }
+    }
+
+    pub(crate) fn what(&self) -> What {
+        match self {
+            Self::Change(_) => What::Change,
+            Self::Event(event) => What::of(&event.cause),
+        }
+    }
+}
+
+/// Lends `each` the entries of `sql`'s rows, stopping once `bytes` of bodies are read: how many.
+fn lend(read: &Read<'_>, sql: &str, params: &[&dyn ToValue], bytes: usize, mut each: impl FnMut(Lent<'_>)) -> Done<usize> {
+    let (mut entries, mut taken) = (0, 0usize);
+    read.walk(sql, params, |row| {
+        let (lent, body) = Lent::of(row)?;
+        each(lent);
+        entries += 1;
+        taken += body;
+        Ok::<_, Failed>(if taken >= bytes { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+    })?;
+    Ok(entries)
 }
 
 /// An entry's position, what and body, as its table holds them.
@@ -490,14 +594,7 @@ impl EntryLog for SqliteLog {
 
     fn history(&self, history: History<'_>) -> Result<Vec<Logged>, LogError> {
         let Some(meta) = self.meta(history.log) else { return Ok(Vec::new()) };
-        let clamped = |position| i64::try_from(position).unwrap_or(i64::MAX);
-        let (from, down_to) = (clamped(history.from), clamped(history.down_to));
-        let what = history.only.map(What::name);
-        self.read_with(|read| {
-            let params = params![meta.id, history.kind, history.name, from, i64::from(history.limit.max(1)), what, down_to];
-            let (statement, params) = if history.newest_first { (ENTRY_HISTORY_BACK, params) } else { (ENTRY_HISTORY, &params[..6]) };
-            read_scattered(read, meta.id, read.query(statement, params, raw)?)
-        })
+        self.read_with(|read| read_scattered(read, meta.id, history_of(&history, &meta, |sql, params| read.query(sql, params, raw))?))
     }
 
     fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError> {

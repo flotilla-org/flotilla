@@ -3,11 +3,11 @@
 //! is where it starts; one in another order keeps the sort values and places of about two pages.
 use super::{
     decided::{From, Logged, State, Unread},
-    encode::{Batch, Carrier, Sent},
+    encode::{Batch, Carrier, RowsSaid, Sent},
     row::{keeps, sort_value, Cells, Contribution, Field, Named, Place, Shape, SortValue},
+    shared_log::{LogRead, Subscriber},
     DerivedSet, Failure, Query, Summary, Tally, Weigh,
 };
-use flotilla_engine_store::store::TableRead;
 use flotilla_protocol::table::{Message, Row};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_verbs::SubjectTable;
@@ -26,7 +26,7 @@ pub(super) enum Rows {
     /// Resource documents, and the subject each is.
     Documents(Vec<Value>, Option<SubjectTable>),
     /// One page of a kind's log, in the order it is served.
-    Logged(Box<TableRead>),
+    Logged(Arc<LogRead>),
     Unreadable(Vec<UnreadableRecord>),
 }
 
@@ -79,7 +79,7 @@ impl Reading {
             Rows::Computed(rows) => rows.len(),
             Rows::Derived(set, table) => set.rows[*table].len(),
             Rows::Documents(documents, _) => documents.len(),
-            Rows::Logged(read) => read.rows.len(),
+            Rows::Logged(read) => read.rows().rows.len(),
             Rows::Unreadable(records) => records.len(),
         };
         let mut more = true;
@@ -104,7 +104,7 @@ impl Reading {
             Rows::Computed(rows) => each(&Named { row: &rows[at], shape }),
             Rows::Derived(set, table) => each(&Named { row: &set.rows[*table][at], shape }),
             Rows::Documents(documents, subject) => each(&Document { document: &documents[at], subject: subject.as_ref(), shape }),
-            Rows::Logged(read) => each(&Logged { row: &read.rows[at], shape }),
+            Rows::Logged(read) => each(&Logged { row: read.rows().rows.row(at), shape }),
             Rows::Unreadable(records) => each(&Unread { record: &records[at], shape }),
         }
     }
@@ -179,6 +179,8 @@ enum Page {
     InOrder { after: Option<Vec<SortValue>>, sent: Option<Place>, skip: usize, left: usize },
     /// Those at these places.
     Found(VecDeque<Place>),
+    /// Those of a log's page, which others may be sent too.
+    Shared(Subscriber),
 }
 
 /// Where a query's rows are, in order, one at a time: about two pages of them however many there are.
@@ -227,8 +229,7 @@ impl Found {
     /// summary. `each` is handed every row the query makes something of, when it is asked for.
     pub(super) fn of(reading: &Reading, query: &Query, after: Option<Vec<SortValue>>, mut each: Option<Told<'_>>) -> Result<Self, String> {
         if let Rows::Logged(read) = &reading.rows {
-            let places = (0..read.rows.len()).map(|record| Place { record: record as i64, row: 0 }).collect();
-            return Ok(Self { page: Page::Found(places), more: read.next.is_some(), tally: None });
+            return Ok(Self { page: Page::Found(VecDeque::new()), more: read.rows().next.is_some(), tally: None });
         }
         let in_order = reading.in_order() && query.in_key_order();
         let mut tally = query.summarised().then(|| Tally::new(query));
@@ -297,6 +298,8 @@ struct Paging {
     page: Page,
     more: bool,
     partial: bool,
+    /// Whether the last message was full.
+    full: bool,
 }
 
 /// What a first answer says beside its rows.
@@ -321,7 +324,11 @@ impl Opening {
         first.extend(query.summary(said.summary, sequence));
         let first = first.iter().map(|message| carrier.plain(message)).collect::<Result<_, _>>()?;
         let partial = found.more || query.offset > 0 || query.cursor.is_some();
-        let rows = Some(Paging { reading, page: found.page, more: found.more, partial });
+        let page = match &reading.rows {
+            Rows::Logged(read) => Page::Shared(read.subscriber(&query, &carrier)),
+            _ => found.page,
+        };
+        let rows = Some(Paging { reading, page, more: found.more, partial, full: false });
         Ok(Self { query, carrier, first, rows, sequence, position: said.position, done: false })
     }
 
@@ -348,7 +355,7 @@ impl Opening {
     /// Its next message; none after the last. Blocking.
     pub(super) fn next(&mut self) -> Result<Option<Sent>, Failure> {
         if let Some(bytes) = self.first.pop_front() {
-            return Ok(Some(Sent { bytes, opening: true }));
+            return Ok(Some(Sent::whole(bytes, true)));
         }
         if let Some(paging) = &mut self.rows {
             let (sent, last) = paging.batch(&self.query, &self.carrier)?;
@@ -361,19 +368,29 @@ impl Opening {
             return Ok(None);
         }
         let synced = Message::Synced { sequence: self.sequence, position: self.position.take() };
-        Ok(Some(Sent { bytes: self.carrier.plain(&synced)?, opening: false }))
+        Ok(Some(Sent::whole(self.carrier.plain(&synced)?, false)))
     }
 }
 
 impl Paging {
     /// The next rows that fit one message, and whether they are the last.
     fn batch(&mut self, query: &Query, carrier: &Carrier) -> Result<(Sent, bool), Failure> {
-        let Self { reading, page, more, partial } = self;
-        let mut batch = Batch::new(carrier);
+        let Self { reading, page, more, partial, full: filled } = self;
+        let left = match page {
+            Page::Shared(subscriber) => {
+                let (written, last) = subscriber.next(query, carrier)?;
+                return Ok((written.sent(carrier)?, last));
+            }
+            Page::Found(places) => places.len(),
+            // How many of them there are is known only to be enough for one message.
+            Page::InOrder { left, .. } => *left * usize::from(*filled),
+        };
+        let mut batch = Batch::new(carrier, left);
         // The page's last row, whose sort values the cursor holds.
         let mut last = None;
         let mut full = false;
         match page {
+            Page::Shared(_) => {}
             Page::Found(places) => {
                 while let Some(place) = places.front().copied() {
                     let mut pushed = false;
@@ -427,15 +444,13 @@ impl Paging {
             }
         }
         let mut cursor = None;
-        match (&reading.rows, last) {
-            _ if full || !*more => {}
-            (Rows::Logged(read), _) => cursor = read.next.as_ref().map(|next| query.log_cursor(next)).transpose()?,
-            (_, Some(place)) => reading.at(query, place, &mut |row| {
+        if let Some(place) = last.filter(|_| !full && *more) {
+            reading.at(query, place, &mut |row| {
                 cursor = Some(query.cursor(row)?);
                 Ok(())
-            })?,
-            (_, None) => {}
+            })?;
         }
-        Ok((batch.message(carrier, reading.sequence, *partial, cursor.as_deref())?, !full))
+        *filled = full;
+        Ok((batch.end(carrier, RowsSaid { sequence: reading.sequence, partial: *partial, cursor }).sent(carrier)?, !full))
     }
 }

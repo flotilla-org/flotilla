@@ -140,6 +140,11 @@ impl DummyEnvironmentFactory {
         self.provider.refuse_provisioning(refuse);
     }
 
+    /// Act as the vendor: see [`DummyEnvironmentProvider::cut_off`].
+    pub fn cut_off(&self, unreachable: bool) {
+        self.provider.cut_off(unreachable);
+    }
+
     /// See [`DummyEnvironmentProvider::lose_launch_answer`].
     pub fn lose_launch_answer(&self, answer: LaunchAnswer) {
         self.provider.lose_launch_answer(answer);

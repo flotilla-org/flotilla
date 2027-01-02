@@ -34,7 +34,7 @@ rigging-tls = {workspace = true}
 rustix = {workspace = true, features = ["fs"]}
 
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
-notify = {workspace = true, features = ["macos_kqueue"]}
+rigging-watch = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
 clap = {workspace = true, features = ["derive", "string"]}

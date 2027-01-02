@@ -54,7 +54,7 @@ fn assert_checkout_lifecycle(ending: Ending<'_>) {
         Ending::Released => assert_eq!(reading(), LifecycleReading::Released),
         Ending::Failed(reason) => assert_eq!(reading(), LifecycleReading::Failed { reason: reason.into() }),
         Ending::GaveUp(cause) => {
-            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
+            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read, .. } if read.contains(cause)), "{:?}", reading())
         }
     }
 }
@@ -79,7 +79,7 @@ fn assert_environment_lifecycle(ending: Ending<'_>) {
         Ending::Released => assert_eq!(reading(), LifecycleReading::Released),
         Ending::Failed(reason) => assert_eq!(reading(), LifecycleReading::Failed { reason: reason.into() }),
         Ending::GaveUp(cause) => {
-            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
+            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read, .. } if read.contains(cause)), "{:?}", reading())
         }
     }
 }
@@ -107,7 +107,7 @@ fn assert_clone_lifecycle(ending: Ending<'_>) {
         Ending::Released => assert_eq!(reading(), LifecycleReading::Released),
         Ending::Failed(reason) => assert_eq!(reading(), LifecycleReading::Failed { reason: reason.into() }),
         Ending::GaveUp(cause) => {
-            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
+            assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read, .. } if read.contains(cause)), "{:?}", reading())
         }
     }
 }

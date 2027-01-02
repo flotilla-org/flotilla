@@ -1,7 +1,6 @@
 //! Trusted local recipe rehearsal. See prism/docs/live-contributions.md.
 //! A producer publishes whole revisions. Consumers sample at their own boundary.
 use crate::handoff::Handoff;
-use notify::{RecursiveMode, Watcher};
 #[cfg(test)]
 use std::time::Duration;
 use std::{
@@ -69,20 +68,13 @@ impl<T: Send + 'static> Rehearsal<T> {
         let parent = path
             .parent()
             .ok_or_else(|| std::io::Error::other("missing parent"))?;
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if matches!(event, Ok(e) if e.kind.is_access()) {
-                    return;
-                }
-                if let Some(sender) = sender.upgrade() {
-                    dirty.store(true, Ordering::Release);
-                    let _ = sender.try_send(());
-                }
-            })
-            .map_err(std::io::Error::other)?;
-        watcher
-            .watch(parent, RecursiveMode::NonRecursive)
-            .map_err(std::io::Error::other)?;
+        let mut watcher = rigging_watch::Watcher::new(move |_| {
+            if let Some(sender) = sender.upgrade() {
+                dirty.store(true, Ordering::Release);
+                let _ = sender.try_send(());
+            }
+        })?;
+        watcher.watch(parent)?;
         let _ = host.1.try_send(());
         thread::Builder::new()
             .name("Prism recipe".into())

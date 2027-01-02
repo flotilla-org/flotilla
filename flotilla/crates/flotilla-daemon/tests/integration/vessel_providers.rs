@@ -18,17 +18,19 @@ macro_rules! over_both_providers {
         mod docker {
             $(#[tokio::test(start_paused = true)]
             async fn $behaviour() {
-                super::$behaviour(super::DUMMY_FULFILMENT_KIND).await;
+                super::$behaviour(flotilla_dummy_fleet::catalog::DUMMY_FULFILMENT_KIND).await;
             })+
         }
         mod drydock {
             $(#[tokio::test(start_paused = true)]
             async fn $behaviour() {
-                super::$behaviour(super::DUMMY_CLOUD_FULFILMENT_KIND).await;
+                super::$behaviour(flotilla_dummy_fleet::catalog::DUMMY_CLOUD_FULFILMENT_KIND).await;
             })+
         }
     };
 }
+
+pub(crate) use over_both_providers;
 
 over_both_providers!(
     a_crew_whose_vessel_was_replaced_leaves_none_when_it_ends,
@@ -226,8 +228,12 @@ async fn a_vessel_killed_for_memory_as_it_is_set_up_is_lost_and_replaced() {
         tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
         assert_eq!(read.phase, ConvoyPhase::Active, "{after:?}: {:?}", read.message());
-        let rows = daemon.rows("environment", "").await;
-        assert!(rows.iter().any(|row| text(row, "resource.name") == name && text(row, "ending") == "Lost"), "{after:?}: {rows:?}");
+        // It was never up, so what is lost is the vessel: its environment is released with it.
+        let environments = daemon.rows("environment", "").await;
+        let held = environments.iter().find(|row| text(row, "resource.name") == name).expect("its environment");
+        let vessels = daemon.rows("vessel", "").await;
+        let lost = |row: &Row| format!("vessel:{}", text(row, "resource.name")) == text(held, "holder") && text(row, "ending") == "Lost";
+        assert!(text(held, "state") == "Gone" && vessels.iter().any(lost), "{after:?}: {held:?} {vessels:?}");
         let counts = daemon.counts();
         assert_eq!((counts.environments_provisioned, counts.sessions_launched), (2, 1), "{after:?}: {counts:?}");
         let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };

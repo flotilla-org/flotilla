@@ -484,7 +484,7 @@ entry_point(CmdLine *cmdline)
   size_typed(elsewhere);
   SizeIs("alpha", last_size);
   SizeCheck(size_recorded("alpha", 'a') == last_attaches && size_recorded("alpha", 'd') == last_detaches);
-  SizeCheck(uishell_terminal_input_available(size_state(behind)));
+  SizeWaitFor(uishell_terminal_input_available(size_state(behind)));
 
   scratch_end(scratch);
   fprintf(stderr, "Terminal size%s: %u failures\n", size_socket.size ? " (an older daemon)" : "", size_failures);

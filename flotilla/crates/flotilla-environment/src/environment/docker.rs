@@ -110,6 +110,16 @@ impl DockerEnvironmentProvider {
     }
 }
 
+/// `error`, of a launch's step: one that did not reach Docker may be asked again.
+fn asked_again(error: impl Into<super::EnvironmentProvisionError>) -> super::EnvironmentProvisionError {
+    match error.into() {
+        super::EnvironmentProvisionError::Failed(error) if super::runner::docker_unreached(&error) => {
+            super::EnvironmentProvisionError::Unanswered(error)
+        }
+        error => error,
+    }
+}
+
 /// The container a launch runs in is named after its environment.
 fn container_name(id: &EnvironmentId) -> String {
     format!("flotilla-env-{id}")
@@ -430,16 +440,16 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         if !flotilla_resources::is_image_digest(&spec.image) && !registry_digest {
             return Err("Docker environments require a pinned digest; mutable tags are unsupported".into());
         }
-        if !self.inner.image_exists(&spec.image, Path::new("/")).await? {
+        if !self.inner.image_exists(&spec.image, Path::new("/")).await.map_err(asked_again)? {
             if !registry_digest {
                 return Err("waiting on build: requested digest is absent from this provider's cache".into());
             }
-            self.pull_prepared_image(&spec.image, opts).await?;
-            if !self.inner.image_exists(&spec.image, Path::new("/")).await? {
+            self.pull_prepared_image(&spec.image, opts).await.map_err(asked_again)?;
+            if !self.inner.image_exists(&spec.image, Path::new("/")).await.map_err(asked_again)? {
                 return Err("pinned image pull succeeded but digest is not present".into());
             }
         }
-        self.prepare_agent_image(ImageId::new(spec.image.clone())).await
+        self.prepare_agent_image(ImageId::new(spec.image.clone())).await.map_err(asked_again)
     }
 
     async fn provision(
@@ -485,7 +495,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 }
             }
             mounts.push(ProvisionedMount::new(directory.join("guest"), "/run/drydock", ProvisionedMountMode::Rw));
-            self.replace_interrupted_launch(&id, &mounts).await?;
+            self.replace_interrupted_launch(&id, &mounts).await.map_err(asked_again)?;
             let handle = self
                 .create_with_image(
                     id.clone(),
@@ -502,10 +512,17 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                         prepared_auth: Default::default(),
                     },
                 )
-                .await?;
+                .await
+                .map_err(asked_again)?;
             if let Err(error) = handle.reach_agent().await {
+                let observed = handle.observe().await;
                 let _ = self.inner.destroy(handle.backing_id()).await;
-                return Err(super::EnvironmentProvisionError::Failed(error.to_string()));
+                return Err(match observed.state {
+                    _ if observed.stopped_of_itself() => super::EnvironmentProvisionError::Failed(error.to_string()),
+                    super::ObservationState::Running => super::EnvironmentProvisionError::Failed(error.to_string()),
+                    super::ObservationState::Unknown { .. } => super::EnvironmentProvisionError::Unanswered(error.to_string()),
+                    _ => super::EnvironmentProvisionError::Went(format!("container ended as it was made: {error}")),
+                });
             }
             Ok(handle)
         }
@@ -680,6 +697,7 @@ impl DockerEnvironmentProviderInner {
     async fn image_exists(&self, tag: &str, cwd: &Path) -> Result<bool, String> {
         match self.runner.run("docker", &["image", "inspect", tag], cwd, &ChannelLabel::Default).await {
             Ok(_) => Ok(true),
+            Err(error) if super::runner::docker_unreached(&error) => Err(error),
             Err(_) => Ok(false),
         }
     }

@@ -312,8 +312,8 @@ fn build_report(name: &str, spec: &ImageBuildSpec, launched: Option<&ImageBuildR
         Some(LifecycleReading::Retrying { cause, .. }) => (ImageBuildReportPhase::Queued, false, None, failure_of("infrastructure", cause)),
         // A build gives up at once only on a recipe failure, whose cause names its owning layer;
         // it is exhausted by infrastructure failures.
-        Some(LifecycleReading::GaveUp { cause }) => (ImageBuildReportPhase::Failed, true, None, failure_of("recipe", cause)),
-        Some(LifecycleReading::Exhausted { cause }) => (ImageBuildReportPhase::Failed, true, None, failure_of("infrastructure", cause)),
+        Some(LifecycleReading::GaveUp { cause, .. }) => (ImageBuildReportPhase::Failed, true, None, failure_of("recipe", cause)),
+        Some(LifecycleReading::Exhausted { cause, .. }) => (ImageBuildReportPhase::Failed, true, None, failure_of("infrastructure", cause)),
         Some(ending @ (LifecycleReading::Lost { .. } | LifecycleReading::Released | LifecycleReading::Failed { .. })) => {
             (ImageBuildReportPhase::Failed, true, None, lifecycle_failure(ending.reason().unwrap_or_default()))
         }

@@ -123,8 +123,8 @@ impl Actuator<VesselKind> for VesselActuator {
             VesselPlan::Ready { environment, .. } => Ok(environment),
             // A holding changed between its read and this try: the next holdings read waits for it.
             VesselPlan::Waiting { reason, .. } => Err(failure(format!("waiting for {reason}"), true)),
-            // Only a realised vessel can be lost, and this one reached its environment before that
-            // went: the observation that follows ends it, and its next launch replaces it.
+            // Only a realised vessel can be lost: the observation that follows ends this one in the
+            // environment it was given, and its next launch replaces it.
             VesselPlan::Lost { environment, .. } => Ok(environment),
             VesselPlan::Failed { cause, retryable } => Err(failure(cause, retryable)),
         }

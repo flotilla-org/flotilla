@@ -78,6 +78,7 @@ mod frozen;
 mod history;
 mod inline;
 mod layout;
+mod lent;
 mod query;
 pub mod read;
 mod records;
@@ -120,6 +121,7 @@ pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
 pub use inline::{Cbor, INLINE_LIMITS};
 pub use layout::{snake_case, DatumColumns, Layout};
+pub use lent::{LentChange, LentEvent};
 #[doc(hidden)]
 pub use query::interned;
 pub use query::{Arg, EqCells, IndexQuery};
