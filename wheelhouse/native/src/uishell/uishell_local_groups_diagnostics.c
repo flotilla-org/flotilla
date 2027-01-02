@@ -526,12 +526,12 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     B32 found = uishell_local_groups_click(ws, window, arena, title, WM_Key_RightMouseButton);
     GroupsCheck(found && ui_any_ctx_menu_is_open(), "right-clicking a section's title opens its menu");
     UI_Box *title_box = uishell_local_groups_box(title);
-    Vec2F32 opened_at = add_2f32(title_box->rect.p0, ui_state->ctx_menu_anchor_off);
+    Vec2F32 opened_at = add_2f32(title_box->rect.p0, ui_state->menus[0].anchor_off);
     GroupsCheck(length_2f32(sub_2f32(opened_at, center_2f32(title_box->rect))) < 1.f, "the menu opens where the pointer was");
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
-    F32 menu_width = dim_2f32(ui_state->ctx_menu_root->rect).x;
+    F32 menu_width = dim_2f32(ui_state->menus[0].root->rect).x;
     F32 item_width = 0;
-    for(UI_Box *b = ui_state->ctx_menu_root->first; !ui_box_is_nil(b); b = b->next)
+    for(UI_Box *b = ui_state->menus[0].root->first; !ui_box_is_nil(b); b = b->next)
     { if(b->flags & UI_BoxFlag_Clickable) { item_width = Max(item_width, dim_2f32(b->rect).x); } }
     GroupsCheck(item_width > 0 && abs_f32(menu_width-item_width) < 1.f, "the menu is as wide as its items, with no margin to the right");
     U64 groups_before = uishell_local_groups_count(window, section_id);
@@ -1049,7 +1049,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     uishell_local_groups_view = views[0];
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
-    GroupsCheck(selects && menu_open && !ui_box_is_nil(uishell_sidebar_reorder_box(ui_state->ctx_menu_root, str8_lit("Rename…"))),
+    GroupsCheck(selects && menu_open && !ui_box_is_nil(uishell_sidebar_reorder_box(ui_state->menus[0].root, str8_lit("Rename…"))),
                 "right-clicking a compact title shows its View and opens its section's menu");
     ui_ctx_menu_close();
     uishell_sidebar_select_view(views[1]);

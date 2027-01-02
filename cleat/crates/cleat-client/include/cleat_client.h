@@ -651,7 +651,8 @@ uint32_t cleat_session_program_state(const cleat_session *session, int32_t *exit
 /*
  * Granted attachment role (CLEAT_ROLE_*). UNKNOWN until the host's grant
  * arrives; the role can change later (another client may take control — the
- * wake callback fires on the change). Watcher input is refused.
+ * wake callback fires on the change). Watcher input is refused, except after a
+ * request to drive that the daemon has not refused: it reads that first.
  */
 uint32_t cleat_session_role(const cleat_session *session);
 /*
@@ -811,6 +812,9 @@ bool cleat_view_limited(const cleat_view *view);
 /* Whether the view has exclusive control. A role request without take gives it
  * up. Additive export; no ABI version change. */
 bool cleat_view_exclusive(const cleat_view *view);
+/* Whether the view drives, or has asked to and has not been refused: its input
+ * is sent. Additive export; no ABI version change. */
+bool cleat_view_drives(const cleat_view *view);
 bool cleat_view_set_role(cleat_view *view, uint32_t role, bool take);
 bool cleat_view_take_control(cleat_view *view);
 /* The view's window: a controller view votes with it on the grid size. */
