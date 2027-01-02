@@ -12153,6 +12153,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "h2",
+    actual = ":h2-0.4",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "h2-0.4.21.crate",
     sha256 = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8",

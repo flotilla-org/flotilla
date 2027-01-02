@@ -65,7 +65,7 @@ impl Display for NotProven {
 impl StdError for NotProven {}
 
 /// The calling end, over `stream`: only `host`'s key may answer.
-pub async fn connect(key: &Key, host: &Fingerprint, stream: ByteStream) -> io::Result<TlsStream<ByteStream>> {
+pub(crate) async fn connect(key: &Key, host: &Fingerprint, stream: ByteStream) -> io::Result<TlsStream<ByteStream>> {
     let name = ServerName::try_from(UNSENT_NAME).map_err(io::Error::other)?;
     let config = client(key, host).map_err(io::Error::other)?;
     let stream = TlsConnector::from(Arc::new(config)).connect(name, stream).await?;
@@ -75,7 +75,7 @@ pub async fn connect(key: &Key, host: &Fingerprint, stream: ByteStream) -> io::R
 
 /// The machine's end, and the caller's key, which is proven. Whether it is
 /// trusted is for whoever asks for it to decide.
-pub async fn accept(key: &Key, stream: ByteStream) -> io::Result<(TlsStream<ByteStream>, Fingerprint)> {
+pub(crate) async fn accept(key: &Key, stream: ByteStream) -> io::Result<(TlsStream<ByteStream>, Fingerprint)> {
     let config = server(key).map_err(io::Error::other)?;
     let stream = TlsAcceptor::from(Arc::new(config)).accept(stream).await?;
     let connection = stream.get_ref().1;

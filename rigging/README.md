@@ -36,6 +36,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `fleet-doors` | The fleets a machine can use, grouped from the front doors its Tender holds Bindings for; shared by flotilla's clients and Wheelhouse |
 | `tender-client` | A program's client of its account's Tender, or of one machine's where it has none beside it (`Machine`): list and watch publications, open connections to one with typed reasons and how each is protected, publish, and ask who is behind a connection. Its interface builds for browsers and phones |
 | `tender-protocol` | What one Tender instance says to another, as data and state: both keys proven, requests, answers and refusals, and how they are framed. No sockets, files, clock or random source; builds for iOS and wasm32 |
+| `tender-tunnel` | One connection between two Tenders that they encrypt themselves, for a way whose carrier, such as a hub, must not read it: TLS 1.3 with their own keys and no certificates, and many streams in it. Needs no runtime; builds for iOS, not yet for wasm32 |
 | `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
 | `purser` | The vessel egress proxy: `CONNECT` with per-client destination policy, TLS ended under minted leaves for named destinations, credentials injected from outside the harness; and its driver. Unix only |
 | `purser-types` | Purser's control API bodies and a client for its socket |

@@ -10,6 +10,7 @@ repository = "https://github.com/flotilla-org/rigging"
 muster = {workspace = true}
 rigging-stream = {workspace = true}
 tender-protocol = {workspace = true}
+tender-tunnel = {workspace = true}
 tender-types = {workspace = true}
 flotilla-cbor = {workspace = true}
 sha2 = {workspace = true}
@@ -50,6 +51,7 @@ reqwest = {workspace = true}
 http = {workspace = true}
 rigging-process = {workspace = true}
 tender-client = {workspace = true}
+futures-executor = {workspace = true, default-features = true}
 
 [features]
 # Dedicated provisioned Linux CI job; normal contracts need neither cleat nor sshd.

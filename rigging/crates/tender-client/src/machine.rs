@@ -17,18 +17,22 @@ use tender_protocol::{Error, Frames, Greeting, Key, NotAFrame, NotProven, OPEN_T
 use tender_types::{
     Availability, Fingerprint, Publication, PublicationId, UnavailableReason,
     protection::{Carried, Link, Protection, Readers, Source},
-    reason::{CannotOpen, NoAnswer, NoStream, Passing, Publisher, Reason},
+    reason::{CannotOpen, NoAnswer, Passing, Publisher, Reason},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::encrypted::Encrypted;
 use crate::publications::{Changes, Connection, Published, Reach, Unanswered};
 
 /// Gets a program's bytes to one machine, by a fresh stream each time. Something
-/// that encrypts is a `Dialer` over another, and has the whole conversation in it.
+/// that encrypts is a `Dialer` over another, and has the whole conversation in it:
+/// see [`Machine::encrypted`].
 #[async_trait]
 pub trait Dialer: Send + Sync {
-    /// Dropping the future gives the stream up.
-    async fn dial(&self) -> Result<Dialed, NoStream>;
+    /// Dropping the future gives the stream up. A [`crate::NoStream`] is most often why
+    /// there is none; something that checks who answers can say that too.
+    async fn dial(&self) -> Result<Dialed, Unanswered>;
 }
 
 /// A stream to a machine, and what its dialer knows of how this one is
@@ -75,13 +79,28 @@ struct Inner {
     key: Key,
     machine: Fingerprint,
     dialer: Box<dyn Dialer>,
-    platform: Box<dyn Platform>,
+    platform: Arc<dyn Platform>,
 }
 
 impl Machine {
     /// `key` is this program's own, and `machine` the key that must answer.
     pub fn new(key: Key, machine: Fingerprint, dialer: impl Dialer + 'static, platform: impl Platform + 'static) -> Self {
-        Self(Arc::new(Inner { key, machine, dialer: Box::new(dialer), platform: Box::new(platform) }))
+        Self(Arc::new(Inner { key, machine, dialer: Box::new(dialer), platform: Arc::new(platform) }))
+    }
+
+    /// As [`Machine::new`], over a way that must not read what it carries, such
+    /// as a hub: this program and the machine encrypt everything between them,
+    /// with these same keys. There is no falling back to anything less.
+    ///
+    /// Every list, watch and connection shares one stream of `dialer`'s, which
+    /// any of them keeps moving while it is read or written. Losing it ends them
+    /// all at once, and the next thing asked dials again. Its random numbers
+    /// come from the operating system, besides those that `platform` lends.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn encrypted(key: Key, machine: Fingerprint, dialer: impl Dialer + 'static, platform: impl Platform + 'static) -> Self {
+        let platform: Arc<dyn Platform> = Arc::new(platform);
+        let dialer = Box::new(Encrypted::new(key.clone(), machine.clone(), dialer, platform.clone()));
+        Self(Arc::new(Inner { key, machine, dialer, platform }))
     }
 }
 
@@ -141,7 +160,7 @@ impl Inner {
     async fn ask(&self, request: Request) -> Result<(Dialed, Response), Unanswered> {
         let mut dialed = self
             .limited(async {
-                let mut dialed = self.dialer.dial().await.map_err(Unanswered::NoStream)?;
+                let mut dialed = self.dialer.dial().await?;
                 let nonce = self.platform.random().map_err(|error| Unanswered::Unknown(format!("no random numbers: {error}")))?;
                 let (hello, greeting) = Greeting::new(nonce);
                 write(&mut dialed.stream, &hello).await?;

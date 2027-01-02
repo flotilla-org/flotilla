@@ -215,8 +215,10 @@ facts, never a score:
   `ssh_config`). An empty path is this instance's own publication.
 - **`source`** on each link: `observed`, a link of this instance's own;
   `told`, `by` the relay whose routes named it; or `not_known`.
-- **`end_to_end`**: whether the two ends encrypt the stream themselves. Today
-  always `false`.
+- **`end_to_end`**: whether the two ends encrypt the stream themselves, so that
+  nobody between them can read it: `true` on a connection that is
+  [encrypted from end to end](#encrypted-from-end-to-end), and `false` over SSH,
+  where a relay reads what it passes on.
 - **`readers`**: the relays between them, which can read the stream, and
   whether there are `others`.
 
@@ -536,6 +538,35 @@ key, the requests, the answers and refusals, and how they are framed. The daemon
 brings the streams, the clock, random numbers and the key file. A message must
 go on reading as it did, since a fleet's daemons are never all of one age:
 `tender-protocol/tests/recorded.rs` holds the bytes to what they were.
+
+### Encrypted from end to end
+
+SSH protects what passes between two machines. A hub between them has nothing
+like it, so over such a way the two instances encrypt everything themselves, the
+service asked for included, and whoever runs it can neither read nor change it.
+`tender-tunnel` is both ends:
+
+- **TLS 1.3 with the two Tender keys,** as raw public keys (RFC 7250): no
+  certificates, and no TLS older. The caller takes only the key it expects.
+  The machine learns the caller's.
+- **The greeting still runs in each stream,** so a service learns which device
+  calls. Its key must be the one that encrypts the connection: otherwise that
+  one could be reading another's stream as it passes it on. Whether the key is
+  trusted stays the authority's to say, and refusals read as they do elsewhere.
+- **Many streams share the connection,** as HTTP/2 `CONNECT`s with a window
+  each. Losing it ends them all at once, with the reason, and the next dial
+  makes another.
+- **Nothing less is taken.** Neither end accepts an unencrypted connection in
+  its place, and no setting allows one.
+
+`Tunnel` is a `Dial` over another, and `Server::serve_tunnel` takes what it
+sends. An app with no Tender beside it uses `tender-client`'s `Machine::encrypted`.
+In a browser it isn't built yet. No route uses it yet: that comes with the hub
+(flotilla-org/rigging#123).
+
+It uses one key for TLS and for the greeting. Each signs bytes that the other
+never does: TLS 1.3's start with 64 spaces (RFC 8446, section 4.4.3), and the
+greeting's with `tender-ssh-v1` or `caller`.
 
 ## SSH adapter
 

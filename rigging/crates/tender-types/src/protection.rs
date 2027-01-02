@@ -115,15 +115,18 @@ pub enum HostKey {
 pub struct Carried {
     pub carrier: Carrier,
     pub protection: LinkProtection,
+    /// Whether the two ends of the link encrypt it themselves, so that what
+    /// carries it can't read it.
+    pub end_to_end: bool,
 }
 
 impl Carried {
     pub fn local() -> Self {
-        Self { carrier: Carrier::Local, protection: LinkProtection { encrypted: false, host_key: None } }
+        Self { carrier: Carrier::Local, protection: LinkProtection { encrypted: false, host_key: None }, end_to_end: false }
     }
 
     pub fn ssh(host_key: HostKey) -> Self {
-        Self { carrier: Carrier::Ssh, protection: LinkProtection { encrypted: true, host_key: Some(host_key) } }
+        Self { carrier: Carrier::Ssh, protection: LinkProtection { encrypted: true, host_key: Some(host_key) }, end_to_end: false }
     }
 }
 
@@ -131,12 +134,14 @@ impl Protection {
     /// A connection from `own` along `path`, the instances after it, as this
     /// instance learned it: its own link to the first of them, which `carried`
     /// it as far as it saw, and the rest as that one told it. Tender's relays
-    /// read what they carry.
+    /// read what they carry, so only a path of one link can be encrypted from
+    /// end to end.
     pub fn along(own: &Fingerprint, path: &[Fingerprint], carried: Option<Carried>) -> Self {
         let told = |index: usize| match (index, path.first()) {
             (0, _) | (_, None) => Source::Observed,
             (_, Some(first)) => Source::Told { by: first.clone() },
         };
+        let end_to_end = path.len() == 1 && carried.as_ref().is_some_and(|carried| carried.end_to_end);
         let from = slice::from_ref(own).iter().chain(path);
         let (carrier, protection) = carried.map(|carried| (carried.carrier, carried.protection)).unzip();
         let links = from.zip(path).enumerate().map(|(index, (from, to))| Link {
@@ -149,7 +154,7 @@ impl Protection {
         let relays = &path[..path.len().saturating_sub(1)];
         Self {
             path: Some(links.collect()),
-            end_to_end: Some(false),
+            end_to_end: Some(end_to_end),
             readers: Readers {
                 known: relays.iter().enumerate().map(|(index, relay)| Reader { instance: relay.clone(), source: told(index) }).collect(),
                 others: relays.is_empty().then_some(false),
@@ -250,7 +255,8 @@ mod tests {
         let own = instance("own");
         let hops = tc.draw(gs::integers::<usize>().max_value(8));
         let path: Vec<_> = (0..hops).map(instance).collect();
-        let carried = tc.draw(gs::booleans()).then(|| Carried::ssh(HostKey::Pinned));
+        let encrypts = tc.draw(gs::booleans());
+        let carried = tc.draw(gs::booleans()).then(|| Carried { end_to_end: encrypts, ..Carried::ssh(HostKey::Pinned) });
         let protection = Protection::along(&own, &path, carried.clone());
         let links = protection.path.clone().expect("a path");
         assert_eq!(links.iter().map(|link| link.to.clone()).collect::<Vec<_>>(), path);
@@ -264,7 +270,7 @@ mod tests {
         let readers: Vec<_> = protection.readers.known.iter().map(|reader| reader.instance.clone()).collect();
         assert_eq!(readers, path[..hops.saturating_sub(1)]);
         assert_eq!(protection.readers.others, (hops < 2).then_some(false));
-        assert_eq!(protection.end_to_end, Some(false));
+        assert_eq!(protection.end_to_end, Some(hops == 1 && encrypts && carried.is_some()), "a relay reads what it carries");
         assert_eq!(from_value::<Protection>(to_value(&protection).expect("JSON")).expect("reads back"), protection);
     }
 

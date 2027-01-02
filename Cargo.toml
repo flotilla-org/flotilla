@@ -376,6 +376,7 @@ generic-array = {version = "0.14", default-features = false}
 gethostname = "1.1.0"
 getrandom = "0.3"
 getrandom04 = {package = "getrandom", version = "0.4"}
+h2 = "0.4"
 hashbrown = "0.16"
 hashbrown017 = {package = "hashbrown", version = "0.17"}
 headers = "0.4"

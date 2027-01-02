@@ -10,11 +10,14 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
 [dependencies]
+bytes = {workspace = true}
+h2 = {workspace = true}
+http = {workspace = true}
 rigging-stream = {workspace = true}
 rustls = {workspace = true, features = ["ring", "std"]}
 tender-protocol = {workspace = true}
 tender-types = {workspace = true}
-tokio = {workspace = true, features = ["io-util"]}
+tokio = {workspace = true, features = ["io-util", "sync"]}
 tokio-rustls = {workspace = true}
 
 [dev-dependencies]

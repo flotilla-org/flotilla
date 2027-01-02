@@ -51,9 +51,8 @@ PLATFORMS = {
             "rigging-watch", "xtask",
         ],
         "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios",
-                  "//rigging:tender-tunnel-ios",
                   # Tender's client, and the protocol it and the daemon speak.
-                  "//rigging:tender-client", "//rigging:tender-protocol", "//rigging:tender-tunnel"],
+                  "//rigging:tender-client", "//rigging:tender-protocol"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -103,6 +102,8 @@ PLATFORMS = {
             "rigging-service",
             # What becomes of an ending thread's counters.
             "rigging-alloc",
+            # Two Tenders' own encryption: its cryptography is built for each system.
+            "tender-tunnel",
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),
@@ -130,7 +131,7 @@ PLATFORMS = {
             # The binaries Windows users run.
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
             # Tender's client, and the protocol it and the daemon speak.
-            "//rigging:tender-client", "//rigging:tender-protocol", "//rigging:tender-tunnel",
+            "//rigging:tender-client", "//rigging:tender-protocol",
         ],
         "test": [
             "cleat", "cleat-client", "cleat-protocol",
@@ -159,6 +160,8 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Two Tenders' own encryption: its cryptography is built for each system.
+            "tender-tunnel", ("//rigging:tender-test-tunnel", []),
             # Tender names no callers there, so refuses a service that needs them.
             ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",

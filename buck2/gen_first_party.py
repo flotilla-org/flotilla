@@ -153,7 +153,7 @@ VARIANTS = {
     # test, as it never does in a Buck build, where `tls` is always on.
     "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
     # As a browser or a phone builds it (//rigging:tender-client-wasm32 and -ios).
-    "tender-client": {"no-local": {"remove": ["default", "local"], "deps": {"tender-protocol": "no-local", "tender-types": "no-local"}}},
+    "tender-client": {"no-local": {"remove": ["default", "local"], "deps": {"tender-protocol": "no-local", "tender-tunnel": "no-local", "tender-types": "no-local"}}},
     "tender-protocol": {"no-local": {"deps": {"tender-types": "no-local"}, "tests": []}},
     "tender-tunnel": {"no-local": {"deps": {"tender-protocol": "no-local", "tender-types": "no-local"}, "tests": []}},
     "tender-types": {"no-local": {"remove": ["default", "local"], "tests": []}},
