@@ -1776,6 +1776,8 @@ in the crew's home ([The ACP feeder](../../fearnought/docs/feeders.md#the-acp-fe
 harness moves to within the session, as a clear does, is another stream, and
 the one before it is closed. A thread's log is a stream of
 write-once objects under `<prefix>/sessions/<harness>/<thread>/<generation>/<seq>`.
+(Every reader also reads generations stored in the append-only log format, under
+`<prefix>/streams/sessions/<harness>/<thread>/`, which the daemon does not write yet.)
 Each object is a JSON header line followed by raw transcript bytes, cut only at
 line ends. A chunk is written once `chunk_bytes` are waiting, once
 `flush_interval_secs` have passed with any waiting, or when a turn ends,
@@ -1882,8 +1884,8 @@ is not saving is listed after them with `not saved:` and the reason; in `--json`
 it is an object with `convoy`, `role`, `harness`, `thread` and `reason`. `flotilla session-log read
 <harness>:<thread> [--from <cursor>]` prints the shipped transcript about 1 MiB
 at a time, checked as it was written (each generation's chunks in order, joined
-by their hash chain). It names the cursor (`<generation>.<seq>`) for the next
-read on stderr, and `--json` gives the page with the cursor. A crew can run both
+by their hash chain). It names the cursor for the next read (`<generation>.<seq>`, or
+`<generation>@<byte>` where the generation is stored as below) on stderr, and `--json` gives the page with the cursor. A crew can run both
 for its own convoy only; the daemon pins a crew's read to it.
 
 ## OpenTelemetry traces

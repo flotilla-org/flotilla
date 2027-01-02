@@ -52,7 +52,7 @@ pub(crate) fn is_segment(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.chars().all(is_segment_char)
 }
 
-/// Where one thread's log stream lives in object storage:
+/// Where one thread's log stream lives in object storage, in chunks:
 /// `sessions/<harness>/<thread>/<generation>/<seq>`. Generation and sequence are zero-padded to
 /// the width of a `u64`, so a listing returns a stream's chunks in order.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

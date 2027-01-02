@@ -1,0 +1,2 @@
+# The build script only turns on `std` for wasm and Hermit.
+buildscript.run = false
