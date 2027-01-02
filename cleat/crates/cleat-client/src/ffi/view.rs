@@ -114,6 +114,10 @@ impl AttachedView {
         })
     }
 
+    pub(super) fn drives(&self) -> bool {
+        self.read(Client::drives)
+    }
+
     pub(super) fn exclusive(&self) -> bool {
         self.read(Client::is_exclusive)
     }
@@ -481,6 +485,15 @@ pub unsafe extern "C" fn cleat_view_close_reason(view: *mut CleatView, out: *mut
 #[no_mangle]
 pub unsafe extern "C" fn cleat_view_role(view: *const CleatView) -> u32 {
     unsafe { view.as_ref() }.map_or(CLEAT_ROLE_UNKNOWN, |view| view.view.role())
+}
+
+/// Whether the view drives, or has asked to and has not been refused: its
+/// input is sent.
+/// # Safety
+/// `view` must be null or a live view handle.
+#[no_mangle]
+pub unsafe extern "C" fn cleat_view_drives(view: *const CleatView) -> bool {
+    unsafe { view.as_ref() }.is_some_and(|view| view.view.drives())
 }
 
 /// Request shared driving, watching, or exclusive control (`take=true`) for

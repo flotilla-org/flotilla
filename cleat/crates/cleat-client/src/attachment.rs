@@ -134,6 +134,10 @@ pub(crate) struct View {
     pub(crate) desired_rights: Rights,
     /// Role the daemon granted (None until the first RoleState arrives).
     pub(crate) granted_role: Option<ChannelRole>,
+    /// Asked on this connection to drive, and not refused. The daemon reads
+    /// the request before any input sent after it, so input need not wait for
+    /// the answer; until that comes, `granted_role` may answer an earlier request.
+    pub(crate) asked_to_drive: bool,
     /// Views protocol: showing a history frame rather than the live stream.
     pub(crate) history: bool,
     /// Where it is in the scrollback that the attachment keeps, if not live.
@@ -158,6 +162,7 @@ impl View {
             desired_geometry: geometry,
             desired_rights: rights,
             granted_role: None,
+            asked_to_drive: false,
             history: false,
             place: None,
             asked_at: None,
@@ -169,6 +174,7 @@ impl View {
     /// The grant and anything in flight died with the connection or host.
     pub(crate) fn reset(&mut self) {
         self.granted_role = None;
+        self.asked_to_drive = false;
         self.place = None;
         self.asked_at = None;
         self.follow_live();
