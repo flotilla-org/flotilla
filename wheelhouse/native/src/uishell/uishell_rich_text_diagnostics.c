@@ -85,8 +85,12 @@ uishell_rt_diag_frame(UIShell_RtDiag *d, UI_EventList *events)
   UI_EventList none = {0};
   ui_begin_build(d->ws->os, events ? events : &none, &d->ws->ui->icon_info, d->ws->theme, &d->animation, 1.f/60, 1.f/60);
   ui_state->mouse = d->mouse;
-  // As tall as the View, which would shrink to the window.
-  ui_state->root->pref_size[Axis2_Y] = ui_px(Max(ui_state->root->pref_size[Axis2_Y].value, d->rect.y1), 1);
+  // As large as the View, which the window would squeeze and clip: CI's
+  // windows are 820 by 615 on macOS, 803 by 574 on Windows.
+  for EachEnumVal(Axis2, axis)
+  {
+    ui_state->root->pref_size[axis] = ui_px(Max(ui_state->root->pref_size[axis].value, d->rect.p1.v[axis]), 1);
+  }
   UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = d->address, .view = d->address)
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
   {
@@ -217,7 +221,32 @@ internal UI_Box *
 uishell_rt_diag_margin_button(UIShell_RtDiag *d, UIShell_RtStopKind stop, U64 key)
 {
   UI_Key content = ui_key_from_stringf(rd_view_ui_key(d->address), "###rich_text_content");
-  return ui_box_from_key(uishell_rt_margin_button_key(content, stop, key));
+  U32 start = stop == UIShell_RtStop_Action ? WHEELHOUSE_RICH_ACTION_MESSAGE : stop == UIShell_RtStop_Expand ? 1 : 0;
+  return ui_box_from_key(uishell_rt_margin_button_key(content, (UIShell_RtStop){stop, key, start, 0}));
+}
+
+// One that does `action` (WHEELHOUSE_RICH_ACTION_*) to the Container `key`.
+internal UI_Box *
+uishell_rt_diag_action_button(UIShell_RtDiag *d, U64 key, U32 action)
+{
+  UI_Key content = ui_key_from_stringf(rd_view_ui_key(d->address), "###rich_text_content");
+  return ui_box_from_key(uishell_rt_margin_button_key(content, (UIShell_RtStop){UIShell_RtStop_Action, key, action, 0}));
+}
+
+// The name the last frame's Placement Tree gives the button in `box`, and its
+// key; empty if it isn't there.
+internal String8
+uishell_rt_diag_button_name(Arena *arena, UI_Box *box, String8 *key_out)
+{
+  UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ui_state));
+  for EachIndex(i, walked.count)
+  {
+    WheelhouseIngressPlacementNode *node = (WheelhouseIngressPlacementNode *)walked.v[i].annotation->user;
+    if(walked.v[i].annotation->kind != WHEELHOUSE_PLACEMENT_BUTTON || !MemoryMatchStruct(&walked.v[i].rect, &box->rect)) { continue; }
+    *key_out = str8((U8 *)node->id.row.data, node->id.row.len);
+    return str8((U8 *)node->name.data, node->name.len);
+  }
+  return str8_zero();
 }
 
 internal UIShell_RtNode *
@@ -1935,11 +1964,47 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         header = uishell_rt_diag_drawn(uishell_rt_header_draw, bash->key);
         d->mouse = v2f32(header->rect.x0 + 10, center_2f32(header->rect).y);
         s = uishell_rt_diag_frames(d, 2);
+        // A tool call's are the message's: the same icon, size and place.
+        {
+          UI_Box *command = uishell_rt_diag_action_button(d, bash->key, WHEELHOUSE_RICH_ACTION_COMMAND);
+          UI_Box *output = uishell_rt_diag_action_button(d, bash->key, WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT);
+          RichCheck(!ui_box_is_nil(command) && !ui_box_is_nil(output) && command->rect.x1 <= header->rect.x0 && command->rect.x0 == output->rect.x0 &&
+                    command->rect.y1 == output->rect.y0 && dim_2f32(command->rect).x == s->theme.look.space_l && dim_2f32(command->rect).y == s->theme.look.space_l,
+                    "a tool call's copy controls are in the margin beside it, one under the other");
+
+          //- Each control has a name in the accessibility tree, and is pressed by its key.
+          B32 annotating = uishell_placement_annotating;
+          uishell_placement_annotating = 1;
+          s = uishell_rt_diag_frames(d, 1);
+          UI_Box *boxes[] = {uishell_rt_diag_action_button(d, bash->key, WHEELHOUSE_RICH_ACTION_COMMAND),
+                             uishell_rt_diag_action_button(d, bash->key, WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT),
+                             ui_box_from_key(uishell_rt_bar_button_key(d->address, str8_lit("copy-all"))),
+                             ui_box_from_key(uishell_rt_bar_button_key(d->address, str8_lit("source")))};
+          String8 names[] = {str8_lit("Copy command"), str8_lit("Copy output"), str8_lit("Copy conversation"), str8_lit("Show source")};
+          String8 press = str8_zero();
+          B32 named = 1;
+          for EachElement(i, boxes)
+          {
+            String8 key = str8_zero(), name = uishell_rt_diag_button_name(scratch.arena, boxes[i], &key);
+            fprintf(stderr, "RICH_TEXT_CHAT button \"%.*s\" %.*s\n", str8_varg(name), str8_varg(key));
+            named &= str8_match(name, names[i], 0) && key.size;
+            if(i == 0) { press = push_str8_copy(scratch.arena, key); }
+          }
+          RichCheck(named, "the controls that show are named in the accessibility tree");
+          U64 writes = d->clip.writes;
+          uishell_rt_request_press(d->address, press);
+          s = uishell_rt_diag_frames(d, 1);
+          RichCheck(d->clip.writes == writes+1 && str8_match(d->clip.text, str8_lit("cargo test harbour"), 0), "an assistive tool's press does what a click does");
+          uishell_rt_request_press(d->address, str8_lit("copy-command/1"));
+          s = uishell_rt_diag_frames(d, 2);
+          RichCheck(d->clip.writes == writes+1, "and one on a button that is gone does nothing");
+          uishell_placement_annotating = annotating;
+        }
         U32 tool_actions[] = {WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT, WHEELHOUSE_RICH_ACTION_COMMAND};
         String8 tool_copies[] = {str8_lit("error: berth 4\nkestrel ok"), str8_lit("cargo test harbour")};
         for EachElement(i, tool_actions)
         {
-          UI_Box *button = uishell_rt_diag_named(ui_state->root, push_str8f(scratch.arena, "###rt_action_%u", tool_actions[i]));
+          UI_Box *button = uishell_rt_diag_action_button(d, bash->key, tool_actions[i]);
           U64 writes = d->clip.writes;
           if(!ui_box_is_nil(button))
           {
@@ -1953,7 +2018,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
           RichCheck(d->clip.writes == writes+1 && str8_match(d->clip.text, tool_copies[i], 0),
                     i == 0 ? "copy tool output copies its output without escapes" : "copy command copies the tool call's command");
         }
-        UI_Box *all = uishell_rt_diag_named(ui_state->root, str8_lit("###rich_text_copy_all"));
+        UI_Box *all = ui_box_from_key(uishell_rt_bar_button_key(d->address, str8_lit("copy-all")));
         RichCheck(!ui_box_is_nil(all), "a conversation's bar has Copy All");
         if(!ui_box_is_nil(all))
         {
@@ -2592,11 +2657,6 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     else { fprintf(stderr, "generating the conversation failed: %s\n", error ? error : "(no error)"); }
     RichCheck(made, "a conversation is generated for the scroll bar");
     uishell_rt_error(&error);
-    // Inside the window: the layout squeezes a View larger than it, and the
-    // bar at the View's edge would be clipped off (CI's windows are 820 by
-    // 615 on macOS, 803 by 574 on Windows).
-    Vec2F32 window = dim_2f32(wm_window_facts(d->ws->os)->client_rect);
-    d->rect = r2f32p(0, 0, Min(900, window.x), Min(600, window.y));
     UI_ScrollBarStyle saved_style = ui_active_scroll_bar_style();
     // At a rate of 1, an overlay bar fades in within a frame.
     d->animation.scroll_animation_rate = d->animation.hot_animation_rate = 1.f;
@@ -2966,19 +3026,15 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
       {
         d->mouse = v2f32(steer_header->rect.x0 + 40, center_2f32(steer_header->rect).y);
         s = uishell_rt_diag_frames(d, 3);
-        RichCheck(s->hover_key == steer->key && ui_box_is_nil(uishell_rt_diag_box_named(str8_lit("###rt_action_8"))),
+        RichCheck(s->hover_key == steer->key && ui_box_is_nil(uishell_rt_diag_action_button(d, steer->key, WHEELHOUSE_RICH_ACTION_REMOVE)),
                   "a steering prompt offers no Remove");
         d->mouse = v2f32(queued_header->rect.x0 + 40, center_2f32(queued_header->rect).y);
         s = uishell_rt_diag_frames(d, 3);
-        UI_Box *remove = uishell_rt_diag_box_named(str8_lit("###rt_action_8"));
-        RichCheck(!ui_box_is_nil(remove) && str8_match(uishell_rt_diag_text(remove), str8_lit("Remove"), 0) &&
-                  contains_2f32(queued_header->rect, center_2f32(remove->rect)),
-                  "with withdraw, Remove shows in the queued prompt's header");
-        // RAD draws the first sibling built on top: the actions over the
-        // hovered header's wash.
-        B32 above = 0;
-        for(UI_Box *b = remove->parent->first; !ui_box_is_nil(b) && b != queued_header; b = b->next) { above |= b == remove; }
-        RichCheck(above, "a header's actions draw over its hover wash");
+        UI_Box *remove = uishell_rt_diag_action_button(d, queued->key, WHEELHOUSE_RICH_ACTION_REMOVE);
+        UI_Box *copy = uishell_rt_diag_action_button(d, queued->key, WHEELHOUSE_RICH_ACTION_MESSAGE);
+        RichCheck(!ui_box_is_nil(remove) && !ui_box_is_nil(copy) && remove->rect.x0 == copy->rect.x0 && remove->rect.y0 == copy->rect.y1 &&
+                  remove->rect.x1 <= queued_header->rect.x0,
+                  "with withdraw, Remove shows beside the queued prompt, under its copy control");
         if(uishell_rt_diag_screenshot_path.size)
         {
           RichCheck(uishell_rt_diag_screenshot(d, uishell_rt_diag_screenshot_path), "the View reads back as a screenshot");
@@ -3106,7 +3162,7 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
 
 // --agent_view_screenshots:DIR writes the Agent View as PPMs into DIR: a
 // conversation with every pair of neighbours, wide and narrow, each again
-// with the pointer over a code Block, then the
+// with the pointer over a code Block and over an open tool call, then the
 // composer with one line and with many, and the completion's popup open over
 // it; in the window's theme, then light with -light after each name. It
 // fails if the conversation isn't evenly spaced.
@@ -3252,7 +3308,7 @@ uishell_rt_diag_margin_drawn(UIShell_RtDiag *d, UIShell_RtNode *n, UIShell_RtSto
   {
     UI_Box *box = uishell_rt_diag_margin_button(d, kinds[i], n->key);
     if(ui_box_is_nil(box)) { continue; }
-    stops[count] = (UIShell_RtStop){kinds[i], n->key, 0, 0};
+    stops[count] = (UIShell_RtStop){kinds[i], n->key, kinds[i] == UIShell_RtStop_Action ? WHEELHOUSE_RICH_ACTION_MESSAGE : kinds[i] == UIShell_RtStop_Expand, 0};
     rects[count++] = box->rect;
   }
   return count;
@@ -3422,6 +3478,7 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
     "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":29,\"messageId\":\"m10\",\"delta\":\"Use this:\\n\\n```c\\n#define WRECK_OFFSET_M 45\\n```\"}\n"
     "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":30,\"messageId\":\"m10\"}\n"
     "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":31,\"toolCallId\":\"c11\",\"toolCallName\":\"Bash\",\"title\":\"draft-notice --east\",\"kind\":\"shell\"}\n"
+    "{\"type\":\"ToolCallArgs\",\"threadId\":\"t\",\"seq\":31,\"toolCallId\":\"c11\",\"delta\":\"{\\\"command\\\":\\\"draft-notice --east\\\"}\"}\n"
     "{\"type\":\"ToolCallEnd\",\"threadId\":\"t\",\"seq\":32,\"toolCallId\":\"c11\"}\n"
     "{\"type\":\"ToolCallResult\",\"threadId\":\"t\",\"seq\":32,\"messageId\":\"c11r\",\"toolCallId\":\"c11\",\"content\":\"notice drafted\"}\n"
     "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":33,\"messageId\":\"m12\",\"role\":\"assistant\"}\n"
@@ -3452,6 +3509,13 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
       uishell_rt_activate_stop(s, &open);
       s = uishell_rt_diag_frames(d, 3);
       RichCheck(!uishell_rt_collapsed(s, open.key), "a tool row opens");
+      // And its controls, with the pointer over its header.
+      Rng2F32 row = uishell_rt_diag_drawn(uishell_rt_header_draw, open.key)->rect;
+      d->mouse = v2f32(row.x0 + 40, center_2f32(row).y);
+      s = uishell_rt_diag_frames(d, 3);
+      ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/%s-tool-hover%S.ppm", dir, sizes[i].name, suffix));
+      d->mouse = v2f32(-100, -100);
+      s = uishell_rt_diag_frames(d, 3);
       uishell_rt_diag_check_spacing(d, s);
       uishell_rt_activate_stop(s, &open);
       s = uishell_rt_diag_frames(d, 3);

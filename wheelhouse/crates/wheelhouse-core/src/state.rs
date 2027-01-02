@@ -221,7 +221,7 @@ const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
 use crate::presentation::{
     KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS,
-    KEY_FLOTILLA_DAEMON,
+    KEY_FLOTILLA_DAEMON, KEY_SUBJECT_WEB_URL,
 };
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
@@ -5354,51 +5354,31 @@ impl ControllerState {
         metadata_entry_text(&values, KEY_DISPLAY_LABEL).map(str::to_owned)
     }
 
-    /// Resolve the producer's forge relationship at action time, so changed
-    /// identity and forge templates never leave stale row URLs behind.
     /// The text `subject`'s provider gives for `key`.
     pub fn subject_text(&self, subject: &EntityRef, key: &str) -> Option<String> {
         let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
         metadata_entry_text(&facts, key).map(str::to_owned)
     }
 
+    /// The page of a change request or issue on its forge. Read at action
+    /// time, so a row never keeps an address its Forge has moved from.
     pub fn subject_url(&self, subject: &EntityRef) -> Option<String> {
-        let template_key = match subject.kind.as_str() {
-            "cr" => "flotilla.forge.change_request_url_template",
-            "issue" => "flotilla.forge.issue_url_template",
-            _ => return None,
-        };
-        let values = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
-        let MetadataValue::EntityRefs(refs) = &values.get("flotilla.forge")?.value else {
-            return None;
-        };
-        let [forge] = refs.as_slice() else {
-            return None;
-        };
-        if forge.kind != "forge" {
+        if !has_page(subject) {
             return None;
         }
-        let forge_values = self.metadata.resolved(&EntityId::Entity(forge.clone()), self.now());
-        let template = metadata_entry_text(&forge_values, template_key)?;
-        let web_url = metadata_entry_text(&forge_values, "flotilla.forge.web_url")?;
-        let scope = metadata_entry_text(&values, "flotilla.subject.scope")?;
-        let number = metadata_entry_text(&values, crate::presentation::KEY_SUBJECT_NUMBER)?;
-        // Substitute only the original template, never placeholders in values.
-        let mut url = String::new();
-        let mut rest = template;
-        while let Some(start) = rest.find('{') {
-            url.push_str(&rest[..start]);
-            let end = rest[start..].find('}')? + start;
-            url.push_str(match &rest[start..=end] {
-                "{web_url}" => web_url,
-                "{scope}" => scope,
-                "{number}" => number,
-                _ => return None,
-            });
-            rest = &rest[end + 1..];
+        self.subject_text(subject, KEY_SUBJECT_WEB_URL).filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+    }
+
+    /// Why a change request or issue has no page to open. None for any other
+    /// subject, or one that has a page.
+    pub(crate) fn no_page(&self, subject: &EntityRef) -> Option<String> {
+        if !has_page(subject) || self.subject_url(subject).is_some() {
+            return None;
         }
-        url.push_str(rest);
-        (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+        let name = self.subject_label(subject).unwrap_or_else(|| subject.id.clone());
+        let forge = subject.id.strip_prefix("forge:").and_then(|rest| rest.split('/').next());
+        let named = forge.map(|forge| format!(" named \"{forge}\"")).unwrap_or_default();
+        Some(format!("No page to open for {name}: flotilla declares no GitHub or Forgejo Forge{named}"))
     }
 
     pub(crate) fn verb_run(&self, entity: &EntityRef) -> Option<&VerbRun> {
@@ -5944,6 +5924,11 @@ fn named_daemon(facts: &impl Entries) -> &[String] {
         Some(MetadataValue::StringList(named)) => named,
         _ => &[],
     }
+}
+
+/// Whether a subject is of a kind that has a page on its forge.
+fn has_page(subject: &EntityRef) -> bool {
+    matches!(subject.kind.as_str(), "cr" | "issue")
 }
 
 fn metadata_entry_text<'a>(values: &'a impl Entries, key: &str) -> Option<&'a str> {
