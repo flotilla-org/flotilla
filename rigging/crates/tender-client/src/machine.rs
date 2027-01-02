@@ -97,6 +97,13 @@ impl Machine {
     /// must go before waiting for something else. Losing it ends them
     /// all at once, and the next thing asked dials again. Its random numbers
     /// come from the operating system, besides those that `platform` lends.
+    ///
+    /// The streams may be used from several async runtimes, and one may stop
+    /// while another goes on, if what `dialer` and `platform` give belongs to
+    /// none of them. Tokio's sockets and timers belong to the runtime that made
+    /// them: make them on one that outlives the rest, and hand out the near end
+    /// of an in-memory pipe and the handle of a spawned sleep. A program that
+    /// has no such runtime makes one of these for each that it has.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn encrypted(key: Key, machine: Fingerprint, dialer: impl Dialer + 'static, platform: impl Platform + 'static) -> Self {
         let platform: Arc<dyn Platform> = Arc::new(platform);

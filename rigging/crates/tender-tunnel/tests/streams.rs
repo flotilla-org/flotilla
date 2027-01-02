@@ -231,6 +231,27 @@ async fn a_silent_way_is_given_up_by_both_ends_and_a_quiet_one_is_not() {
     }
 }
 
+// As when a phone changes network just after something arrived.
+#[tokio::test(start_paused = true)]
+async fn a_way_that_goes_silent_right_after_a_word_ends_all_its_streams_in_time() {
+    let (way, mut wires, mut streams) = way();
+    let mut near = [way.open().await.expect("opened"), way.open().await.expect("opened")];
+    let mut far = streams.recv().await.expect("arrived");
+    sleep(Duration::from_millis(1)).await;
+    far.write_all(&[7]).await.expect("written");
+    near[0].read_exact(&mut [0]).await.expect("read");
+    wires.recv().await.expect("a wire").hush();
+    let start = Instant::now();
+    let [one, other] = &mut near;
+    let (mut one_byte, mut other_byte) = ([0], [0]);
+    let (one, other) = tokio::join!(one.read(&mut one_byte), other.read(&mut other_byte));
+    for error in [one.expect_err("given up"), other.expect_err("given up")] {
+        assert!(error.to_string().ends_with("the far end stopped answering"), "{error}");
+    }
+    let took = start.elapsed();
+    assert!(took > Duration::from_secs(24) && took <= Duration::from_secs(44), "{took:?}");
+}
+
 // With no stream in use nobody sees the way die, so the next dial must.
 #[tokio::test(start_paused = true)]
 async fn a_dial_over_a_way_that_died_unseen_makes_another_within_tenders_limit() {

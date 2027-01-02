@@ -5,6 +5,7 @@ use std::{
     collections::BTreeSet,
     future::{Future, pending},
     io,
+    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst},
@@ -28,8 +29,9 @@ use tender_types::{
     protection::{Carried, Carrier, LinkProtection, Reader, Readers, Source},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, duplex, split},
-    runtime::{Builder, Runtime},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy, copy_bidirectional, duplex, split},
+    net::{TcpListener, TcpStream},
+    runtime::{Builder, Handle, Runtime},
     spawn,
     sync::oneshot,
     task::{JoinHandle, JoinSet},
@@ -178,11 +180,13 @@ impl Hub {
         self.0.record.iter().any(|record| record.lock().expect("lock").windows(what.len()).any(|held| held == what))
     }
 
-    /// Two things mean nothing in TLS 1.3, and are ignored whatever they hold:
-    /// the version in a record's header, and a record there for old middleboxes
-    /// (RFC 8446, sections 5.1 and 5).
+    /// What means nothing in TLS 1.3, and is ignored whatever it holds: the
+    /// version in a record's header, the type there of an encrypted one, whose
+    /// own is inside, and a record there for old middleboxes (RFC 8446, section
+    /// 5; `rustls` authenticates the type that it has to be).
     fn touched_only_what_tls_ignores(&self, Meddling { fault, outward, at }: Meddling) -> bool {
         const FOR_MIDDLEBOXES: u8 = 20;
+        const ENCRYPTED: u8 = 23;
         let record = self.0.record[usize::from(outward)].lock().expect("lock");
         let mut start = 0;
         loop {
@@ -190,8 +194,9 @@ impl Hub {
             let end = start + 5 + usize::from(u16::from_be_bytes([header[3], header[4]]));
             if at < end {
                 let length = if let Fault::LeaveOut(length) | Fault::Repeat(length) = fault { length } else { 1 };
-                let version = matches!(fault, Fault::Change) && (1..3).contains(&(at - start));
-                return version || (header[0] == FOR_MIDDLEBOXES && at + length <= end);
+                let ignored = if header[0] == ENCRYPTED { 0..3 } else { 1..3 };
+                let in_header = matches!(fault, Fault::Change) && ignored.contains(&(at - start));
+                return in_header || (header[0] == FOR_MIDDLEBOXES && at + length <= end);
             }
             start = end;
         }
@@ -534,7 +539,7 @@ impl Dialer for Linked {
 }
 
 /// A clock that never comes to anything, and the machine's Tender on a thread of its own.
-struct Elsewhere(tokio::runtime::Handle, Hub);
+struct Elsewhere(Handle, Hub);
 
 #[async_trait]
 impl Dialer for Elsewhere {
@@ -585,4 +590,111 @@ fn a_program_with_no_runtime_has_it_too() {
     });
     stop.send(()).expect("waiting");
     machine.join().expect("the machine's thread");
+}
+
+/// Reaches the hub by a socket, and keeps time, as the runtime that asks or as
+/// `home`, which outlives those that use them.
+#[derive(Clone)]
+struct BySocket {
+    at: SocketAddr,
+    home: Option<Handle>,
+    lent: Arc<Lent>,
+}
+
+#[async_trait]
+impl Dialer for BySocket {
+    async fn dial(&self) -> Result<Dialed, Unanswered> {
+        let connecting = TcpStream::connect(self.at);
+        let Some(home) = &self.home else { return Ok(Dialed::new(Box::new(connecting.await.expect("connected")))) };
+        let (near, mut far) = duplex(64 * 1024);
+        home.spawn(async move { copy_bidirectional(&mut connecting.await.expect("connected"), &mut far).await });
+        Ok(Dialed::new(Box::new(near)))
+    }
+}
+
+#[async_trait]
+impl Platform for BySocket {
+    async fn sleep(&self, time: Duration) {
+        match &self.home {
+            Some(home) => home.spawn(sleep(time)).await.expect("slept"),
+            None => sleep(time).await,
+        }
+    }
+
+    fn random(&self) -> io::Result<[u8; 32]> {
+        self.lent.random()
+    }
+}
+
+fn runtime() -> Runtime {
+    Builder::new_current_thread().enable_all().build().expect("runtime")
+}
+
+/// What is left of a connection that one runtime dialed and another shares,
+/// once the first has gone: how the other's stream then does, and how many
+/// connections there were after it opened one more.
+fn outlives_the_runtime_that_dialed(owned: bool) -> (io::Result<u8>, usize) {
+    let home = Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let (hub, at) = home.block_on(async {
+        let host = start(HOST, &[DEVICE]);
+        let mut service = publish(&host, &[DEVICE]).await;
+        let hub = Hub::new(To::Tunnel(host.clone()), None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bound");
+        let at = listener.local_addr().expect("address");
+        let joins = hub.clone();
+        spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("accepted");
+                let mut joined = joins.join().await.expect("joined");
+                spawn(async move { copy_bidirectional(&mut socket, &mut joined).await });
+            }
+        });
+        spawn(async move {
+            let _host = host;
+            while let Some(incoming) = service.incoming.recv().await {
+                let (mut read, mut write) = split(incoming.stream);
+                spawn(async move { copy(&mut read, &mut write).await });
+            }
+        });
+        (hub, at)
+    });
+    let way = BySocket { at, home: owned.then(|| home.handle().clone()), lent: Arc::default() };
+    let tender = Tender::over(Machine::encrypted(Key::from_secret(DEVICE), fingerprint(HOST), way.clone(), way));
+    let open = || async {
+        let mut connection = tender.publication(id()).connect().await.expect("opens");
+        echo(&mut connection.stream).await.expect("echoed");
+        connection.stream
+    };
+
+    let (first, second) = (runtime(), runtime());
+    let of_first = first.block_on(open());
+    // Without a home the first must go on for the second to be served at all.
+    let mut of_second = if owned { second.block_on(open()) } else { first.block_on(open()) };
+    assert_eq!(hub.0.dials.load(SeqCst), 1);
+    drop(of_first);
+    drop(first);
+    let echoed = second.block_on(echo(&mut of_second));
+    second.block_on(open());
+    (echoed, hub.0.dials.load(SeqCst))
+}
+
+async fn echo(stream: &mut ByteStream) -> io::Result<u8> {
+    stream.write_u8(7).await?;
+    stream.read_u8().await
+}
+
+#[test]
+fn a_connection_that_no_runtime_of_its_users_owns_outlives_the_one_that_dialed() {
+    let (echoed, dials) = outlives_the_runtime_that_dialed(true);
+    assert_eq!((echoed.expect("goes on"), dials), (7, 1));
+}
+
+// A socket of the runtime that dialed goes with it, which is said, and the next
+// thing asked dials from where it is asked.
+#[test]
+fn a_connection_that_goes_with_the_runtime_that_dialed_says_so() {
+    let (echoed, dials) = outlives_the_runtime_that_dialed(false);
+    let error = echoed.expect_err("gone").to_string();
+    assert!(error.starts_with("the encrypted connection was lost: "), "{error}");
+    assert_eq!(dials, 2);
 }
