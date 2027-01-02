@@ -54,7 +54,7 @@ def targets():
         target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
     )
     # An app with no Tender beside it uses the rules of an end.
-    native.configured_alias(name = "tender-hub-ios", actual = ":tender-hub[static]", platform = "toolchains//ios:ios")
+    native.configured_alias(name = "tender-hub-ios", actual = ":tender-hub--no-local[static]", platform = "toolchains//ios:ios")
 
     # Tender's client library as a browser and an iPhone client build it: the
     # interface, without the sockets of a Tender beside it. The iOS one is a
