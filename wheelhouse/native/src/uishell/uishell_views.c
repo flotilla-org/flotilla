@@ -233,7 +233,7 @@ uishell_terminal_input_available(UIShell_TerminalViewState *tv)
   else if(uishell_terminal_session(tv))
   {
     connection = uishell_terminal_connection_state(tv);
-    role = uishell_terminal_drives(tv) ? CLEAT_ROLE_CONTROLLER : uishell_terminal_role(tv);
+    if(uishell_terminal_drives(tv)) { role = CLEAT_ROLE_CONTROLLER; }
   }
   return connection == CLEAT_SESSION_STREAMING && role == CLEAT_ROLE_CONTROLLER;
 }
