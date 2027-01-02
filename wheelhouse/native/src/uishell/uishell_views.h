@@ -96,7 +96,23 @@ struct UIShell_PickerViewState
   B32 opened;
 };
 
-// What is typed in the connecting screen (uishell_connect.c).
+// The steps of Fleets, each the whole page.
+typedef enum UIShell_ConnectStep
+{
+  // Nothing is joined: an invite, pasted, as the page opens.
+  UIShell_ConnectStep_Start,
+  UIShell_ConnectStep_List,
+  // An invite, or a reply, pasted.
+  UIShell_ConnectStep_Paste,
+  UIShell_ConnectStep_LetIn,
+  // What was pasted, and what became of it.
+  UIShell_ConnectStep_Opened,
+  // One of this machine's own joins.
+  UIShell_ConnectStep_Join,
+}
+UIShell_ConnectStep;
+
+// Where Fleets is, and what is typed in it (uishell_connect.c).
 typedef struct UIShell_ConnectViewState UIShell_ConnectViewState;
 struct UIShell_ConnectViewState
 {
@@ -111,6 +127,12 @@ struct UIShell_ConnectViewState
   // A hash of what was last copied, and of the screen shown.
   U64 copied;
   U64 screen;
+  UIShell_ConnectStep step;
+  // A hash of the reply whose join shows.
+  U64 join;
+  // Something pasted is being opened; the invite that is open is being joined by.
+  B32 opening;
+  B32 joining;
 };
 
 // What is open and typed in Settings (uishell_settings_page.c); which page it

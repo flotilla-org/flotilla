@@ -109,6 +109,7 @@ uishell_subscription_connect(UIShell_Subscription *s)
   char *status = 0;
   s->tables = wheelhouse_tables_provider_start(uishell_sidebar_text(s->daemon), uishell_sidebar_text(s->publication),
     wm_send_wakeup_event, &status);
+  if(uishell_joining_has_door(s->publication)) { wheelhouse_tables_provider_was_let_in(s->tables); }
   if(status)
   {
     uishell_subscription_set_status(s, str8_cstring(status));
@@ -123,10 +124,10 @@ uishell_subscription_connect(UIShell_Subscription *s)
 internal void
 uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
 {
+  s->standing = wheelhouse_tables_provider_standing(s->tables);
   if(str8_match(s->status, status, 0)) { return; }
   arena_clear(s->status_arena);
   s->status = push_str8_copy(s->status_arena, status);
-  s->standing = wheelhouse_tables_provider_standing(s->tables);
   if(status.size) { fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status)); }
   rd_request_frame();
 }
@@ -139,13 +140,34 @@ uishell_subscription_name(UIShell_Subscription *s)
   return s->publication.size ? s->publication : s->daemon.size ? s->daemon : str8_lit("Flotilla");
 }
 
-// The same for a person to read: a publication's fleet and home.
+// A publication's fleet, empty for one from before they carried it, and its
+// home in `home_out`.
 internal String8
-uishell_subscription_short_name(UIShell_Subscription *s)
+uishell_subscription_fleet(UIShell_Subscription *s, String8 *home_out)
 {
-  String8 name = uishell_subscription_name(s), before = str8_lit("/http/");
-  U64 at = str8_find_needle(name, 0, before, 0);
-  return at + before.size < name.size ? str8_skip(name, at + before.size) : name;
+  String8 before = str8_lit("/http/");
+  U64 at = str8_find_needle(s->publication, 0, before, 0);
+  if(at + before.size >= s->publication.size) { return str8_zero(); }
+  String8 name = str8_skip(s->publication, at + before.size);
+  U64 slash = str8_find_needle(name, 0, str8_lit("/"), 0);
+  *home_out = str8_skip(name, slash + 1);
+  return slash < name.size ? str8_prefix(name, slash) : str8_zero();
+}
+
+// The same for a person to read: the fleet's name, with the home it is read
+// from only where another subscription is to a fleet of that name.
+internal String8
+uishell_subscription_short_name(Arena *arena, UIShell_Subscription *s)
+{
+  String8 home = {0}, fleet = uishell_subscription_fleet(s, &home);
+  if(home.size > 16) { home = str8_prefix(home, 8); }
+  if(!fleet.size) { return home.size ? home : uishell_subscription_name(s); }
+  for(UIShell_Subscription *other = uishell_subscriptions.first; other; other = other->next)
+  {
+    String8 other_home = {0};
+    if(other != s && str8_match(uishell_subscription_fleet(other, &other_home), fleet, 0)) { return push_str8f(arena, "%S (%S)", fleet, home); }
+  }
+  return fleet;
 }
 
 // Hands each verb the fleet has answered back to the window that asked for
@@ -342,6 +364,7 @@ uishell_subscription_remove(UIShell_Subscription *s)
 {
   UIShell_Subscriptions *subs = &uishell_subscriptions;
   uishell_subscription_disconnect(s);
+  wheelhouse_joining_leave(uishell_joining.handle, uishell_sidebar_text(s->publication));
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
@@ -406,9 +429,14 @@ uishell_subscriptions_tell(void)
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
     if(s->tables)
-    { wheelhouse_notices_fleet(store, uishell_sidebar_text(s->id), uishell_sidebar_text(uishell_subscription_short_name(s)), uishell_sidebar_text(s->status), !s->stale, now); }
+    {
+      B32 out = s->standing == WHEELHOUSE_STANDING_TAKEN_OUT;
+      String8 why = out ? str8_lit("Someone in the fleet can let this computer back in.") : s->status;
+      wheelhouse_notices_fleet(store, uishell_sidebar_text(s->id), uishell_sidebar_text(uishell_subscription_short_name(scratch.arena, s)), uishell_sidebar_text(why), !s->stale, now);
+      wheelhouse_notices_taken_out(store, uishell_sidebar_text(s->id), out);
+    }
     if(s->status.size && !(s->tables && s->stale))
-    { posts[count++] = (WheelhouseNoticePost){.text = uishell_sidebar_text(s->status), .from = uishell_sidebar_text(uishell_subscription_short_name(s))}; }
+    { posts[count++] = (WheelhouseNoticePost){.text = uishell_sidebar_text(s->status), .from = uishell_sidebar_text(uishell_subscription_short_name(scratch.arena, s))}; }
   }
   wheelhouse_notices_hold(store, uishell_sidebar_text(str8_lit("subscriptions")), posts, count, now);
   scratch_end(scratch);

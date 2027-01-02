@@ -1579,6 +1579,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // publication, which the status names.
 #define WHEELHOUSE_STANDING_MISNAMED 5
 
+// As WHEELHOUSE_STANDING_NOT_ADMITTED, of a machine the fleet had let in.
+#define WHEELHOUSE_STANDING_TAKEN_OUT 6
+
 #define WH_TEXT_FAMILY_MAIN 0
 
 #define WH_TEXT_FAMILY_CODE 1
@@ -2793,7 +2796,7 @@ typedef struct {
   size_t join_count;
 } WheelhouseOpenedView;
 
-// A fleet this machine is joining, or has joined.
+// A fleet this machine is joining, or has joined by an invite and reads.
 typedef struct {
   // WHEELHOUSE_JOIN_*.
   uint32_t stage;
@@ -5850,11 +5853,18 @@ void wheelhouse_joining_answer(WheelhouseJoining *joining, uint32_t matches);
 // `joining` is a live handle.
 void wheelhouse_joining_close(WheelhouseJoining *joining);
 
-// Forgets the join of `reply`: its person is done with it, or gives up.
+// Forgets the join of `reply`: its person gives up on it.
 //
 // # Safety
 // `joining` is a live handle and `reply` is valid text for the call.
 void wheelhouse_joining_forget(WheelhouseJoining *joining, WheelhouseText reply);
+
+// Forgets how the fleet read by the publication `door` was joined: the
+// Dashboard no longer reads it.
+//
+// # Safety
+// `joining` is NULL or a live handle; `door` is valid text for the call.
+void wheelhouse_joining_leave(WheelhouseJoining *joining, WheelhouseText door);
 
 // Gives each front door that let this machine in, once: the publication to
 // subscribe the Dashboard to, good until the next call. Returns 0 when there
@@ -6043,6 +6053,10 @@ void wheelhouse_notices_fleet(WheelhouseNotices *n,
                               WheelhouseText why,
                               uint32_t connected,
                               WheelhouseNoticeTime now);
+
+// Whether the fleet `key`, told of already, took this machine out: then that
+// is said of it while it is gone, and not that it isn't followed.
+void wheelhouse_notices_taken_out(WheelhouseNotices *n, WheelhouseText key, uint32_t out);
 
 // The Dashboard no longer reads the fleet `key`.
 void wheelhouse_notices_forget_fleet(WheelhouseNotices *n, WheelhouseText key);
@@ -7965,6 +7979,13 @@ uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *pro
 // `provider` is NULL or a live handle; `out` is NULL or writable.
 uint32_t wheelhouse_tables_provider_unrouted_host(const WheelhouseTablesProvider *provider,
                                                   WheelhouseText *out);
+
+// Tells it that the fleet let this machine in before, which makes being
+// refused being taken out. Once it has read the fleet it knows.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+void wheelhouse_tables_provider_was_let_in(WheelhouseTablesProvider *provider);
 
 // Opens again every table flotillad refused, and reads its listing again
 // (wheelhouse-tables' `Provider::retry`), without starting the provider

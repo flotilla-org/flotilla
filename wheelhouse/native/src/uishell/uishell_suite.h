@@ -35,5 +35,7 @@ uishell_joining;
 internal void uishell_joining_start(void);
 internal void uishell_joining_stop(void);
 internal void uishell_joining_poll(void);
+// Whether the fleet read by `publication` let this machine in by an invite.
+internal B32 uishell_joining_has_door(String8 publication);
 
 #endif // UISHELL_SUITE_H

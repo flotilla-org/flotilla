@@ -1,6 +1,7 @@
-// The connecting screen: joining a fleet by an invite, approving someone's
-// reply, and how each fleet stands (docs/mac-app.md). wheelhouse_joining_* does
-// the joining; a fleet joined is an ordinary subscription of the Dashboard's.
+// Fleets: how each fleet stands, joining one by an invite, and approving
+// someone's reply, one step at a time (docs/mac-app.md). wheelhouse_joining_*
+// does the joining; a fleet joined is an ordinary subscription of the
+// Dashboard's.
 
 // One fleet, as the page shows it.
 typedef struct UIShell_ConnectFleet UIShell_ConnectFleet;
@@ -8,6 +9,8 @@ struct UIShell_ConnectFleet
 {
   String8 id;
   String8 name;
+  // The publication it is read by, which a join of it has as its door.
+  String8 publication;
   String8 status;
   U32 standing;
   B32 connected;
@@ -46,6 +49,7 @@ typedef enum UIShell_ConnectAct
   UIShell_ConnectAct_Approve,
   UIShell_ConnectAct_TurnAway,
   UIShell_ConnectAct_Close,
+  // Of a join of this machine's own: give up waiting.
   UIShell_ConnectAct_Forget,
   UIShell_ConnectAct_ShowFleet,
   UIShell_ConnectAct_Share,
@@ -60,33 +64,34 @@ struct UIShell_ConnectAsked
   String8 computer;
 };
 
-// What a standing means to the person, and what to do about it.
+// What a standing means to the person, and what to do about it. Nothing says
+// "yet" of a permission: what refuses this machine doesn't say whether it was
+// ever let in, and where it is known that it was, it was taken out.
 internal String8
-uishell_connect_advice(UIShell_ConnectFleet *fleet)
+uishell_connect_advice(Arena *arena, UIShell_ConnectFleet *fleet)
 {
   switch(fleet->standing)
   {
-    default: 
+    default:
     {
-      if(fleet->connected) { return str8_lit("Connected. The fleet's work is in the sidebar."); }
-      return fleet->status.size ? str8_lit("Not connected.") : str8_lit("Reached the fleet. Reading its work…");
+      if(fleet->connected) { return str8_lit("Connected"); }
+      return fleet->status.size ? str8_lit("Not connected") : str8_lit("Reached. Reading its work\xe2\x80\xa6");
     }
-    case WHEELHOUSE_STANDING_WAITING: { return str8_lit("Waiting for the fleet."); }
-    case WHEELHOUSE_STANDING_NO_ROUTE:
-    {
-      return str8_lit("No route yet: this computer can't reach the fleet's. If it hasn't joined the fleet, ask someone in it for an invite, and open that below.");
-    }
-    case WHEELHOUSE_STANDING_NOT_ADMITTED:
-    {
-      return str8_lit("No permission yet: the fleet is there, and hasn't let this machine in. Send its owner the identity above. If they have added it, "
-                      "check the publication with them.");
-    }
+    case WHEELHOUSE_STANDING_WAITING: { return str8_lit("Waiting for the fleet"); }
+    case WHEELHOUSE_STANDING_NO_ROUTE: { return str8_lit("This computer can't reach it. If it hasn't joined, ask someone in the fleet for an invite."); }
+    case WHEELHOUSE_STANDING_NOT_ADMITTED: { return push_str8f(arena, "It can be reached, and isn't open to this computer. Someone in %S can let it in.", fleet->name); }
+    case WHEELHOUSE_STANDING_TAKEN_OUT: { return push_str8f(arena, "This computer no longer has permission. Someone in %S can let it back in.", fleet->name); }
     case WHEELHOUSE_STANDING_MISNAMED:
-    {
-      return str8_lit("Wrong publication: its host is reached, and offers this machine a different one, named below. Remove this one and connect to that.");
-    }
-    case WHEELHOUSE_STANDING_REFUSED: { return str8_lit("The fleet answers, and refuses something the sidebar reads, so its work isn't being followed."); }
+    { return str8_lit("Wrong publication: its host is reached, and offers this computer a different one, named below. Remove this one and join by that."); }
+    case WHEELHOUSE_STANDING_REFUSED: { return str8_lit("It answers, and refuses something the sidebar reads, so its work isn't being followed."); }
   }
+}
+
+// A standing that stays until somebody does something.
+internal B32
+uishell_connect_is_bad(UIShell_ConnectFleet *fleet)
+{
+  return !fleet->connected && fleet->standing != WHEELHOUSE_STANDING_WAITING && (fleet->standing != WHEELHOUSE_STANDING_CLEAR || fleet->status.size);
 }
 
 ////////////////////////////////
@@ -129,6 +134,17 @@ uishell_connect_day(Arena *arena, WheelhouseText text)
   return push_str8f(arena, "%llu %s %S", (unsigned long long)u64_from_str8(str8_skip(day, 8), 10), months[month - 1], str8_prefix(day, 4));
 }
 
+// To another step, with what was pasted or went wrong in this one put away.
+internal void
+uishell_connect_go(UIShell_ConnectPage *p, UIShell_ConnectStep step)
+{
+  p->v->step = step;
+  p->v->joining = 0;
+  if(p->v->message.field) { uishell_text_field_set(&p->v->message, str8_zero()); }
+  if(p->asked.act == UIShell_ConnectAct_Nothing) { p->asked.act = UIShell_ConnectAct_Close; }
+  rd_request_frame();
+}
+
 internal void
 uishell_connect_title(UIShell_ConnectPage *p, String8 text, String8 id)
 {
@@ -137,7 +153,7 @@ uishell_connect_title(UIShell_ConnectPage *p, String8 text, String8 id)
   big.size *= 1.5f;
   big.line *= 1.5f;
   UI_Font(big.font) UI_FontSize(big.size) { p->y += uishell_text(&big, p->root, v2f32(p->x0, p->y), p->w, text, big.text, id, 0); }
-  p->y += p->l->space_m;
+  p->y += p->l->space_s;
 }
 
 internal void
@@ -167,7 +183,7 @@ uishell_connect_code(UIShell_ConnectPage *p, WheelhouseText text)
   big.line *= 1.7f;
   big.font = rd_font_from_slot(RD_FontSlot_Code);
   UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x0 + p->w, p->y + 2*big.line + 2*l->space_m), l->surface, str8_lit("connect_code"), 0);
-  UI_Parent(card) UI_Font(big.font) UI_FontSize(big.size) UI_TextColor(l->text) UI_TextPadding(0)
+  UI_Parent(card) UI_Font(big.font) UI_FontSize(big.size) UI_TextColor(l->text) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
   {
     // Three groups of four to a line.
     for(U64 i = 0; i < 2; i += 1) UI_Rect(r2f32p(l->space_m, l->space_m + i*big.line, p->w - l->space_m, l->space_m + (i + 1)*big.line))
@@ -179,25 +195,56 @@ uishell_connect_code(UIShell_ConnectPage *p, WheelhouseText text)
   p->y += 2*big.line + 2*l->space_m + l->space_m;
 }
 
-// Buttons in a row that wraps, the first of them the primary one unless they
-// are all `plain`. Returns the one clicked, or the count.
+typedef enum UIShell_ConnectButtonLook
+{
+  UIShell_ConnectButtonLook_Primary,
+  UIShell_ConnectButtonLook_Plain,
+  UIShell_ConnectButtonLook_Quiet,
+}
+UIShell_ConnectButtonLook;
+
+typedef struct UIShell_ConnectButton UIShell_ConnectButton;
+struct UIShell_ConnectButton
+{
+  String8 label;
+  String8 id;
+  UIShell_ConnectButtonLook look;
+};
+
+// Buttons in a row that wraps. Returns the one clicked, or the count.
 internal U64
-uishell_connect_buttons(UIShell_ConnectPage *p, String8 *labels, String8 *ids, U64 count, B32 plain, B32 muted)
+uishell_connect_buttons(UIShell_ConnectPage *p, UIShell_ConnectButton *buttons, U64 count, B32 muted)
 {
   UIShell_Look *l = p->l;
   U64 clicked = count;
   F32 x = p->x0;
   UI_Parent(p->root) for(U64 i = 0; i < count; i += 1)
   {
-    F32 w = uishell_button_width(l, labels[i]);
+    UIShell_ConnectButton *b = &buttons[i];
+    F32 w = uishell_button_width(l, b->label);
     if(x > p->x0 && x + w > p->x0 + p->w) { x = p->x0; p->y += l->control_h + l->space_s; }
     Rng2F32 rect = r2f32p(x, p->y, x + w, p->y + l->control_h);
-    B32 pressed = i == 0 && !plain ? uishell_button_primary(l, rect, labels[i], ids[i], muted) : uishell_button_plain(l, rect, labels[i], ids[i], 0, muted);
+    B32 pressed = b->look == UIShell_ConnectButtonLook_Primary ? uishell_button_primary(l, rect, b->label, b->id, muted) :
+                  b->look == UIShell_ConnectButtonLook_Plain ? uishell_button_plain(l, rect, b->label, b->id, 0, muted) :
+                  uishell_button_quiet(l, rect, b->label, b->id);
     if(pressed) { clicked = i; }
     x += w + l->space_s;
   }
   p->y += l->control_h + l->space_l;
   return clicked;
+}
+
+// Back to the list, from a step of its own. It stops nothing.
+internal void
+uishell_connect_back(UIShell_ConnectPage *p)
+{
+  UIShell_Look *l = p->l;
+  String8 label = str8_lit("\xe2\x80\xb9 Fleets");
+  // Its text over the text below, its wash around it.
+  F32 x = p->x0 - floor_f32(l->px*0.9f);
+  UI_Parent(p->root) if(uishell_button_quiet(l, r2f32p(x, p->y, x + uishell_button_width(l, label), p->y + l->control_h), label, str8_lit("connect_back")))
+  { uishell_connect_go(p, UIShell_ConnectStep_List); }
+  p->y += l->control_h + l->space_s;
 }
 
 // A labelled line to write in.
@@ -245,8 +292,8 @@ uishell_connect_fingerprint(UIShell_ConnectPage *p, WheelhouseText text, String8
 {
   String8 fingerprint = push_str8_copy(p->arena, uishell_sidebar_string(text));
   uishell_connect_say(p, fingerprint, p->l->text, id);
-  String8 label = uishell_connect_copy_label(p, fingerprint, str8_lit("Copy")), button = push_str8f(p->arena, "%S_copy", id);
-  if(uishell_connect_buttons(p, &label, &button, 1, 1, 0) == 0) { uishell_connect_copy(p, fingerprint); }
+  UIShell_ConnectButton copy = {uishell_connect_copy_label(p, fingerprint, str8_lit("Copy")), push_str8f(p->arena, "%S_copy", id), UIShell_ConnectButtonLook_Plain};
+  if(uishell_connect_buttons(p, &copy, 1, 0) == 0) { uishell_connect_copy(p, fingerprint); }
 }
 
 ////////////////////////////////
@@ -260,7 +307,9 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
   UIShell_Look *l = p->l;
   Arena *arena = p->arena;
   String8 fleet = uishell_connect_name(arena, o->fleet), inviter = uishell_connect_name(arena, o->inviter), person = uishell_connect_name(arena, o->person);
-  String8 title = str8_lit("connect_title"), close = str8_lit("connect_close"), close_label = str8_lit("Close");
+  String8 title = str8_lit("connect_title"), close = str8_lit("connect_close");
+  UIShell_ConnectButton done = {str8_lit("Back to Fleets"), close, UIShell_ConnectButtonLook_Plain};
+  uishell_connect_back(p);
   switch(o->opened)
   {
     default: {}break;
@@ -274,19 +323,20 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
         uishell_text_field_set(&v->computer, uishell_sidebar_string(o->computer));
       }
       uishell_connect_title(p, push_str8f(arena, "Join %S?", fleet), title);
-      uishell_connect_say(p, push_str8f(arena, "%S invited you.", inviter), l->text, str8_lit("connect_inviter"));
+      uishell_connect_say(p, push_str8f(arena, "%S invited you.", inviter), l->muted, str8_lit("connect_inviter"));
       B32 go = uishell_connect_field(p, &v->person, str8_lit("Your name in this fleet"), str8_zero(), 1, str8_lit("connect_person"));
       go = uishell_connect_field(p, &v->computer, str8_lit("What to call this computer"), str8_zero(), 1, str8_lit("connect_computer")) || go;
-      uishell_connect_say(p, push_str8f(arena, "Joining makes a key that stays on this computer. %S still has to approve you.", inviter), l->muted, str8_lit("connect_note"));
       uishell_connect_trouble(p, o);
-      String8 labels[] = {str8_lit("Join"), str8_lit("Not now")}, ids[] = {str8_lit("connect_join"), close};
-      U64 clicked = uishell_connect_buttons(p, labels, ids, ArrayCount(labels), 0, o->busy);
+      UIShell_ConnectButton buttons[] = {{str8_lit("Join"), str8_lit("connect_join")}, {str8_lit("Not now"), close, UIShell_ConnectButtonLook_Quiet}};
+      U64 clicked = uishell_connect_buttons(p, buttons, ArrayCount(buttons), o->busy);
+      uishell_connect_say(p, push_str8f(arena, "This makes a key that stays on this computer. %S still has to approve you.", inviter), l->muted, str8_lit("connect_note"));
       if(clicked == 0 || (go && !o->busy))
       {
         p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Join, push_str8_copy(arena, uishell_text_field_text(&v->person)),
                                           push_str8_copy(arena, uishell_text_field_text(&v->computer))};
+        v->joining = 1;
       }
-      if(clicked == 1) { p->asked.act = UIShell_ConnectAct_Close; }
+      if(clicked == 1) { uishell_connect_go(p, UIShell_ConnectStep_List); }
     }break;
     case WHEELHOUSE_OPENED_REPLY:
     {
@@ -301,11 +351,13 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
       uishell_connect_say(p, str8_lit("Compare all of it on a call or in person, not in the chat the reply came by. People in a fleet can do everything you can in it."),
                           l->muted, str8_lit("connect_note"));
       uishell_connect_trouble(p, o);
-      String8 labels[] = {push_str8f(arena, "It matches, let %S in", person), str8_lit("It doesn't match"), str8_lit("Not now")};
-      String8 ids[] = {str8_lit("connect_matches"), str8_lit("connect_differs"), close};
-      UIShell_ConnectAct acts[] = {UIShell_ConnectAct_Approve, UIShell_ConnectAct_TurnAway, UIShell_ConnectAct_Close};
-      U64 clicked = uishell_connect_buttons(p, labels, ids, ArrayCount(labels), 0, o->busy);
-      if(clicked < ArrayCount(labels)) { p->asked.act = acts[clicked]; }
+      UIShell_ConnectButton buttons[] = {{push_str8f(arena, "It matches, let %S in", person), str8_lit("connect_matches")},
+                                         {str8_lit("It doesn't match"), str8_lit("connect_differs"), UIShell_ConnectButtonLook_Plain},
+                                         {str8_lit("Not now"), close, UIShell_ConnectButtonLook_Quiet}};
+      U64 clicked = uishell_connect_buttons(p, buttons, ArrayCount(buttons), o->busy);
+      if(clicked == 0) { p->asked.act = UIShell_ConnectAct_Approve; }
+      if(clicked == 1) { p->asked.act = UIShell_ConnectAct_TurnAway; }
+      if(clicked == 2) { uishell_connect_go(p, UIShell_ConnectStep_List); }
     }break;
     case WHEELHOUSE_OPENED_APPROVED:
     {
@@ -313,14 +365,14 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
       uishell_connect_say(p, push_str8f(arena, "It reaches this one by itself from now on. It gets into %S once it is added to the fleet's people: in its charter by this fingerprint, or with flotilla people where the fleet has a roster.", fleet),
                           l->text, str8_lit("connect_note"));
       uishell_connect_fingerprint(p, o->fingerprint, str8_lit("connect_theirs"));
-      if(uishell_connect_buttons(p, &close_label, &close, 1, 0, 0) == 0) { p->asked.act = UIShell_ConnectAct_Close; }
+      if(uishell_connect_buttons(p, &done, 1, 0) == 0) { uishell_connect_go(p, UIShell_ConnectStep_List); }
     }break;
     case WHEELHOUSE_OPENED_TURNED_AWAY:
     {
       uishell_connect_title(p, push_str8f(arena, "%S wasn't let in", person), title);
       uishell_connect_say(p, str8_lit("The invite or the reply was changed on the way, or the reply isn't theirs."), l->text, str8_lit("connect_why"));
       uishell_connect_say(p, str8_lit("Send a new invite, by a different route if you can."), l->text, str8_lit("connect_note"));
-      if(uishell_connect_buttons(p, &close_label, &close, 1, 0, 0) == 0) { p->asked.act = UIShell_ConnectAct_Close; }
+      if(uishell_connect_buttons(p, &done, 1, 0) == 0) { uishell_connect_go(p, UIShell_ConnectStep_List); }
     }break;
     case WHEELHOUSE_OPENED_NOT_JOINED:
     {
@@ -328,124 +380,107 @@ uishell_connect_opened(UIShell_ConnectPage *p, WheelhouseOpenedView *o)
       uishell_connect_say(p, str8_lit("The invite or your reply was changed on the way, or it wasn't your reply that was opened. Nothing on this computer trusts anyone because of it."),
                           l->text, str8_lit("connect_why"));
       uishell_connect_say(p, push_str8f(arena, "Ask %S for a new invite, by a different route if you can.", inviter), l->text, str8_lit("connect_note"));
-      if(uishell_connect_buttons(p, &close_label, &close, 1, 0, 0) == 0) { p->asked.act = UIShell_ConnectAct_Close; }
+      if(uishell_connect_buttons(p, &done, 1, 0) == 0) { uishell_connect_go(p, UIShell_ConnectStep_List); }
     }break;
   }
 }
 
-// Copies or shares this machine's reply.
+// What was asked for from the join's own step: a copy of its reply, or to
+// share it.
 internal void
-uishell_connect_reply(UIShell_ConnectPage *p, WheelhouseJoinView *join, B32 shares, String8 id)
+uishell_connect_reply(UIShell_ConnectPage *p, String8 reply, B32 share)
 {
-  String8 reply = push_str8_copy(p->arena, uishell_sidebar_string(join->reply));
-  String8 labels[] = {uishell_connect_copy_label(p, reply, str8_lit("Copy reply")), str8_lit("Share\xe2\x80\xa6")};
-  String8 ids[] = {push_str8f(p->arena, "%S_copy", id), push_str8f(p->arena, "%S_share", id)};
-  U64 clicked = uishell_connect_buttons(p, labels, ids, shares ? 2 : 1, 0, 0);
-  if(clicked == 0) { uishell_connect_copy(p, reply); }
-  else if(shares && clicked == 1) { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Share, reply}; }
+  if(share) { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Share, reply}; }
+  else { uishell_connect_copy(p, reply); }
 }
 
 // A fleet this machine is joining, from its reply on.
 internal void
-uishell_connect_join(UIShell_ConnectPage *p, WheelhouseJoinView *join, UIShell_ConnectShown *shown, String8 id)
+uishell_connect_join(UIShell_ConnectPage *p, WheelhouseJoinView *join, UIShell_ConnectShown *shown)
 {
   UIShell_Look *l = p->l;
   Arena *arena = p->arena;
   String8 fleet = uishell_connect_name(arena, join->fleet), inviter = uishell_connect_name(arena, join->inviter);
-  String8 reply = push_str8_copy(arena, uishell_sidebar_string(join->reply)), title = push_str8f(arena, "%S_title", id), note = push_str8f(arena, "%S_note", id);
+  String8 reply = push_str8_copy(arena, uishell_sidebar_string(join->reply)), title = str8_lit("connect_title"), note = str8_lit("connect_note");
+  UIShell_ConnectButton copy = {uishell_connect_copy_label(p, reply, str8_lit("Copy reply")), str8_lit("connect_copy")};
+  uishell_connect_back(p);
   switch(join->stage)
   {
     default: {}break;
     case WHEELHOUSE_JOIN_COMPARE:
     {
-      uishell_connect_title(p, push_str8f(arena, "Send this reply to %S", inviter), title);
-      UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x0 + p->w, p->y + l->line + 2*l->space_s), l->surface, id, 0);
-      uishell_text(l, card, v2f32(l->space_m, l->space_s), p->w - 2*l->space_m, push_str8f(arena, "%S\xe2\x80\xa6", str8_prefix(reply, 28)), l->text, push_str8f(arena, "%S_reply", id), 0);
-      p->y += l->line + 2*l->space_s + l->space_s;
-      uishell_connect_reply(p, join, shown->shares, id);
-      uishell_connect_say(p, push_str8f(arena, "Once %S opens it, call each other and compare this code. It should be exactly the same on both computers:", inviter), l->text, push_str8f(arena, "%S_ask", id));
+      uishell_connect_title(p, push_str8f(arena, "Send %S the reply", inviter), title);
+      uishell_connect_say(p, str8_lit("Then compare this code on a call or in person, not in the chat the reply went by."), l->text, str8_lit("connect_ask"));
+      UIShell_ConnectButton send[] = {copy, {str8_lit("Share\xe2\x80\xa6"), str8_lit("connect_share"), UIShell_ConnectButtonLook_Plain}};
+      U64 count = shown->shares ? ArrayCount(send) : 1, clicked = uishell_connect_buttons(p, send, count, 0);
+      if(clicked < count) { uishell_connect_reply(p, reply, clicked == 1); }
       uishell_connect_code(p, join->check);
-      uishell_connect_say(p, str8_lit("Compare all of it on a call or in person, not in the chat the reply went by. This computer trusts nobody until you say it matches. "
-                                      "You can close this meanwhile."), l->muted, note);
-      String8 labels[] = {str8_lit("It matches"), str8_lit("It doesn't match")}, ids[] = {push_str8f(arena, "%S_matches", id), push_str8f(arena, "%S_differs", id)};
-      U64 clicked = uishell_connect_buttons(p, labels, ids, ArrayCount(labels), 0, shown->opened.busy);
-      if(clicked < ArrayCount(labels)) { p->asked = (UIShell_ConnectAsked){clicked == 0 ? UIShell_ConnectAct_Matches : UIShell_ConnectAct_Differs, reply}; }
+      uishell_connect_say(p, push_str8f(arena, "Does %S see the same code?", inviter), l->text, str8_lit("connect_same"));
+      uishell_connect_trouble(p, &shown->opened);
+      UIShell_ConnectButton said[] = {{str8_lit("It matches"), str8_lit("connect_matches")}, {str8_lit("It doesn't match"), str8_lit("connect_differs"), UIShell_ConnectButtonLook_Plain}};
+      clicked = uishell_connect_buttons(p, said, ArrayCount(said), shown->opened.busy);
+      if(clicked < ArrayCount(said)) { p->asked = (UIShell_ConnectAsked){clicked == 0 ? UIShell_ConnectAct_Matches : UIShell_ConnectAct_Differs, reply}; }
+      uishell_connect_say(p, str8_lit("This computer trusts nobody until you say it matches. You can leave this page, and come back to it from Fleets."), l->muted, note);
     }break;
     case WHEELHOUSE_JOIN_WAITING:
     {
-      uishell_connect_title(p, push_str8f(arena, join->reached ? "Almost in %S" : "Waiting to get into %S", fleet), title);
+      uishell_connect_title(p, join->reached ? push_str8f(arena, "Almost in %S", fleet) : push_str8f(arena, "Waiting for %S", inviter), title);
       if(join->reached)
       {
         uishell_connect_say(p, push_str8f(arena, "%S's computer lets this one connect, and the fleet hasn't let it in yet. %S adds this computer to the fleet's people: in its charter by this fingerprint, or with flotilla people where the fleet has a roster.",
                                           inviter, inviter), l->text, note);
-        uishell_connect_fingerprint(p, join->fingerprint, push_str8f(arena, "%S_own", id));
+        uishell_connect_fingerprint(p, join->fingerprint, str8_lit("connect_own"));
       }
-      else
+      else { uishell_connect_say(p, push_str8f(arena, "This computer connects by itself once %S approves it. Closing this, or Wheelhouse, doesn't stop it.", inviter), l->text, note); }
+      uishell_connect_trouble(p, &shown->opened);
+      copy.look = UIShell_ConnectButtonLook_Plain;
+      UIShell_ConnectButton buttons[] = {copy, {str8_lit("Stop waiting"), str8_lit("connect_stop"), UIShell_ConnectButtonLook_Quiet}};
+      U64 clicked = uishell_connect_buttons(p, buttons, ArrayCount(buttons), 0);
+      if(clicked == 0) { uishell_connect_reply(p, reply, 0); }
+      if(clicked == 1 && !shown->opened.busy)
       {
-        uishell_connect_say(p, push_str8f(arena, "%S has yet to approve you. This computer connects by itself once they have. Closing this, or Wheelhouse, doesn't stop it.", inviter), l->text, note);
-        uishell_connect_reply(p, join, shown->shares, id);
+        p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Forget, reply};
+        uishell_connect_go(p, UIShell_ConnectStep_List);
       }
-      p->y -= l->space_l - l->space_s;
-      String8 stop = str8_lit("Stop waiting");
-      F32 x = p->x0 - floor_f32(l->px*0.9f);
-      UI_Parent(p->root) if(uishell_button_quiet(l, r2f32p(x, p->y, x + uishell_button_width(l, stop), p->y + l->control_h), stop, push_str8f(arena, "%S_stop", id)) && !shown->opened.busy)
-      { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Forget, reply}; }
-      p->y += l->control_h + l->space_l;
     }break;
     case WHEELHOUSE_JOIN_IN:
     {
       uishell_connect_title(p, push_str8f(arena, "You're in %S", fleet), title);
-      uishell_connect_say(p, str8_lit("Its work is in the sidebar."), l->text, note);
-      uishell_connect_fact(p, str8_lit("You are"), uishell_sidebar_string(join->person), push_str8f(arena, "%S_person", id));
-      uishell_connect_fact(p, str8_lit("This computer"), uishell_sidebar_string(join->computer), push_str8f(arena, "%S_computer", id));
-      p->y += l->space_m;
-      String8 label = str8_lit("Show the fleet"), show = push_str8f(arena, "%S_show", id);
-      if(uishell_connect_buttons(p, &label, &show, 1, 0, 0) == 0) { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_ShowFleet, reply}; }
+      uishell_connect_say(p, str8_lit("Its work is in the sidebar."), l->muted, note);
+      struct { String8 label; String8 value; String8 id; } facts[] = {
+        {str8_lit("You are"), uishell_sidebar_string(join->person), str8_lit("connect_who")},
+        {str8_lit("This computer"), uishell_sidebar_string(join->computer), str8_lit("connect_where")},
+      };
+      F32 inner = p->w - 2*l->space_m, y = l->space_s;
+      UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x0 + p->w, p->y), l->surface, str8_lit("connect_facts"), 0);
+      for EachElement(i, facts)
+      {
+        if(i != 0) { uishell_menu_rule(l, card, &y, facts[i].id); }
+        F32 label_w = floor_f32(inner*0.4f);
+        F32 value_w = Min(inner - label_w, uishell_text_width(l, l->font, facts[i].value));
+        uishell_text(l, card, v2f32(l->space_m, y), label_w, facts[i].label, l->text, push_str8f(arena, "%S_label", facts[i].id), 0);
+        y += uishell_text(l, card, v2f32(l->space_m + inner - value_w, y), value_w, facts[i].value, l->muted, facts[i].id, 0);
+      }
+      y += l->space_s;
+      card->fixed_size.y = y;
+      p->y += y + l->space_m;
+      UIShell_ConnectButton buttons[] = {{str8_lit("Show the fleet"), str8_lit("connect_show")}, {str8_lit("Back to Fleets"), str8_lit("connect_close"), UIShell_ConnectButtonLook_Plain}};
+      U64 clicked = uishell_connect_buttons(p, buttons, ArrayCount(buttons), 0);
+      if(clicked < ArrayCount(buttons))
+      {
+        if(clicked == 0) { p->asked.act = UIShell_ConnectAct_ShowFleet; }
+        uishell_connect_go(p, UIShell_ConnectStep_List);
+      }
     }break;
   }
 }
 
-// Whether `fleet` is one whose own section says it is in.
+// What Tender needs before a fleet can be joined. Returns whether it is ready.
 internal B32
-uishell_connect_fleet_is_told(UIShell_ConnectShown *shown, UIShell_ConnectFleet *fleet)
+uishell_connect_tender(UIShell_ConnectPage *p, UIShell_ConnectShown *shown)
 {
-  for(U64 i = 0; i < shown->join_count; i += 1)
-  {
-    WheelhouseJoinView *join = &shown->joins[i];
-    if(join->stage == WHEELHOUSE_JOIN_IN && fleet->connected && str8_match(uishell_sidebar_string(join->door), fleet->name, 0)) { return 1; }
-  }
-  return 0;
-}
-
-internal UIShell_ConnectAsked
-uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, Vec2F32 dim, Arena *arena)
-{
-  UIShell_Look look = uishell_look(), *l = &look;
-  UI_Box *root = uishell_page_begin(l, dim, str8_lit("connect"));
-  Rng2F32 column = uishell_page(l, r2f32p(0, 0, dim.x, dim.y), 0).column;
-  UIShell_ConnectPage page = {v, l, arena, root, column.x0, column.x1 - column.x0, column.y0 + l->space_l}, *p = &page;
+  UIShell_Look *l = p->l;
   WheelhouseSuiteView *tender = &shown->tender;
-  WheelhouseOpenedView *opened = &shown->opened;
-
-  // Another screen starts at its top.
-  U64 screen = u64_hash_from_seed_str8(opened->opened*8 + shown->join_count, uishell_sidebar_string(opened->link));
-  if(v->screen != screen)
-  {
-    v->screen = screen;
-    root->view_off.y = root->view_off_target.y = 0;
-  }
-  if(opened->opened != WHEELHOUSE_OPENED_NOTHING)
-  {
-    uishell_connect_opened(p, opened);
-    uishell_page_end(l, root, &v->focus, p->y + l->space_l);
-    return p->asked;
-  }
-
-  for(U64 i = 0; i < shown->join_count; i += 1) { uishell_connect_join(p, &shown->joins[i], shown, push_str8f(arena, "connect_join_%llu", (unsigned long long)i)); }
-  if(shown->join_count == 0) { uishell_connect_title(p, str8_lit("Connect to your fleet"), str8_lit("connect_title")); }
-  else { uishell_connect_trouble(p, opened); }
-
-  //- Tender, while there is something to say about it.
   String8 stands = {0}, link = {0};
   Vec4F32 color = l->text;
   if(shown->suite && tender->tender == WHEELHOUSE_TENDER_AWAITING_APPROVAL)
@@ -461,64 +496,199 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
   }
   else if(shown->suite && tender->tender == WHEELHOUSE_TENDER_PREPARING) { stands = str8_lit("Setting up Tender, which carries the connection to your fleet\xe2\x80\xa6"); }
   else if(shown->suite && !tender->answering) { stands = str8_lit("Waiting for Tender to answer\xe2\x80\xa6"); }
-  B32 ready = stands.size == 0;
-  if(!ready)
-  {
-    Vec2F32 end = {0};
-    p->y += uishell_text(l, root, v2f32(p->x0, p->y), p->w, stands, color, str8_lit("connect_tender"), &end);
-    if(link.size && uishell_link(l, root, &end, p->x0, p->x0 + p->w, &p->y, link, str8_lit("connect_tender"))) { p->asked.act = UIShell_ConnectAct_TryAgain; }
-    p->y += l->space_l;
-  }
+  if(stands.size == 0) { return 1; }
+  Vec2F32 end = {0};
+  p->y += uishell_text(l, p->root, v2f32(p->x0, p->y), p->w, stands, color, str8_lit("connect_tender"), &end);
+  if(link.size && uishell_link(l, p->root, &end, p->x0, p->x0 + p->w, &p->y, link, str8_lit("connect_tender"))) { p->asked.act = UIShell_ConnectAct_TryAgain; }
+  p->y += l->space_m;
+  return 0;
+}
 
-  //- Who this machine is, where a fleet hasn't let it in.
-  B32 refused = 0;
-  for(U64 i = 0; i < shown->fleet_count; i += 1) { refused = refused || shown->fleets[i].standing == WHEELHOUSE_STANDING_NOT_ADMITTED; }
-  if(refused && tender->fingerprint.len)
-  {
-    uishell_connect_say(p, str8_lit("This computer's Tender identity:"), l->muted, str8_lit("connect_identity"));
-    uishell_connect_fingerprint(p, tender->fingerprint, str8_lit("connect_own"));
-  }
-
-  //- The fleets it connects to.
-  for(U64 i = 0; i < shown->fleet_count; i += 1)
-  {
-    UIShell_ConnectFleet *fleet = &shown->fleets[i];
-    if(uishell_connect_fleet_is_told(shown, fleet)) { continue; }
-    String8 id = push_str8f(arena, "connect_fleet_%llu", (unsigned long long)i);
-    F32 inner = p->w - 2*l->space_m, card_y = l->space_m;
-    UI_Box *card = uishell_card(l, root, r2f32p(p->x0, p->y, p->x0 + p->w, p->y), l->surface, id, 0);
-    card_y += uishell_text(l, card, v2f32(l->space_m, card_y), inner, fleet->name, l->text, push_str8f(arena, "%S_name", id), 0) + l->space_s;
-    card_y += uishell_text(l, card, v2f32(l->space_m, card_y), inner, uishell_connect_advice(fleet), l->text, push_str8f(arena, "%S_advice", id), 0);
-    if(fleet->status.size)
-    { card_y += l->space_xs + uishell_text(l, card, v2f32(l->space_m, card_y + l->space_xs), inner, fleet->status, l->muted, push_str8f(arena, "%S_status", id), 0); }
-    card_y += l->space_s;
-    F32 remove_w = uishell_button_width(l, str8_lit("Remove"));
-    // Its text under the text above, its wash around it.
-    F32 remove_x = l->space_m - floor_f32(l->px*0.9f);
-    UI_Parent(card) if(uishell_button_quiet(l, r2f32p(remove_x, card_y, remove_x + remove_w, card_y + l->control_h), str8_lit("Remove"), push_str8f(arena, "%S_remove", id)))
-    { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Remove, fleet->id}; }
-    card_y += l->control_h + l->space_s;
-    card->fixed_size.y = card_y;
-    p->y += card_y + l->space_l;
-  }
-
-  //- An invite or a reply, pasted.
-  B32 enter = uishell_connect_field(p, &v->message, str8_lit("Paste an invite, or the reply to one you sent"), str8_lit("tender://invite/\xe2\x80\xa6"), 4, str8_lit("connect_message"));
-  if(shown->join_count == 0) { uishell_connect_trouble(p, opened); }
-  String8 message = push_str8_copy(arena, str8_skip_chop_whitespace(uishell_text_field_text(&v->message)));
-  B32 muted = message.size == 0 || !ready || opened->busy;
-  String8 go = str8_lit("Open"), go_id = str8_lit("connect_go");
-  if((uishell_connect_buttons(p, &go, &go_id, 1, 0, muted) == 0 || enter) && !muted)
+// The first step of joining, and of letting someone in: what they sent, pasted.
+internal void
+uishell_connect_paste(UIShell_ConnectPage *p, UIShell_ConnectShown *shown)
+{
+  UIShell_ConnectViewState *v = p->v;
+  UIShell_Look *l = p->l;
+  B32 first = v->step == UIShell_ConnectStep_Start, join = v->step != UIShell_ConnectStep_LetIn;
+  if(!first) { uishell_connect_back(p); }
+  uishell_connect_title(p, join ? str8_lit("Join a fleet") : str8_lit("Let someone in"), str8_lit("connect_title"));
+  uishell_connect_say(p, first ? str8_lit("A fleet is a group of computers and agents you can work with. Someone already in one makes your invite, and approves you afterwards.") :
+                         join ? str8_lit("Someone already in it makes your invite, and approves you afterwards.") :
+                         str8_lit("They open your invite, and send you a reply. Open it here, on the computer the invite was made on."), l->muted, str8_lit("connect_about"));
+  B32 ready = uishell_connect_tender(p, shown);
+  B32 enter = uishell_connect_field(p, &v->message, join ? str8_lit("Invite") : str8_lit("Reply"),
+                                    join ? str8_lit("Paste the invite, tender://invite/\xe2\x80\xa6") : str8_lit("Paste the reply, tender://reply/\xe2\x80\xa6"), 4, str8_lit("connect_message"));
+  uishell_connect_trouble(p, &shown->opened);
+  String8 message = push_str8_copy(p->arena, str8_skip_chop_whitespace(uishell_text_field_text(&v->message)));
+  B32 muted = message.size == 0 || !ready || shown->opened.busy;
+  UIShell_ConnectButton buttons[] = {{str8_lit("Open"), str8_lit("connect_go")}, {str8_lit("Not now"), str8_lit("connect_close"), UIShell_ConnectButtonLook_Quiet}};
+  U64 clicked = uishell_connect_buttons(p, buttons, first ? 2 : 1, muted);
+  if(!join) { uishell_connect_say(p, str8_lit("An invite is made with tender invite, in a terminal."), l->muted, str8_lit("connect_note")); }
+  if((clicked == 0 || enter) && !muted)
   {
     // A fleet's publication does as well, for who has one: a wrong one's
-    // advice is to connect to another.
+    // advice is to join by another.
     B32 publication = str8_find_needle(message, 0, str8_lit("://"), 0) == message.size && str8_find_needle(message, 0, str8_lit(":flotilla/http"), 0) < message.size;
     p->asked = (UIShell_ConnectAsked){publication ? UIShell_ConnectAct_Connect : UIShell_ConnectAct_Open, message};
-    if(publication) { uishell_text_field_set(&v->message, str8_zero()); }
+    if(publication) { uishell_connect_go(p, UIShell_ConnectStep_List); }
+    else { v->opening = 1; }
     rd_request_frame();
   }
-  if(shown->fleet_count == 0 && shown->join_count == 0)
-  { uishell_connect_say(p, str8_lit("Someone already in the fleet makes your invite. Nothing in it is secret, and they still have to approve you."), l->muted, str8_lit("connect_note")); }
+  else if(first && clicked == 1) { uishell_connect_go(p, UIShell_ConnectStep_List); }
+}
+
+internal U64
+uishell_connect_join_key(WheelhouseJoinView *join)
+{
+  return u64_hash_from_str8(uishell_sidebar_string(join->reply));
+}
+
+// A row of the list: its name, how it stands and, where that helps, why, with
+// a button at its right. Returns whether that was clicked.
+internal B32
+uishell_connect_row(UIShell_ConnectPage *p, UI_Box *card, F32 *y, String8 name, String8 line, B32 bad, String8 why, Vec4F32 dot, String8 button, String8 id)
+{
+  Temp scratch = scratch_begin(&p->arena, 1);
+  UIShell_Look *l = p->l, strong = *l;
+  strong.font = l->font_strong;
+  if(*y > 0) { uishell_menu_rule(l, card, y, id); }
+  else { *y = l->space_s; }
+  F32 dot_w = floor_f32(l->px*0.6f), x = l->space_m + dot_w + l->space_m, button_w = uishell_button_width(l, button);
+  F32 top = *y, w = p->w - x - button_w - 2*l->space_s;
+  *y += uishell_text(&strong, card, v2f32(x, *y), w, name, l->text, push_str8f(scratch.arena, "%S_name", id), 0);
+  *y += uishell_text(l, card, v2f32(x, *y), w, line, bad ? l->refusal : l->muted, push_str8f(scratch.arena, "%S_line", id), 0);
+  if(why.size) { *y += l->space_xs + uishell_text(l, card, v2f32(x, *y + l->space_xs), w, why, l->muted, push_str8f(scratch.arena, "%S_why", id), 0); }
+  F32 middle = floor_f32((top + *y)/2), dot_y = floor_f32(middle - dot_w/2), button_y = floor_f32(middle - l->control_h/2), button_x = p->w - l->space_s - button_w;
+  UI_Parent(card) UI_Rect(r2f32p(l->space_m, dot_y, l->space_m + dot_w, dot_y + dot_w)) UI_CornerRadius(dot_w/2) UI_BackgroundColor(dot)
+  { ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###%S_dot", id); }
+  B32 clicked = 0;
+  UI_Parent(card) { clicked = uishell_button_quiet(l, r2f32p(button_x, button_y, button_x + button_w, button_y + l->control_h), button, id); }
+  scratch_end(scratch);
+  return clicked;
+}
+
+// Every fleet, and every one still being joined.
+internal void
+uishell_connect_list(UIShell_ConnectPage *p, UIShell_ConnectShown *shown)
+{
+  UIShell_Look *l = p->l;
+  Arena *arena = p->arena;
+  uishell_connect_title(p, str8_lit("Fleets"), str8_lit("connect_title"));
+  uishell_connect_say(p, str8_lit("Groups of computers and agents this computer can work with"), l->muted, str8_lit("connect_about"));
+  uishell_connect_trouble(p, &shown->opened);
+  uishell_connect_tender(p, shown);
+
+  U64 joining = 0;
+  for(U64 i = 0; i < shown->join_count; i += 1) { joining += shown->joins[i].stage != WHEELHOUSE_JOIN_IN; }
+  B32 refused = 0;
+  if(shown->fleet_count + joining == 0)
+  { uishell_connect_say(p, str8_lit("This computer is in no fleet."), l->text, str8_lit("connect_none")); }
+  else
+  {
+    F32 y = 0;
+    UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x0 + p->w, p->y), l->surface, str8_lit("connect_fleets"), 0);
+    for(U64 i = 0; i < shown->fleet_count; i += 1)
+    {
+      UIShell_ConnectFleet *fleet = &shown->fleets[i];
+      WheelhouseJoinView *join = 0;
+      for(U64 k = 0; k < shown->join_count && fleet->publication.size; k += 1)
+      { if(shown->joins[k].stage == WHEELHOUSE_JOIN_IN && str8_match(uishell_sidebar_string(shown->joins[k].door), fleet->publication, 0)) { join = &shown->joins[k]; } }
+      B32 bad = uishell_connect_is_bad(fleet);
+      refused = refused || fleet->standing == WHEELHOUSE_STANDING_NOT_ADMITTED || fleet->standing == WHEELHOUSE_STANDING_TAKEN_OUT;
+      String8 line = uishell_connect_advice(arena, fleet);
+      if(fleet->connected && join) { line = push_str8f(arena, "Connected. You are %S, on this computer as %S", uishell_sidebar_string(join->person), uishell_sidebar_string(join->computer)); }
+      String8 why = fleet->standing == WHEELHOUSE_STANDING_TAKEN_OUT ? str8_zero() : fleet->status;
+      Vec4F32 dot = fleet->connected ? uishell_meaning_color(str8_lit("good")) : bad ? l->bad : l->muted;
+      if(uishell_connect_row(p, card, &y, fleet->name, line, bad, why, dot, str8_lit("Remove"), push_str8f(arena, "connect_fleet_%llu", (unsigned long long)i)))
+      { p->asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Remove, fleet->id}; }
+    }
+    for(U64 i = 0; i < shown->join_count; i += 1)
+    {
+      WheelhouseJoinView *join = &shown->joins[i];
+      if(join->stage == WHEELHOUSE_JOIN_IN) { continue; }
+      String8 inviter = uishell_connect_name(arena, join->inviter);
+      String8 line = join->stage == WHEELHOUSE_JOIN_COMPARE ? push_str8f(arena, "Joining. Send %S the reply, and compare the code", inviter) :
+                     join->reached ? push_str8f(arena, "%S approved this computer. Waiting to be added to the fleet's people", inviter) :
+                     push_str8f(arena, "Waiting for %S to approve this computer", inviter);
+      if(uishell_connect_row(p, card, &y, uishell_connect_name(arena, join->fleet), line, 0, str8_zero(), l->muted, str8_lit("Continue"),
+                             push_str8f(arena, "connect_join_%llu", (unsigned long long)i)))
+      {
+        uishell_connect_go(p, UIShell_ConnectStep_Join);
+        p->v->join = uishell_connect_join_key(join);
+      }
+    }
+    y += l->space_s;
+    card->fixed_size.y = y;
+    p->y += y + l->space_m;
+  }
+  UIShell_ConnectButton buttons[] = {{str8_lit("Join a fleet"), str8_lit("connect_join_a_fleet")}, {str8_lit("Let someone in"), str8_lit("connect_let_in"), UIShell_ConnectButtonLook_Plain}};
+  U64 clicked = uishell_connect_buttons(p, buttons, ArrayCount(buttons), 0);
+  if(clicked < ArrayCount(buttons)) { uishell_connect_go(p, clicked == 0 ? UIShell_ConnectStep_Paste : UIShell_ConnectStep_LetIn); }
+  if(shown->fleet_count)
+  { uishell_connect_say(p, str8_lit("Remove stops showing a fleet here. It doesn't take you or this computer out of it."), l->muted, str8_lit("connect_note")); }
+  if(refused && shown->tender.fingerprint.len)
+  {
+    uishell_connect_say(p, str8_lit("Whoever lets this computer in may need its Tender identity:"), l->muted, str8_lit("connect_identity"));
+    uishell_connect_fingerprint(p, shown->tender.fingerprint, str8_lit("connect_own"));
+  }
+}
+
+// Moves on once what was asked for has come. Returns the join whose step
+// shows, if one does.
+internal WheelhouseJoinView *
+uishell_connect_settle(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown)
+{
+  B32 opened = shown->opened.opened != WHEELHOUSE_OPENED_NOTHING, busy = shown->opened.busy;
+  if(v->opening && !busy)
+  {
+    v->opening = 0;
+    if(opened)
+    {
+      v->step = UIShell_ConnectStep_Opened;
+      if(v->message.field) { uishell_text_field_set(&v->message, str8_zero()); }
+    }
+  }
+  if(v->step == UIShell_ConnectStep_Start && shown->fleet_count + shown->join_count != 0) { v->step = UIShell_ConnectStep_List; }
+  if(v->step == UIShell_ConnectStep_Opened && !opened && !busy)
+  {
+    v->step = UIShell_ConnectStep_List;
+    if(v->joining && shown->join_count)
+    {
+      v->step = UIShell_ConnectStep_Join;
+      v->join = uishell_connect_join_key(&shown->joins[shown->join_count - 1]);
+    }
+    v->joining = 0;
+  }
+  if(v->step != UIShell_ConnectStep_Join) { return 0; }
+  for(U64 i = 0; i < shown->join_count; i += 1) { if(uishell_connect_join_key(&shown->joins[i]) == v->join) { return &shown->joins[i]; } }
+  v->step = shown->opened.opened == WHEELHOUSE_OPENED_NOT_JOINED ? UIShell_ConnectStep_Opened : UIShell_ConnectStep_List;
+  return 0;
+}
+
+internal UIShell_ConnectAsked
+uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, Vec2F32 dim, Arena *arena)
+{
+  WheelhouseJoinView *join = uishell_connect_settle(v, shown);
+  UIShell_Look look = uishell_look(), *l = &look;
+  UI_Box *root = uishell_page_begin(l, dim, str8_lit("connect"));
+  Rng2F32 column = uishell_page(l, r2f32p(0, 0, dim.x, dim.y), 0).column;
+  UIShell_ConnectPage page = {v, l, arena, root, column.x0, column.x1 - column.x0, column.y0 + l->space_l}, *p = &page;
+
+  // Another step starts at its top.
+  U64 screen = u64_hash_from_seed_str8(v->step*8 + (v->step == UIShell_ConnectStep_Opened ? shown->opened.opened : join ? join->stage : 0), str8_struct(&v->join));
+  if(v->screen != screen)
+  {
+    v->screen = screen;
+    root->view_off.y = root->view_off_target.y = 0;
+  }
+  switch(v->step)
+  {
+    default: { uishell_connect_paste(p, shown); }break;
+    case UIShell_ConnectStep_List: { uishell_connect_list(p, shown); }break;
+    case UIShell_ConnectStep_Opened: { uishell_connect_opened(p, &shown->opened); }break;
+    case UIShell_ConnectStep_Join: { uishell_connect_join(p, join, shown); }break;
+  }
   uishell_page_end(l, root, &v->focus, p->y + l->space_l);
   return p->asked;
 }
@@ -560,6 +730,15 @@ uishell_joining_poll(void)
   if(came) { rd_request_frame(); }
 }
 
+internal B32
+uishell_joining_has_door(String8 publication)
+{
+  WheelhouseJoinView join = {0};
+  for(U64 i = 0; publication.size && uishell_joining.handle && wheelhouse_joining_join_at(uishell_joining.handle, i, &join); i += 1)
+  { if(join.stage == WHEELHOUSE_JOIN_IN && str8_match(uishell_sidebar_string(join.door), publication, 0)) { return 1; } }
+  return 0;
+}
+
 internal void
 uishell_connect_release(void *user_data)
 {
@@ -581,6 +760,8 @@ uishell_connect_do(UIShell_ConnectAsked *asked)
     // Commands, as a change to the Dashboard is made between frames.
     case UIShell_ConnectAct_Connect: { uishell_cmd("add_flotilla_subscription", .string = asked->text); }break;
     case UIShell_ConnectAct_Remove: { uishell_cmd("remove_subscription", .string = asked->text); }break;
+    case UIShell_ConnectAct_Close: { if(joining) { wheelhouse_joining_close(joining); rd_request_frame(); } }break;
+    case UIShell_ConnectAct_ShowFleet: { uishell_cmd("open_home"); }break;
     case UIShell_ConnectAct_TryAgain: { if(uishell_suite.handle) { wheelhouse_suite_retry(uishell_suite.handle); } }break;
 #if OS_MAC
     case UIShell_ConnectAct_Share: { mac_wm_share_text(rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window))->os, asked->text); }break;
@@ -590,19 +771,14 @@ uishell_connect_do(UIShell_ConnectAsked *asked)
     default:
     {
       if(!joining) { log_user_errorf("Tender's directory can't be found on this computer, so it can't join a fleet."); }
-      else if(asked->act == UIShell_ConnectAct_Open)     { wheelhouse_joining_open(joining, text); }
+      // What another Fleets page left open would be taken for this.
+      else if(asked->act == UIShell_ConnectAct_Open)     { wheelhouse_joining_close(joining); wheelhouse_joining_open(joining, text); }
       else if(asked->act == UIShell_ConnectAct_Join)     { wheelhouse_joining_join(joining, text, uishell_sidebar_text(asked->computer)); }
       else if(asked->act == UIShell_ConnectAct_Matches)  { wheelhouse_joining_compared(joining, text, 1); }
       else if(asked->act == UIShell_ConnectAct_Differs)  { wheelhouse_joining_compared(joining, text, 0); }
       else if(asked->act == UIShell_ConnectAct_Approve)  { wheelhouse_joining_answer(joining, 1); }
       else if(asked->act == UIShell_ConnectAct_TurnAway) { wheelhouse_joining_answer(joining, 0); }
-      else if(asked->act == UIShell_ConnectAct_Close)    { wheelhouse_joining_close(joining); }
       else if(asked->act == UIShell_ConnectAct_Forget)   { wheelhouse_joining_forget(joining, text); }
-      else if(asked->act == UIShell_ConnectAct_ShowFleet)
-      {
-        wheelhouse_joining_forget(joining, text);
-        uishell_cmd("close_tab");
-      }
       rd_request_frame();
     }break;
   }
@@ -620,14 +796,12 @@ WH_VIEW_UI_FUNCTION_DEF(connect)
     shown.joins = push_array(scratch.arena, WheelhouseJoinView, shown.opened.join_count);
     for(; shown.join_count < shown.opened.join_count; shown.join_count += 1)
     { wheelhouse_joining_join_at(uishell_joining.handle, shown.join_count, &shown.joins[shown.join_count]); }
-    // The message has done its part once something opened.
-    if(shown.opened.opened && v->message.field && uishell_text_field_text(&v->message).size) { uishell_text_field_set(&v->message, str8_zero()); }
   }
   shown.fleets = push_array(scratch.arena, UIShell_ConnectFleet, uishell_subscriptions.count);
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   {
     shown.fleets[shown.fleet_count++] = (UIShell_ConnectFleet){
-      .id = s->id, .name = uishell_subscription_name(s), .status = s->status, .standing = s->standing, .connected = s->tables && !s->stale,
+      .id = s->id, .name = uishell_subscription_short_name(scratch.arena, s), .publication = s->publication, .status = s->status, .standing = s->standing, .connected = s->tables && !s->stale,
     };
   }
   UIShell_ConnectAsked asked = uishell_connect_page(v, &shown, dim_2f32(ctx->rect), scratch.arena);
