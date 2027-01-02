@@ -74,6 +74,10 @@ pub fn description(table: &str) -> Json {
             "subject": {"field": "subject"},
             "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],
         }),
+        "forge" => json!({
+            "fields": [field("resource.name", &["key"]), field("forge_kind", &[]), field("https_url", &[])],
+            "primaryKey": ["resource.name"],
+        }),
         // Named by its address, which the store declares its subject; its
         // observations are null until the forge reports them.
         "change_request" => {

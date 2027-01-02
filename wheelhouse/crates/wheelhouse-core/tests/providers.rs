@@ -112,8 +112,8 @@ fn a_patch_never_names_its_own_provider() {
     }
     // A reference among its values is the patch's provider's too.
     forged[1].set.insert(
-        "flotilla.forge".into(),
-        MetadataValueUpdate { value: refs(entity("sub-2", "forge", "f")), ttl_ms: None, precedence: None, ordinal: None },
+        "flotilla.subject_of".into(),
+        MetadataValueUpdate { value: refs(entity("sub-2", "convoy", "f")), ttl_ms: None, precedence: None, ordinal: None },
     );
     sidebar.apply(100, "sub-1", forged).unwrap();
     assert!(sidebar.apply(100, "", fleet("x")).is_err());
@@ -121,7 +121,7 @@ fn a_patch_never_names_its_own_provider() {
     let all = nodes(&snapshot.surface);
     assert!(all.iter().all(|n| n.entity.provider == "sub-1"), "{all:?}");
     let vessel = all.iter().find(|n| n.entity.kind == "vessel").unwrap();
-    assert_eq!(vessel.facts["flotilla.forge"], refs(entity("sub-1", "forge", "f")));
+    assert_eq!(vessel.facts["flotilla.subject_of"], refs(entity("sub-1", "convoy", "f")));
 }
 
 #[test]
