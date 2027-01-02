@@ -89,9 +89,16 @@ RELEASE_RUSTC_FLAGS = [
     "-Cdebuginfo=" + ("line-tables-only" if read_config("flotilla", "line_tables", "") == "true" else "0"),
 ] if read_config("flotilla", "release", "") == "true" else []
 
-# The static programs go into vessels, which keep a copy or two of them each, so a release links them
-# without debug information, as Cargo's did. "debuginfo=0" is not enough: the standard library brings its own.
-RELEASE_MUSL_RUSTC_FLAGS = ["-Cstrip=debuginfo"] if RELEASE_RUSTC_FLAGS else []
+# The static programs go into vessels, some over a slow link, so a release builds them small: for size,
+# a crate at a time, and with relocations packed (#6186 has what each is worth; third_party.bzl names the
+# crates kept fast). Their line tables go into the symbols published beside them (drydock/targets.bzl),
+# never into what ships.
+RELEASE_MUSL_RUSTC_FLAGS = [
+    "-Copt-level=s",
+    "-Ccodegen-units=1",
+    "-Cdebuginfo=line-tables-only",
+    "-Clink-arg=-Wl,-z,pack-relative-relocs",
+] if RELEASE_RUSTC_FLAGS else []
 
 system_rust_toolchain(
     name = "rust",
@@ -99,7 +106,7 @@ system_rust_toolchain(
     # A wasm module is optimized in every build, as `wasm-pack --release` built
     # it: unoptimized, it made binnacle's web tests cost twice the CPU, and one
     # ran past Vitest's 5 s on a busy runner (#5178). It keeps its assertions.
-    rustc_flags = select({
+    rustc_flags = RELEASE_RUSTC_FLAGS + select({
         "DEFAULT": [],
         "prelude//cpu:wasm32": [
             "-Copt-level=3",
@@ -114,10 +121,10 @@ system_rust_toolchain(
                 "-Ctarget-feature=+crt-static",
                 "-L$(location toolchains//musl:rust-std-{})".format(cpu),
                 "-L$(location toolchains//musl:rust-std-{})/self-contained".format(cpu),
-            ] + RELEASE_MUSL_RUSTC_FLAGS
+            ] + RELEASE_RUSTC_FLAGS + RELEASE_MUSL_RUSTC_FLAGS
             for cpu in ["arm64", "x86_64"]
         }),
-    }) + RELEASE_RUSTC_FLAGS,
+    }),
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,
     # The compiler is rustup's, no input of an action. Its version is part of

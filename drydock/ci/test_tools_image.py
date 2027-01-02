@@ -1,5 +1,6 @@
 """Builder boundary tests: no daemon is needed to exercise export/publish policy."""
 from contextlib import redirect_stdout, redirect_stderr
+import gzip
 import hashlib
 import io
 import json
@@ -19,6 +20,7 @@ def stand_in(command):
         dockerfile = Path(command[-1]) / subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=image.ROOT, text=True).strip() / "ci/tools-image/Dockerfile"
         dockerfile.parent.mkdir(parents=True)
         dockerfile.write_text("FROM scratch\n")
+        dockerfile.with_name("agent.Dockerfile").write_text("FROM scratch\n")
     if "--out" in command:
         Path(command[-1]).write_text("program")
 
@@ -118,7 +120,7 @@ class ToolsImage(unittest.TestCase):
             def execute(command, **kwargs):
                 commands.append(command)
                 stand_in(command)
-                if command[:3] == ["docker", "buildx", "build"]:
+                if "--metadata-file" in command:
                     Path(command[command.index("--metadata-file") + 1]).write_text(json.dumps({"containerimage.digest": "sha256:" + "d" * 64}))
             argv = ["tools_image.py", "--revision", "merged", "--output", tmp, "--publish", "--platform", "linux/arm64"]
             with patch("sys.argv", argv), patch.object(image, "HOST_PLATFORM", "linux/arm64"), patch.object(image.subprocess, "check_output", return_value="a" * 40), patch.object(image.subprocess, "Popen", return_value=archive), patch.object(image.subprocess, "run", side_effect=execute):
@@ -127,8 +129,14 @@ class ToolsImage(unittest.TestCase):
             self.assertEqual((output / "platform-arm64.txt").read_text(), image.DEFAULT_REGISTRY + "/drydock-tools@sha256:" + "d" * 64 + "\n")
             self.assertFalse((output / "tools-image.txt").exists())
             self.assertFalse(any(c[:4] == ["docker", "buildx", "imagetools", "create"] for c in commands))
-            build = next(c for c in commands if c[:3] == ["docker", "buildx", "build"])
-            self.assertEqual(build[build.index("--platform") + 1], "linux/arm64")
+            sent, build = [c for c in commands if c[:3] == ["docker", "buildx", "build"]]
+            for command in (sent, build):
+                self.assertEqual(command[command.index("--platform") + 1], "linux/arm64")
+            # The packed agent and its symbols, found by the agent's own digest before the image can be.
+            agent = hashlib.sha256(b"program").hexdigest()
+            self.assertEqual(sent[-4:-1], ["--push", "--tag", f"{image.DEFAULT_REGISTRY}/drydock-tools:agent-{agent}"])
+            self.assertEqual((output / "drydock-agent-linux-arm64").read_text(), "program")
+            self.assertEqual(gzip.decompress((output / "drydock-agent-linux-arm64.symbols.gz").read_bytes()), b"program")
 
     def test_assemble_requires_publish(self):
         with patch("sys.argv", ["tools_image.py", "--revision", "main", "--assemble", "x"]), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -154,7 +162,7 @@ class ToolsImage(unittest.TestCase):
                 def execute(command, **kwargs):
                     commands.append(command)
                     stand_in(command)
-                    if command[:3] == ["docker", "buildx", "build"]:
+                    if "--metadata-file" in command:
                         Path(command[command.index("--metadata-file") + 1]).write_text(json.dumps({"containerimage.digest": "sha256:" + "a" * 64}))
                 argv = ["tools_image.py", "--revision", "merged", "--output", tmp]
                 if publish:
@@ -168,7 +176,9 @@ class ToolsImage(unittest.TestCase):
                 self.assertFalse((output / "tools-image.txt").exists())
                 self.assertEqual(any(c[:3] == ["git", "merge-base", "--is-ancestor"] for c in commands), publish)
                 self.assertEqual([c[-3] for c in commands if c[0] == ".tools/bin/buck2" and c[1] == "build"],
-                                 ["//drydock:drydock-agent-static", "//drydock:drydock-init-static"])
+                                 ["//drydock:drydock-agent-static", "//drydock:drydock-init-static",
+                                  "//drydock:drydock-agent-packed", "//drydock:drydock-agent-static-symbols"])
+                self.assertEqual(any("--push" in c for c in commands), publish)
                 self.assertFalse(any(c[:4] == ["docker", "buildx", "imagetools", "create"] for c in commands))
                 archive.wait.assert_called_once()
                 self.assertTrue(archive.stdout.closed)

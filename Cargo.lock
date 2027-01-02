@@ -2018,6 +2018,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "rigging-alloc",
+ "rigging-packed",
  "rigging-pinned-file",
  "rustix",
  "rustls",
@@ -7305,6 +7306,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+
+[[package]]
 name = "mac_address"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9862,6 +9869,16 @@ name = "rigging-old-names"
 version = "0.1.0"
 dependencies = [
  "tracing",
+]
+
+[[package]]
+name = "rigging-packed"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "lzma-rust2",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

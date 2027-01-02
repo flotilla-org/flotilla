@@ -129,6 +129,15 @@ layer and cached under Cargo's target directory, or named by
 `DRYDOCK_PREVIOUS_AGENT` offline) and upgrades it with the current client,
 so a change that breaks the path fails CI.
 
+A release's build is packed (`rigging/crates/rigging-packed`): one file, a seventh the size, that
+puts the agent in its own place the first time it is run. To an older agent it is a build like any
+other. That agent takes and activates it by the packed file's digest, and execs it as `.upgrade`;
+there it replaces `.upgrade` with the agent and execs that, in the same process. So the candidate
+that says hello, is confirmed and is installed is the unpacked agent, and its fingerprint is that
+agent's. The host reads that fingerprint from the packed file's end, and compares hello with it. A
+build that can't be unpacked exits without touching its file, and is rolled back like any candidate
+that dies.
+
 One host decides which agent a vessel runs: the one that installs it, `drydockd`
 for the vessels it launches. That host calls `Client::connect_current(open, platform, executable,
 timeout)`, where `open` returns a fresh connection to the agent's socket,
@@ -743,6 +752,30 @@ from a dead one.
 `forward_failed` reports an outward listener that stopped, or a connection
 closed because nobody claimed it.
 
+### Reading a crash
+
+A release's agent has no symbols. They are published from the same build, with the same build ID:
+
+| Agent | Its symbols |
+|---|---|
+| In a tools image, or a release made from one | `drydock-agent.symbols` in the image `ghcr.io/flotilla-org/drydock-tools:agent-<fingerprint>` |
+| In a fleet candidate | `drydock-agent.symbols.gz` in the run's artifact `flotillad-symbols-linux-x86_64-gnu2.36`, kept 30 days |
+| Built by hand | `buck2 build -c flotilla.release=true //drydock:drydock-agent-static-symbols` |
+
+After a panic's message the agent prints one more line on stderr, with its fingerprint and the calls
+that led there as addresses in its file. `addr2line` names them:
+
+```sh
+# drydock-agent 3d3d45f2… calls: 0x44eb7 0x2ee79a …
+container=$(docker create ghcr.io/flotilla-org/drydock-tools:agent-3d3d45f2… none)
+docker cp "$container:/drydock-agent.symbols" . && docker rm "$container"
+addr2line -C -f -i -p -e drydock-agent.symbols 0x44eb7 0x2ee79a …
+```
+
+For a signal, the kernel's log gives the address in the file (`in drydock-agent[<offset>,…]`), and a
+core file opens with `gdb -s drydock-agent.symbols -e drydock-agent -c core`. `readelf -n` prints the
+build ID of each, which must match.
+
 ### Upgrade
 
 The upgrade image travels as a blob: the host uploads it with the
@@ -1012,7 +1045,8 @@ following a growing file from an offset to its replacement or truncation
 fetches by digest from upstream, OCI and push sources against in-process
 stand-ins, with resume, fall-through, unpack refusals and links
 (`tests/artifacts.rs`); a streamed transfer and a fetch larger than 512 MiB
-in bounded memory (`tests/large_files.rs`, `tests/large_fetch.rs`);
+in bounded memory (`tests/large_files.rs`, `tests/large_fetch.rs`); a panic's calls read back with
+`addr2line` (`tests/crash.rs`);
 and every refusal as a structured error. `tests/tcp.rs` covers the TCP
 listener's handshake, its refusals and the token's absence from `/proc`.
 `tests/frozen.rs` upgrades a released
@@ -1024,7 +1058,8 @@ rollback of an unconfirmed candidate, a durable upgrade upload, forward socket c
 fingerprint gating and survival/reaping of a child. No cloud provider or cleat
 installation is required; `curl` is. `examples/link_throughput.rs` measures
 transfers over a shaped high-latency link; the HTTP/2 windows in
-`drydock-transport` were sized with it.
+`drydock-transport` were sized with it. `examples/program_speed.rs` measures an agent program as it ships:
+start time, memory, transfers and relays.
 
 Forward and connection failures emit `tracing` warnings, without logging process
 environment or request bodies. Embedders supply their subscriber. The standalone

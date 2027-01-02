@@ -30101,6 +30101,7 @@ genrule(
         "//rigging:rigging-http-wire-srcs",
         "//rigging:rigging-mcp-srcs",
         "//rigging:rigging-old-names-srcs",
+        "//rigging:rigging-packed-srcs",
         "//rigging:rigging-paths-srcs",
         "//rigging:rigging-pinned-file-srcs",
         "//rigging:rigging-process-srcs",

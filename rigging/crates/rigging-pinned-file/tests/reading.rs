@@ -2,7 +2,7 @@
 use std::{fs, io, path::Path};
 
 use futures::{StreamExt, TryStreamExt};
-use rigging_pinned_file::{Changed, PIECE, PinnedFile};
+use rigging_pinned_file::{Changed, END, PIECE, PinnedFile};
 use sha2::{Digest, Sha256};
 
 fn bytes(length: usize) -> Vec<u8> {
@@ -45,6 +45,7 @@ fn a_file_is_read_from_any_place(tc: hegel::TestCase) {
         let file = written(directory.path(), &contents);
         assert_eq!(file.contents().await.unwrap().length(), length as u64);
         assert_eq!(file.contents().await.unwrap().sha256(), format!("{:x}", Sha256::digest(&contents)));
+        assert!(file.contents().await.unwrap().end() == &contents[length.saturating_sub(END)..]);
         let mut pieces = file.read_from(start as u64).await.unwrap();
         let mut at = start;
         loop {
