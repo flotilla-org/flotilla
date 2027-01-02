@@ -418,7 +418,7 @@ uishell_miniature_tint(Vec4F32 ground, Vec4F32 text)
   return tint;
 }
 
-global read_only Vec4F32 uishell_miniature_corners[] = {{.25f,.86f,.85f,1}, {1,.63f,.32f,1}, {.67f,.38f,.94f,1}};
+global read_only Vec4F32 uishell_miniature_corners[] = {{{.25f,.86f,.85f,1}}, {{1,.63f,.32f,1}}, {{.67f,.38f,.94f,1}}};
 
 // Whether it can be drawn yet, and the darkest and brightest it gets.
 internal B32
