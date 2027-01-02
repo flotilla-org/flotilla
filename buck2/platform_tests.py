@@ -60,6 +60,8 @@ PLATFORMS = {
             "binnacle-described-http",
             ("//binnacle:binnacle-ratatui-unittest", []),
             ("//binnacle:binnacle-ffi-test-c_smoke", []),
+            # Real Tenders through the hub.
+            ("//rigging:tender-hub-server-test-cases", []),
             "fearnought", "fearnought-client", "drydock-agent",
             # jackstay with its macOS backend; Linux tests it without one.
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
@@ -159,6 +161,8 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Real Tenders through the hub.
+            ("//rigging:tender-hub-server-test-cases", []),
             # Tender names no callers there, so refuses a service that needs them.
             ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",

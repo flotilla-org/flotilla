@@ -209,3 +209,51 @@ async fn it_lists_watches_and_opens() {
 async fn the_programs_clock_ends_a_silent_open() {
     assert_eq!(machine(true).list().await, Err(Unanswered::NoAnswer(NoAnswer::TooLate)));
 }
+
+/// A browser's WebSocket as far as [`BrowserPlatform`] uses it, to a hub that says everything
+/// back. A 9 has it close the connection.
+#[cfg(feature = "browser")]
+const SOCKETS: &str = "
+globalThis.sockets = [];
+globalThis.WebSocket = class {
+  constructor(url) {
+    this.said = [];
+    globalThis.sockets.push(this);
+    setTimeout(() => url.includes('nobody') ? this.onclose?.({}) : this.onopen?.({}));
+  }
+  send(message) {
+    const bytes = message.slice();
+    this.said.push(bytes[0]);
+    setTimeout(() => bytes[0] === 9 ? this.onclose?.({}) : this.onmessage?.({ data: this.binaryType === 'arraybuffer' ? bytes.buffer : '' }));
+  }
+  close() { this.said.push('closed'); }
+};";
+
+#[cfg(feature = "browser")]
+#[wasm_bindgen_test]
+async fn a_browsers_socket_carries_whole_messages_and_closes_when_dropped() {
+    use futures_util::{SinkExt, StreamExt};
+
+    use crate::hub::{BrowserPlatform, HubPlatform};
+
+    js_sys::eval(SOCKETS).expect("understood");
+    let said = || js_sys::eval("sockets.map((socket) => socket.said.join()).join(' ')").expect("understood").as_string();
+    let browser = BrowserPlatform;
+    assert!(browser.web_socket("wss://nobody.example").await.is_err());
+
+    let mut socket = browser.web_socket("wss://hub.example").await.expect("open");
+    for message in [vec![1; 3], vec![2; 70_000]] {
+        socket.send(message).await.expect("sent");
+    }
+    assert_eq!(socket.next().await.expect("open").expect("a message"), [1; 3]);
+    assert_eq!(socket.next().await.expect("open").expect("a message"), [2; 70_000]);
+    socket.send(vec![9]).await.expect("sent");
+    assert!(!matches!(socket.next().await, Some(Ok(_))), "the hub closed it");
+
+    let mut dropped = browser.web_socket("wss://hub.example").await.expect("open");
+    dropped.send(vec![3]).await.expect("sent");
+    drop(dropped);
+    browser.sleep(Duration::from_millis(20)).await;
+    assert_eq!(said().as_deref(), Some("closed 1,2,9,closed 3,closed"), "what it took is sent first");
+    assert_ne!(browser.random().expect("random"), browser.random().expect("random"));
+}

@@ -15,11 +15,11 @@ struct Options {
     /// Where to listen, in plain HTTP: put a proxy with a certificate before it.
     #[arg(long, default_value = "127.0.0.1:8737")]
     listen: SocketAddr,
-    /// Where the secret, each fleet's keys and a week of logs are kept.
+    /// Where the secret, each fleet's homes and a week of logs are kept.
     #[arg(long)]
     state: PathBuf,
     /// The Tender fingerprint of the first home of a fleet that may use this
-    /// hub, once for each fleet. That home says who else is in it.
+    /// hub, once for each fleet. That home adds the fleet's others.
     #[arg(long = "first-home", required = true)]
     first_homes: Vec<String>,
 }
