@@ -380,8 +380,7 @@ fn an_intent_answers_with_the_cores_receipt() {
     assert_eq!(receipt.workspace, Some(format!("workspace/{}", WorkspaceId::from_bytes([ticket as u8; 16]))));
     let (_, receipt) = apply(json!({"intent": "close-workspace", "owner": w, "workspace": w}));
     assert_eq!(serde_json::from_str::<Receipt>(&receipt).unwrap().workspace, None);
-    endpoint.mode.store(crate::AUTOMATION_OBSERVE, std::sync::atomic::Ordering::SeqCst);
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    endpoint.set_mode(crate::AUTOMATION_OBSERVE);
     assert_eq!(apply(json!({"intent": "close-tab", "owner": w, "tab": format!("{w}/view/u:1")})).0, 403);
     assert_eq!(apply(json!({"intent": "new-workspace", "owner": w})).0, 403);
     assert_eq!(endpoint.ui.lock().unwrap().applied.len(), 3);

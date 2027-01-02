@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use wheelhouse_core::automation::{placement::strip_bounds, WaitState};
 
 use super::placement::{Frames, Walks, PLACEMENT_PANEL, PLACEMENT_WINDOW};
+#[cfg(unix)]
+use crate::Seen;
 use crate::{AutomationIdParts, AutomationWindowInputs, PlacementNode, Text, View, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT};
 #[cfg(unix)]
 use std::sync::Mutex;
@@ -486,6 +488,31 @@ fn a_window_in_flight_keeps_its_settled_placement(tc: TestCase) {
     }
 }
 
+/// The frames a test's UI has ended, each published with the streams open at
+/// its end.
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct Ended(Seen<(u64, usize)>);
+
+#[cfg(unix)]
+impl Ended {
+    pub fn publish(&self, automation: &Automation) {
+        self.0.publish(|(frames, streams)| (*frames, *streams) = (*frames + 1, automation.streams.load(SeqCst)));
+    }
+
+    /// Waits for `frames` more to end. The second began after this call, so
+    /// it took up what was set before.
+    pub fn pass(&self, frames: u64) {
+        let (ended, _) = self.0.get();
+        self.0.until("more frames", |(now, _)| now >= ended + frames);
+    }
+
+    fn until_no_stream_is_open(&self) {
+        let (ended, _) = self.0.get();
+        self.0.until("frame without a stream", |(now, streams)| now > ended && streams == 0);
+    }
+}
+
 /// An endpoint on a real socket, with a UI that ends a frame every 10ms
 /// showing `tree`, under the `mode` setting; it gives screens only when
 /// asked, and `screens` says whether the last build was. Dropped, the UI
@@ -501,6 +528,7 @@ struct Endpoint {
     placement: Arc<Mutex<Vec<(u8, f32)>>>,
     mode: Arc<AtomicU32>,
     screens: Arc<std::sync::atomic::AtomicBool>,
+    ended: Arc<Ended>,
 }
 
 #[cfg(unix)]
@@ -527,6 +555,7 @@ impl Endpoint {
         let mode = Arc::new(AtomicU32::new(AUTOMATION_FULL));
         let screens = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ended = Arc::new(Ended::default());
         let mut endpoint = Endpoint {
             path,
             frames: None,
@@ -536,6 +565,7 @@ impl Endpoint {
             placement: placement.clone(),
             mode: mode.clone(),
             screens: screens.clone(),
+            ended: ended.clone(),
         };
         endpoint.frames = Some(std::thread::spawn(move || {
             let mut generation = Generation::default();
@@ -558,6 +588,7 @@ impl Endpoint {
                         true
                     },
                 );
+                ended.publish(&automation);
                 std::thread::sleep(Duration::from_millis(10));
             }
         }));
@@ -685,7 +716,7 @@ fn the_event_stream_sends_a_snapshot_first_and_after_each_change() {
     assert_eq!((tree.nodes.len(), tree.nodes[0].id.as_str()), (1, B));
     assert!(serde_json::to_string(&tree).unwrap().contains("$ top"));
     // Its screens are read when the tree changes, not every frame.
-    std::thread::sleep(Duration::from_millis(100));
+    endpoint.ended.pass(5);
     assert!(!endpoint.screens.load(SeqCst), "screens read every frame for a stream");
     // A change outside its root sends it nothing; one under it does.
     endpoint.tree.lock().unwrap()[0].name = Some("elsewhere".into());
@@ -700,11 +731,7 @@ fn the_event_stream_sends_a_snapshot_first_and_after_each_change() {
     endpoint.mode.store(AUTOMATION_OFF, SeqCst);
     assert!(closes(&mut events, wait), "the stream stayed open");
     assert!(closes(&mut rooted, wait) && closes(&mut resumed, wait));
-    let deadline = std::time::Instant::now() + wait;
-    while endpoint.automation.streams.load(SeqCst) != 0 {
-        assert!(std::time::Instant::now() < deadline, "streams still counted");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    endpoint.ended.until_no_stream_is_open();
     for route in [
         "/v1/observed/events",
         "/v1/observed/events?include=placement",
@@ -931,9 +958,7 @@ fn an_oversize_snapshot_breaks_the_stream_off() {
     endpoint.mode.store(AUTOMATION_OFF, SeqCst);
     assert!(rest(body).ends_with(b"0\r\n\r\n"), "turning off ends it cleanly");
     endpoint.mode.store(AUTOMATION_FULL, SeqCst);
-    while endpoint.automation.mode.load(SeqCst) != AUTOMATION_FULL {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    endpoint.ended.pass(2);
     let (status, _, mut body) = stream(&endpoint);
     assert_eq!(status, 200);
     body.read_line(&mut String::new()).unwrap();
@@ -952,11 +977,7 @@ fn a_stream_whose_client_goes_is_released_while_idle() {
     next(&mut events, Duration::from_secs(5)).unwrap();
     assert_eq!(endpoint.automation.streams.load(SeqCst), 1);
     drop(events);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while endpoint.automation.streams.load(SeqCst) != 0 {
-        assert!(std::time::Instant::now() < deadline, "a dead client's stream is still counted");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    endpoint.ended.until_no_stream_is_open();
 }
 
 // A terminal whose View no address names is left out, not the whole tree;
