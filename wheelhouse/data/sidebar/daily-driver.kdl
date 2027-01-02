@@ -170,7 +170,7 @@ rule "project" kind="project" {
   // group ending its project (sidebar-rules.md, decision 15).
   children {
     sort "display.label" label="name"
-    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
+    kind "convoy" collapsed=true order="display.label" finished="Ended, still open"
   }
 }
 // A convoy's row is its workspace. The change requests and issues it links
@@ -187,7 +187,7 @@ rule "convoy" kind="convoy" {
     kind "session" order="display.label" {
       match "subject.state" value="Live"
     }
-    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
+    kind "convoy" collapsed=true order="display.label" finished="Ended, still open"
   }
 }
 rule "session" kind="session" {

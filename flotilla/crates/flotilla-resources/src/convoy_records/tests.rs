@@ -179,10 +179,14 @@ fn a_launch_reads_its_verdicts_and_how_it_ended() {
     assert_eq!(status.crew["work"]["coder"].message.as_deref(), Some("it looped"));
     assert_eq!(status.work["work"].phase, WorkPhase::Failed);
     assert_eq!(status.phase, ConvoyPhase::Failed);
+    assert_eq!(status.message().as_deref(), Some("crew coder failed: it looped"), "before its end records why");
 
     failed.ended = Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, at(200)));
     let status = read(&failed, &none, None);
-    assert_eq!((status.phase, status.message(), status.finished_at()), (ConvoyPhase::Failed, Some("coder failed"), Some(at(200))));
+    assert_eq!(
+        (status.phase, status.message().as_deref(), status.finished_at()),
+        (ConvoyPhase::Failed, Some("coder failed"), Some(at(200)))
+    );
 
     let mut delivered = record(PromiseState::Kept);
     delivered.ended = Some(Ending::Held(ConvoyEnd::Delivered { disposition: "landed".into() }, at(300)));

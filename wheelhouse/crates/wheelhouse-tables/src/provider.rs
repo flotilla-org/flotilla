@@ -548,6 +548,11 @@ impl Provider {
         self.states.start(ticket, self.subjects.stating(&subject.kind), &subject.address, &mut self.port);
     }
 
+    /// Ends every read of a state still out, as the provider is about to stop.
+    pub fn end_states(&mut self) {
+        self.states.end();
+    }
+
     /// The states read since the last call.
     pub fn states(&mut self) -> Vec<StateRead> {
         self.states.take()

@@ -2255,12 +2255,12 @@ fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
 fn a_detached_commands_failure_reports_its_stderr() {
     let (sent, failed) = std::sync::mpsc::channel();
     let argv: Vec<String> = ["sh", "-c", "echo 'error: refused' >&2; exit 2"].map(String::from).into();
-    spawn_reporting(&argv, move |reason| sent.send(reason).unwrap()).unwrap();
-    assert_eq!(failed.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "error: refused");
+    spawn_reporting(&argv, move |answer| sent.send(answer).unwrap()).unwrap();
+    assert_eq!(failed.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Err("error: refused".to_owned()));
 
     let (sent, failed) = std::sync::mpsc::channel();
-    spawn_reporting(&["true".to_owned()], move |reason| sent.send(reason).unwrap()).unwrap();
-    assert!(failed.recv_timeout(std::time::Duration::from_secs(10)).is_err(), "a success reports nothing");
+    spawn_reporting(&["true".to_owned()], move |answer| sent.send(answer).unwrap()).unwrap();
+    assert_eq!(failed.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Ok(()), "flotilla took it");
 }
 
 #[cfg(feature = "prism")]
