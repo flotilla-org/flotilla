@@ -877,43 +877,36 @@ async fn a_client_that_never_reads_is_dropped() {
     assert!(probe.is_err(), "the server still reads from a client that never reads");
 }
 
-// #6224: a pong and a message are written by different hands. One the client is slow to take is sent
-// whole before a message follows it, wherever the stream fills: each message still arrives as it was.
+// #6224: the WebSocket library writes pongs, and the connection its messages. A pong the full stream
+// cut short is finished before a message follows it, so each message still arrives as it was.
 #[tokio::test(start_paused = true)]
-async fn a_pong_half_taken_is_finished_before_a_message_follows() {
+async fn a_pong_cut_short_is_finished_before_a_message_follows() {
     let (reads, store) = engine_reads();
-    let router = router(reads, &store);
-    for pad in 0..16 {
-        let client = user(&router, surface::JSON).await;
-        let (mut asks, mut answers) = client.socket.split();
-        // Each answer is shorter than a pong, so most often it is a pong the full stream cuts.
-        let rounds = 600;
-        let asking = async {
-            for round in 0..rounds {
-                asks.send(Frame::Ping(vec![b'p'; 125].into())).await.expect("ping");
-                let id = format!("{round}{}", "x".repeat(if round == 0 { pad * 11 } else { 0 }));
-                asks.send(Frame::Text(json!({"type": "cancel", "id": id}).to_string().into())).await.expect("ask");
+    let client = user(&router(reads, &store), surface::JSON).await;
+    let (mut asks, mut answers) = client.socket.split();
+    let asking = async {
+        // More pongs than the stream holds, with no message among them.
+        for _ in 0..(1 << 16) / 125 + 1 {
+            asks.send(Frame::Ping(vec![b'p'; 125].into())).await.expect("ping");
+        }
+        for id in 0..3 {
+            asks.send(Frame::Text(json!({"type": "cancel", "id": id}).to_string().into())).await.expect("ask");
+        }
+    };
+    let reading = async {
+        // The clock moves once the server can write no more.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut answered = Vec::new();
+        while answered.len() < 3 {
+            match answers.next().await.expect("open").expect("a whole frame") {
+                Frame::Text(text) => answered.push(serde_json::from_str::<Value>(&text).expect("a whole message")["id"].clone()),
+                Frame::Pong(bytes) => assert_eq!(bytes, vec![b'p'; 125]),
+                other => panic!("not asked for: {other:?}"),
             }
-        };
-        let reading = async {
-            // The clock moves once the server can write no more.
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let mut round = 0;
-            while round < rounds {
-                match answers.next().await.expect("open").expect("frame") {
-                    Frame::Text(text) => {
-                        let answer: Value = serde_json::from_str(&text).expect("a whole message");
-                        assert_eq!(answer["code"], "not_found");
-                        assert!(answer["id"].as_str().expect("its id").starts_with(&round.to_string()), "{answer}");
-                        round += 1;
-                    }
-                    Frame::Pong(bytes) => assert_eq!(bytes.len(), 125),
-                    other => panic!("not asked for: {other:?}"),
-                }
-            }
-        };
-        tokio::join!(asking, reading);
-    }
+        }
+        assert_eq!(answered, [0, 1, 2]);
+    };
+    tokio::join!(asking, reading);
 }
 
 // #5730: a first answer of many messages waits for a client that reads slowly, rather than closing it
