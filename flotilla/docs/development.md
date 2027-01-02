@@ -306,8 +306,10 @@ checkout for work that exists nowhere else, and stops it again:
 - **Some, or it could not be looked at**: it is kept. The crew that went on is told
   once where it is and what it holds, or a person where no crew can be told. It is
   looked at again once someone starts it, or flotillad restarts. A drydock
-  vessel that cannot be suspended and resumed, or that keeps its crew's processes
-  while it is suspended, is not started, and is kept as one nobody could look at.
+  vessel whose provider does not declare that it can be suspended and resumed, or
+  that keeps its crew's processes while it is suspended, is not started, and is kept
+  as one nobody could look at. Drydock's Docker kind (`docker_engine`) declares that
+  it can, and keeps none: started again, a container runs drydock's agent alone.
 
 The message names the command that drops the vessel with all it holds: `docker rm -f
 <container>`, or `drydock destroy <instance> <id>`. To save the work instead, start

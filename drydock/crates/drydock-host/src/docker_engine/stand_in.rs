@@ -47,6 +47,9 @@ pub enum End {
     Removed,
     /// Its processes are killed, and its removal takes this long.
     Removing(Duration),
+    /// Its processes are killed, and its removal ends just after its name is
+    /// next refused to another.
+    Lingering,
     /// Its processes are killed, and the engine states it running for this
     /// long still, before it is removed.
     Killed(Duration),
@@ -162,6 +165,11 @@ impl Engine {
                 self.stopped(&mut held[n], 137);
                 held[n]["State"] = json!({"Status": "removing"});
                 takes
+            }
+            End::Lingering => {
+                self.stopped(&mut held[n], 137);
+                held[n]["State"] = json!({"Status": "removing", "Lingers": true});
+                return;
             }
             End::Killed(takes) => {
                 held[n]["Killed"] = json!(true);
@@ -331,7 +339,10 @@ impl Engine {
             ("POST", ["containers", "create"]) => {
                 let query = parts.uri.query().unwrap();
                 let name = query.split('&').find_map(|pair| pair.strip_prefix("name=")).unwrap();
-                if at(&held, name).is_some() {
+                if let Some(n) = at(&held, name) {
+                    if held[n]["State"]["Lingers"] == true {
+                        self.send(&held.remove(n), "destroy", json!({}));
+                    }
                     return conflict("name in use");
                 }
                 let asked: Value = serde_json::from_slice(body).unwrap();

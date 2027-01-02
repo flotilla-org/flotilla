@@ -426,7 +426,7 @@ async fn made(client: &Client) -> Result<Environment, ProvisionError> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_container_that_goes_at_any_step_of_being_made_is_unavailable() {
     const SOON: Duration = Duration::from_millis(300);
-    for end in [End::Stopped, End::Removed, End::Removing(SOON), End::Killed(SOON)] {
+    for end in [End::Stopped, End::Removed, End::Removing(SOON), End::Lingering, End::Killed(SOON)] {
         let mut steps = 0;
         loop {
             let case = format!("{end:?} at step {steps}");
@@ -438,19 +438,17 @@ async fn a_container_that_goes_at_any_step_of_being_made_is_unavailable() {
                 first.unwrap_or_else(|failed| panic!("{case}: no step is left: {failed:?}"));
                 break;
             }
-            // One killed as it starts, or as a process is only made, may be up before it goes.
-            if let Err(failed) = first {
-                let unavailable = matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. }));
-                assert_eq!(unavailable, (steps, end) != (0, End::Stopped), "{case}: {failed:?}");
-                assert!(matches!(failed.left, Left::Made { .. }), "{case}: {failed:?}");
-            } else {
-                assert!(matches!(end, End::Killed(_)), "{case}: it came up");
-            }
+            let failed = first.expect_err(&case);
+            let unavailable = matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. }));
+            assert_eq!(unavailable, (steps, end) != (0, End::Stopped), "{case}: {failed:?}");
+            assert!(matches!(failed.left, Left::Made { .. }), "{case}: {failed:?}");
             if end != End::Stopped {
                 let another = eventually("another is made", || async {
                     match made(&client).await {
-                        Ok(made) if made.id != "c0" => Some(made),
-                        Ok(_) => None,
+                        Ok(made) => {
+                            assert_ne!(made.id, "c0", "{case}: the one that goes is no crew's");
+                            Some(made)
+                        }
                         Err(failed) => {
                             assert!(matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. })), "{case}: {failed:?}");
                             None

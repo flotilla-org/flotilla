@@ -297,7 +297,8 @@ async fn a_container_nobody_can_look_into_is_kept_stopped() {
     }
 }
 
-// A vessel that goes at any step of its agent being put in gets its crew another, and nothing is left of it.
+// A vessel that goes at any step of its agent being put in has its crew started again, and nothing is left
+// of it.
 #[tokio::test(start_paused = true)]
 async fn a_container_that_goes_as_its_agent_is_put_in_is_replaced() {
     if !in_a_release("drydock_docker_vessels::a_container_that_goes_as_its_agent_is_put_in_is_replaced") {
@@ -321,11 +322,18 @@ async fn a_container_that_goes_as_its_agent_is_put_in_is_replaced() {
             let made = berths.engine.made.load(Ordering::Relaxed);
             *berths.engine.ends.lock().expect("ends") = Some((*step, end));
             let convoy = daemon.dispatch(CrewMix::Coder, "sandboxes").await;
-            let works = tokio::time::timeout(4 * MINUTE, at_work(&daemon, &convoy)).await;
-            assert!(works.is_ok(), "{case}: its crew is at work");
+            let works = tokio::time::timeout(4 * MINUTE, async {
+                at_work(&daemon, &convoy).await;
+                // One killed as its crew came up is still said to run.
+                tokio::time::sleep(2 * SOON).await;
+                at_work(&daemon, &convoy).await;
+            });
+            assert!(works.await.is_ok(), "{case}: its crew is at work");
             assert!(berths.engine.ends.lock().expect("ends").is_none(), "{case}: the first went");
             let held = berths.held();
-            assert!(matches!(held.as_slice(), [(id, true)] if *id != format!("c{made}")), "{case}: {held:?}");
+            // One that stopped before anything ran in it may be started again.
+            let another = |id: &str| (end, *step) == (End::Stopped, 0) || id != format!("c{made}");
+            assert!(matches!(held.as_slice(), [(id, true)] if another(id)), "{case}: {held:?}");
             ended(&daemon, &convoy).await;
             daemon.wait_logged("convoy", &convoy, "Retired").await;
         }

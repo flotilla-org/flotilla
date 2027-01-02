@@ -995,17 +995,13 @@ impl Provider for DockerEngine {
                 Ok(container) => self.inspected(container, c).await,
                 Err(e) => Err(e),
             };
-            let going = || ProtocolError::unavailable(format!("container {name} is being removed"), None);
             let found = found.map_err(|e| match e {
-                // Its removal ended since.
-                ProtocolError::NotFound { .. } => going(),
+                // It was being removed, and the name is free since.
+                ProtocolError::NotFound { .. } => ProtocolError::unavailable(format!("container {name} went as it was taken up"), None),
                 e => e.context("taking up the container the name holds"),
             })?;
             if !r.names(&found) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
-            }
-            if !found.live() {
-                return Err(going().into());
             }
             // Its maker may have ended before its start, so nothing else would start it.
             if found.vendor.as_ref().is_some_and(|v| v.state == "created") {
