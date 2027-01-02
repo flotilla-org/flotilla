@@ -2354,7 +2354,7 @@ uishell_sidebar_header_button(String8 glyph, String8 key, B32 on, B32 pointed, S
   B32 shown = transparency < 1.f;
   UI_Box *box;
   UI_PrefWidth(ui_px(uishell_sidebar_header_button_width(), 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
-  UI_CornerRadius(uishell_corner_small()) UI_BackgroundColor(uishell_sidebar_selection_fill(0)) UI_Transparency(shown ? transparency : 0)
+  UI_CornerRadius(uishell_corner_small()) UI_BackgroundColor(uishell_selected_fill_plain(0)) UI_Transparency(shown ? transparency : 0)
   {
     // DrawText stays set even when hidden: the box keeps its last string
     // otherwise, and a hidden control would keep showing its glyph.
@@ -2491,6 +2491,8 @@ struct UIShell_SidebarRow
   F32 title_max;                  // a group header's room for its title, after its chips
   B32 menu, menu_open;            // the row has a menu (⋯ while hovered), and it is open
   Vec4F32 background;             // what the row is drawn on: a long name fades into it
+  Vec4F32 accent;                 // its project's color; no alpha: none
+  Vec4F32 text_color;             // row_begin: a selected row's text
   UI_Box *slot, *row;
   UI_Signal toggle, entry_sig, row_sig, more, close_all;
 };
@@ -3275,7 +3277,7 @@ uishell_sidebar_inline_action(UIShell_SidebarState *state, RD_WindowState *ws,
     uishell_sidebar_chip_glyph(uishell_sidebar_chip_icon(state, node, &icon_font), &icon_font,
                                uishell_sidebar_string(node.entity.kind), status, node.state);
   Vec4F32 border = subject ? uishell_sidebar_subject_color(status) : uishell_sidebar_action_border();
-  Vec4F32 fill = node.selected ? uishell_sidebar_selection_fill(1) :
+  Vec4F32 fill = node.selected ? uishell_selected_fill_plain(1) :
     mix_4f32(ui_color_from_name(str8_lit("background")), border, node.state == WHEELHOUSE_LIVE ? 0.23f : 0.06f);
   UI_Signal sig = {0};
   ui_spacer(ui_px(4.f, 1));
@@ -3417,8 +3419,14 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   { column = ui_build_box_from_stringf(0, "###row_column_%S", r->key); }
   ui_push_parent(column);
   ui_spacer(ui_px(2.f, 1));
-  if(r->selected) { ui_set_next_background_color(uishell_sidebar_selection_fill(0)); }
-  if(r->contains_current) { ui_set_next_border_color(uishell_sidebar_selection_fill(1)); }
+  Vec4F32 ground = r->background;
+  if(r->selected)
+  {
+    r->background = uishell_selected_fill(ground, r->accent, 0);
+    r->text_color = uishell_selected_text(ground, r->background);
+    ui_set_next_background_color(r->background);
+  }
+  if(r->contains_current) { ui_set_next_border_color(uishell_selected_fill(ground, r->accent, 1)); }
   // A group header (r->project) takes clicks and drags across its width
   // without lighting up as a row does.
   UI_BoxFlags flags = (r->selected ? UI_BoxFlag_DrawBackground : 0)|(r->contains_current ? UI_BoxFlag_DrawBorder : 0)|
@@ -3487,7 +3495,8 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   UI_PrefWidth(r->disclosure ? ui_px(label_width, 1) : ui_pct(1, 0))
   {
     // A row shown only because something inside is open is drawn as ended.
-    if(!r->present || r->node.revealed || str8_match(r->status, str8_lit("ended"), StringMatchFlag_CaseInsensitive))
+    if(r->selected) { ui_set_next_text_color(r->text_color); }
+    else if(!r->present || r->node.revealed || str8_match(r->status, str8_lit("ended"), StringMatchFlag_CaseInsensitive))
     { ui_set_next_text_color(uishell_quiet_color()); }
     UI_Box *label = &ui_nil_box;
     if(r->renaming) { r->entry_sig = uishell_sidebar_local_rename_field(state, push_str8f(arena, "###rename_%S", r->key)); }
@@ -3501,7 +3510,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     {
       label->flags = (label->flags & ~UI_BoxFlag_DrawText)|UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect|UI_BoxFlag_DisableTruncatedHover;
       Vec4F32 *background = push_array(arena, Vec4F32, 1);
-      *background = r->selected ? uishell_sidebar_selection_fill(0) : r->background;
+      *background = r->background;
       ui_box_equip_custom_draw(label, uishell_sidebar_fade_draw, background);
       // A row's rich hover names it in full; a header's title has none, and
       // the shell's truncated-text hover only reads text it draws itself.
@@ -3661,7 +3670,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     else if(finished) UI_TagF("weak")
     { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), UIShell_SidebarCloseAll "###close_all_%S", r->key)); }
     // One that failed and can still be run again isn't faded as an ended one is.
-    else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? uishell_meaning_color(str8_lit("bad")) : uishell_quiet_color())
+    else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? uishell_meaning_color(str8_lit("bad")) : r->selected ? r->text_color : uishell_quiet_color())
     UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
   }
@@ -3966,7 +3975,7 @@ uishell_sidebar_row_lift(UIShell_SidebarState *state)
   if(!present) { node.entity.kind = state->row_drag_entity.kind; }
   UI_Box *box;
   UI_Parent(ui_state->root) UI_Rect(lift) UI_CornerRadius(uishell_corner_small()) UI_Transparency(0.25f)
-  UI_BackgroundColor(uishell_sidebar_selection_fill(0)) UI_ChildLayoutAxis(Axis2_Y)
+  UI_BackgroundColor(uishell_selected_fill_plain(0)) UI_ChildLayoutAxis(Axis2_Y)
   {
     box = ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow,
       ui_key_from_stringf(ui_key_zero(), "sidebar_row_lift"));
@@ -4416,7 +4425,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       if(uishell_sidebar_section_hosts_chrome(key) && !local_section) { title = str8_lit("Workspaces"); }
       UI_Box *header;
       if(states[n]->collapsed && contains_selected[sections[n]])
-      { ui_set_next_border_color(uishell_sidebar_selection_fill(1)); }
+      { ui_set_next_border_color(uishell_selected_fill_plain(1)); }
       F32 header_top = (!section_panel && n != flexible && heights[n] > 0) ? 6.f : 0.f;
       F32 header_h = row_height - header_top;
       UI_Rect(r2f32p(0, y+header_top, dim.x, y+row_height)) UI_ChildLayoutAxis(Axis2_X)
@@ -5158,6 +5167,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             r.background = owner != WHEELHOUSE_NONE && owner != i ?
               uishell_sidebar_card_fill(nodes[owner]) :
               ui_color_from_name(str8_lit("background"));
+            // A group of your own is neutral: its selected row has no color to take.
+            if(owner != WHEELHOUSE_NONE && owner != i && !str8_match(uishell_sidebar_string(nodes[owner].entity.kind), str8_lit(".group"), 0))
+            { r.accent = uishell_sidebar_card_accent(nodes[owner]); }
             // Persistent workspace selection remains visible while the terminal
             // has focus, without borrowing the keyboard-focus border.
             // Insets keep row selection and action borders inside the container.

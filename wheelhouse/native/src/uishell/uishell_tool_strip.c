@@ -249,7 +249,7 @@ uishell_tool_strip_row(UIShell_Look *l, Rng2F32 rect, F32 icon_w, B32 wide, UISh
   Vec2F32 dim = dim_2f32(rect);
   Vec4F32 tone = row->tone.size ? uishell_meaning_color(row->tone) : l->muted;
   Vec4F32 main = row->weak ? l->muted : l->text;
-  if(row->marked) { ui_set_next_background_color(uishell_sidebar_selection_fill(0)); }
+  if(row->marked) { ui_set_next_background_color(uishell_selected_fill_plain(0)); }
   UI_Box *box = &ui_nil_box;
   UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TagF("implicit")
   {
