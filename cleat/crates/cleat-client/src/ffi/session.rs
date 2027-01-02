@@ -369,13 +369,19 @@ pub unsafe extern "C" fn cleat_session_at_prompt(session: *const CleatSession) -
 ///
 /// `session` and `out_len` must be valid; a non-null buffer must hold `capacity` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn cleat_session_running(session: *const CleatSession, buffer: *mut u8, capacity: usize, out_len: *mut usize) -> bool {
+pub unsafe extern "C" fn cleat_session_running(
+    session: *const CleatSession,
+    buffer: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> bool {
     let (Some(session), Some(out_len)) = (unsafe { session.as_ref() }, unsafe { out_len.as_mut() }) else {
         return false;
     };
-    session.attached.view.read(|client, channel, _| unsafe {
-        copy_whole(client.running(channel).unwrap_or_default().as_bytes(), buffer, capacity, out_len)
-    })
+    session
+        .attached
+        .view
+        .read(|client, channel, _| unsafe { copy_whole(client.running(channel).unwrap_or_default().as_bytes(), buffer, capacity, out_len) })
 }
 
 /// # Safety

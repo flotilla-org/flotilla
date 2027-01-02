@@ -698,7 +698,9 @@ impl Client {
     /// What the daemon lists of a session whose program hasn't ended.
     fn live_entry(&self, channel: u32) -> Option<&DirectoryEntry> {
         match self.attachments.get(&channel) {
-            Some(Attachment { exit: None, closed: None, session_id, .. }) if self.status.connected => self.directory.entries.get(session_id),
+            Some(Attachment { exit: None, closed: None, session_id, .. }) if self.status.connected => {
+                self.directory.entries.get(session_id)
+            }
             _ => None,
         }
     }

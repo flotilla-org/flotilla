@@ -526,6 +526,9 @@ fn a_workspace_subject_opens_without_a_recipe_and_its_primary_fills_in() {
     };
     assert_eq!((recipe, primary_target), (&None, &None));
     sidebar.complete(request_id, Ok(Some(worker())));
+    // A host that reads its slots before it says the workspace is open finds
+    // the primary there, and doesn't take its terminal for one of the person's.
+    assert_eq!(keys(&sidebar), ["primary"]);
     sidebar.observe(vec![Workspace { id: worker(), position: 0, name: "Worker".into(), selected: true }], vec![]);
     assert_eq!(keys(&sidebar), ["primary"]);
     let plan = sidebar.plan_slot(worker(), "primary", "").unwrap();

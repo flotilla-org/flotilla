@@ -31,6 +31,8 @@ struct UIShell_RowMenu
   UIShell_ActsState acts;
   UIShell_PageFocus focus;
   F32 height;
+  // The workspace it asks whether to close; zero while it lists.
+  WheelhouseWorkspaceId closing;
 };
 
 // Opens the menu of `node`'s row at `off` from the box `anchor`, or under it

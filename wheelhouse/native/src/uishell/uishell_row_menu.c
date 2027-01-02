@@ -57,6 +57,7 @@ uishell_row_menu_open(RD_WindowState *ws, UIShell_SidebarNode node, B32 has_leve
   m->build = ui_state->build_index;
   m->more = more ? anchor : ui_key_zero();
   m->acts.form = m->acts.error_size = 0;
+  MemoryZeroStruct(&m->closing);
   char *error = 0;
   m->menu = m->table.size ? wheelhouse_row_menu_open_in_table(m->entity.kind, m->entity.id, m->opens.size != 0, &error) :
             wheelhouse_row_menu_open(state->core, uishell_row_menu_provider(m), m->entity, &error);
@@ -98,6 +99,20 @@ uishell_row_menu_button(UIShell_Look *l, String8 label, String8 help, U64 index,
   ui_box_equip_display_string(sig.box, label);
   if(help.size && ui_hovering(sig)) UI_Tooltip { ui_label_multiline(l->px*26, help); }
   return ui_clicked(sig);
+}
+
+// Shows the terminal an item names, if it is still where it was.
+internal void
+uishell_row_menu_go(RD_WindowState *ws, const WheelhouseRowMenuItem *item)
+{
+  for(UIShell_OwnTerminal *own = ws->sidebar->first_own_terminal; own; own = own->next)
+  {
+    WheelhouseWorkspaceId workspace = uishell_sidebar_workspace(own->workspace);
+    if(!MemoryMatchStruct(&workspace, &item->workspace) || !str8_match(own->slot, uishell_sidebar_string(item->slot), 0)) { continue; }
+    UIShell_NoticePlace place = {.kind = UIShell_NoticePlaceKind_View, .view = own->view};
+    if(uishell_notice_place_exists(&place)) { uishell_notice_go(ws, &place); }
+    break;
+  }
 }
 
 // What the person chose, if it is for the core to do.
@@ -154,7 +169,14 @@ uishell_row_menu_list(RD_WindowState *ws, WheelhouseRowMenuView *view)
         rd_request_frame();
         continue;
       }
-      if(act)
+      if(item->question.len)
+      {
+        m->closing = item->workspace;
+        rd_request_frame();
+        continue;
+      }
+      if(item->slot.len) { uishell_row_menu_go(ws, item); }
+      else if(act)
       {
         char *error = 0;
         B32 ran = wheelhouse_row_menu_run(m->menu, state->core, uishell_row_menu_provider(m), m->table.size != 0, uishell_row_menu_table(m), item->act, 0, 0, 0, 0, ws->cfg_id, &error);
@@ -190,6 +212,44 @@ uishell_row_menu_list(RD_WindowState *ws, WheelhouseRowMenuView *view)
       uishell_sidebar_level_menu_buttons(state, node);
     }
   }
+  return intent;
+}
+
+// What is asked before a workspace closes anyway, read anew each frame: what
+// runs in it can change meanwhile.
+internal UIShell_SidebarIntent
+uishell_row_menu_question(RD_WindowState *ws, const WheelhouseRowMenuItem *item)
+{
+  UIShell_RowMenu *m = &ws->sidebar->row_menu;
+  UIShell_SidebarIntent intent = {0};
+  UIShell_Look l = uishell_look();
+  l.background = l.raised;
+  F32 width = floor_f32(Min(l.px*26, dim_2f32(wm_window_facts(ui_window())->client_rect).x - 2*l.space_m)), inner = width - 2*l.space_m;
+  String8 question = uishell_sidebar_string(item->question);
+  F32 text = uishell_text_lines(ui_build_arena(), question, l.font, l.size, inner).count*l.line;
+  F32 height = l.space_m + text + l.space_m + l.control_h + l.space_m;
+  UI_Box *page = uishell_page_begin(&l, v2f32(width, height), str8_lit("row_menu_question"));
+  uishell_text(&l, page, v2f32(l.space_m, l.space_m), inner, question, l.text, str8_lit("row_menu_question"), 0);
+  String8 labels[] = {str8_lit("Cancel"), str8_lit("Close workspace")};
+  Rng2F32 rects[ArrayCount(labels)];
+  F32 x = width - l.space_m, y = height - l.space_m - l.control_h;
+  for(U64 i = ArrayCount(labels); i > 0; i -= 1)
+  {
+    F32 w = uishell_button_width(&l, labels[i-1]);
+    rects[i-1] = r2f32p(x - w, y, x, y + l.control_h);
+    x -= w + l.space_s;
+  }
+  UI_Parent(page)
+  {
+    if(uishell_button_quiet(&l, rects[0], labels[0], str8_lit("row_menu_cancel"))) { MemoryZeroStruct(&m->closing); rd_request_frame(); }
+    if(uishell_button_destructive(&l, rects[1], labels[1], str8_lit("row_menu_close"), 0))
+    {
+      intent = (UIShell_SidebarIntent){.some = 1, .kind = item->intent, .workspace = item->workspace};
+      ui_ctx_menu_close();
+    }
+  }
+  uishell_page_end(&l, page, &m->focus, height);
+  uishell_row_menu_align(m, width);
   return intent;
 }
 
@@ -250,10 +310,14 @@ uishell_row_menu_ui(RD_WindowState *ws)
   }
   else
   {
-    UI_CtxMenuCompact(uishell_row_menu_key()) { intent = uishell_row_menu_list(ws, &view); }
+    // Nothing keeps it open any more, so there is nothing to ask.
+    const WheelhouseRowMenuItem *asked = 0;
+    for(U64 i = 0; i < view.items_len; i += 1)
+    { if(view.items[i].question.len && MemoryMatchStruct(&view.items[i].workspace, &m->closing)) { asked = &view.items[i]; } }
+    UI_CtxMenuCompact(uishell_row_menu_key()) { intent = asked ? uishell_row_menu_question(ws, asked) : uishell_row_menu_list(ws, &view); }
   }
   if(!intent.some) { return; }
-  if(intent.kind == WHEELHOUSE_INTENT_REMOVE_ENDED) { uishell_sidebar_request_close(state, intent); return; }
+  if(intent.kind == WHEELHOUSE_INTENT_REMOVE_ENDED || intent.kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE) { uishell_sidebar_request_close(state, intent); return; }
   Temp scratch = scratch_begin(0, 0);
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
   uishell_sidebar_perform(state, &split, intent);

@@ -39,7 +39,10 @@ use super::{
     },
 };
 #[cfg(unix)]
-use crate::host::{prompt::{PromptWatch, ShellState}, source::ByteSource};
+use crate::host::{
+    prompt::{PromptWatch, ShellState},
+    source::ByteSource,
+};
 use cleat_protocol::{
     history::{HistoryRequest, HistoryRows},
     protocol::{ChildExit, InspectResult},
