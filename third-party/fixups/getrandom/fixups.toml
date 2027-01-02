@@ -13,3 +13,8 @@ buildscript.run = false
 # it. With `custom`, a program that did call it would fail to link.
 ['cfg(all(target_arch = "wasm32", version = "0.2"))']
 features = ["custom"]
+
+# iOS (toolchains//ios) is no platform of Reindeer's, so what 0.2 needs on a Unix is named for all;
+# where it isn't needed, it is an empty crate.
+['cfg(version = "0.2")']
+extra_deps = [":libc-0.2"]

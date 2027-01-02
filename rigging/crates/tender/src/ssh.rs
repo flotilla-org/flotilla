@@ -22,15 +22,14 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use muster::Unsigned;
 use rand_core::{OsRng, RngCore};
 #[cfg(unix)]
 use rigging_ssh::UnixForward;
 use rigging_ssh::{OpenSsh, RemoteCommand, SshSession, Target, validate_host_key};
 use rigging_stream::local::{self, LocalListener};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
+use serde::{Serialize, de::DeserializeOwned};
+use tender_protocol::{Challenge, Frames, Greeting, Key, MAX_RELAY_HOPS, NotProven, OPEN_TIMEOUT, Request, Response, decode, encode};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
@@ -52,8 +51,6 @@ use crate::{
     until,
 };
 
-pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_CONTROL: usize = 64 * 1024;
 const MAX_CHANNELS: usize = 256;
 /// How the far side's shell runs Tender when a route does not say. A command
 /// over SSH does not get a login shell's PATH, so this adds where
@@ -61,8 +58,6 @@ const MAX_CHANNELS: usize = 256;
 pub(crate) const FAR_TENDER: &str = r#"env PATH="$PATH:$HOME/.local/bin" tender"#;
 /// `ssh`'s own exit status when it failed, rather than the command.
 const SSH_FAILED: i32 = 255;
-/// Bounds a relay chain, so a routing loop between relays fails promptly.
-pub(crate) const MAX_RELAY_HOPS: u8 = 8;
 /// A Binding listener's name, its number in hex.
 #[cfg(unix)]
 const MAX_BINDING_NAME: usize = 16;
@@ -71,25 +66,25 @@ const MAX_BINDING_NAME: usize = 16;
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_LONGEST: Duration = Duration::from_secs(8);
 
-/// Persist this key independently of SSH keys, account names, and routes.
+/// This instance's key, and the file that keeps it, independently of SSH keys, account names, and routes.
 #[derive(Clone)]
-pub struct Identity(SigningKey);
+pub struct Identity(Key);
 
 impl Identity {
     pub fn from_secret(bytes: [u8; 32]) -> Self {
-        Self(SigningKey::from_bytes(&bytes))
+        Self(Key::from_secret(bytes))
     }
 
     pub fn generate() -> Self {
-        Self(SigningKey::generate(&mut OsRng))
+        Self::from_secret(random())
     }
 
     /// Create once, with user-only permissions. Never replace an unreadable or
     /// malformed key: replacement would silently change the instance identity.
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
-        let identity = Self::generate();
-        match Self::install_key(path, |file| std::io::Write::write_all(file, &identity.0.to_bytes())) {
-            Ok(()) => Ok(identity),
+        let secret = random();
+        match Self::install_key(path, |file| std::io::Write::write_all(file, &secret)) {
+            Ok(()) => Ok(Self::from_secret(secret)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let metadata = std::fs::symlink_metadata(path)?;
                 if !metadata.is_file() {
@@ -100,7 +95,7 @@ impl Identity {
                     return Err(io::Error::other("Tender key must be a user-only regular file"));
                 }
                 let bytes: [u8; 32] = std::fs::read(path)?.try_into().map_err(|_| io::Error::other("invalid Tender instance key"))?;
-                Ok(Self(SigningKey::from_bytes(&bytes)))
+                Ok(Self::from_secret(bytes))
             }
             Err(error) => Err(error),
         }
@@ -120,56 +115,47 @@ impl Identity {
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
-        fingerprint(&self.0.verifying_key().to_bytes())
+        self.0.fingerprint()
     }
 
     pub fn public_key(&self) -> PublicKey {
-        PublicKey::from_bytes(&self.key_bytes())
+        self.0.public_key()
     }
 
     pub fn key_bytes(&self) -> [u8; 32] {
-        self.0.verifying_key().to_bytes()
+        self.0.public_bytes()
     }
 
     /// Signs what [`Unsigned::of_device`] read. A DSSE message starts with `DSSEv1`, which none of
     /// Tender's own do, so this signature stands for nothing between Tenders.
     pub(crate) fn sign_device(&self, draft: &Unsigned) -> [u8; 64] {
-        self.0.sign(&draft.message()).to_bytes()
+        self.0.sign(&draft.message())
     }
 }
 
-fn fingerprint(key: &[u8; 32]) -> Fingerprint {
-    Fingerprint(Sha256::digest(key).iter().map(|byte| format!("{byte:02x}")).collect())
+fn random() -> [u8; 32] {
+    let mut bytes = [0; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
 }
 
-pub(crate) async fn write_control<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), value: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    if bytes.len() > MAX_CONTROL {
-        return Err(io::Error::other("control frame too large"));
-    }
-    stream.write_u32(bytes.len() as u32).await?;
-    stream.write_all(&bytes).await
+pub(crate) async fn write_control(stream: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> io::Result<()> {
+    stream.write_all(&encode(message).map_err(io::Error::other)?).await
 }
 
 pub(crate) async fn read_control<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
-    let length = stream.read_u32().await? as usize;
-    if length > MAX_CONTROL {
-        return Err(io::Error::other("control frame too large"));
+    decode(&read_frame(stream).await?).map_err(io::Error::other)
+}
+
+async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    let mut frames = Frames::default();
+    loop {
+        let mut bytes = vec![0; frames.wants()];
+        stream.read_exact(&mut bytes).await?;
+        if let Some(body) = frames.take(&bytes).map_err(io::Error::other)? {
+            return Ok(body);
+        }
     }
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
-
-#[derive(Serialize, Deserialize)]
-struct Challenge {
-    key: [u8; 32],
-    nonce: [u8; 32],
-    signature: Vec<u8>,
-}
-
-fn transcript(client_nonce: &[u8; 32], server_nonce: &[u8; 32], server_key: &[u8; 32]) -> Vec<u8> {
-    [b"tender-ssh-v1".as_slice(), client_nonce, server_nonce, server_key].concat()
 }
 
 pub(crate) async fn client_handshake(
@@ -177,78 +163,22 @@ pub(crate) async fn client_handshake(
     identity: &Identity,
     pin: &Fingerprint,
 ) -> Result<(), Error> {
-    let mut nonce = [0; 32];
-    OsRng.fill_bytes(&mut nonce);
-    write_control(stream, &nonce).await.map_err(|_| Error::Unavailable)?;
-    let challenge: Challenge = read_control(stream).await.map_err(|_| Error::Unavailable)?;
-    if &fingerprint(&challenge.key) != pin {
-        return Err(Error::IdentityMismatch);
-    }
-    let proof = transcript(&nonce, &challenge.nonce, &challenge.key);
-    let key = VerifyingKey::from_bytes(&challenge.key).map_err(|_| Error::IdentityMismatch)?;
-    let signature = Signature::from_slice(&challenge.signature).map_err(|_| Error::IdentityMismatch)?;
-    key.verify(&proof, &signature).map_err(|_| Error::IdentityMismatch)?;
-    let reply = Challenge {
-        key: identity.0.verifying_key().to_bytes(),
-        nonce,
-        signature: identity.0.sign(&[b"caller".as_slice(), &proof].concat()).to_bytes().to_vec(),
-    };
-    write_control(stream, &reply).await.map_err(|_| Error::Unavailable)
+    let (hello, greeting) = Greeting::new(random());
+    stream.write_all(&hello).await.map_err(|_| Error::Unavailable)?;
+    let challenge = read_frame(stream).await.map_err(|_| Error::Unavailable)?;
+    let proof = greeting.prove(&identity.0, pin, &challenge).map_err(|error| match error {
+        NotProven::Unreadable(_) => Error::Unavailable,
+        NotProven::WrongKey { .. } | NotProven::NotSigned => Error::IdentityMismatch,
+    })?;
+    stream.write_all(&proof).await.map_err(|_| Error::Unavailable)
 }
 
+/// The caller's key is genuine; whether it is trusted is the authority's to say.
 async fn server_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), identity: &Identity) -> io::Result<Session> {
-    let client_nonce = read_control(stream).await?;
-    let mut nonce = [0; 32];
-    OsRng.fill_bytes(&mut nonce);
-    let key = identity.0.verifying_key().to_bytes();
-    let proof = transcript(&client_nonce, &nonce, &key);
-    write_control(stream, &Challenge { key, nonce, signature: identity.0.sign(&proof).to_bytes().to_vec() }).await?;
-    let reply: Challenge = read_control(stream).await?;
-    let caller = VerifyingKey::from_bytes(&reply.key).map_err(io::Error::other)?;
-    let signature = Signature::from_slice(&reply.signature).map_err(io::Error::other)?;
-    caller.verify(&[b"caller".as_slice(), &proof].concat(), &signature).map_err(io::Error::other)?;
-    Ok(Session { caller: fingerprint(&reply.key), pinned_host: identity.fingerprint(), via: None })
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) enum Request {
-    Publish(PublishRequest),
-    Accept(Lease),
-    Browse,
-    Watch,
-    Connect(PublicationId),
-    Bind(PublicationId),
-    Disconnect(Lease),
-    Withdraw(Lease),
-    /// Carry the stream to `host`. The requester authenticated as itself; once
-    /// the stream opens, the original caller authenticates end to end.
-    Relay {
-        host: Fingerprint,
-        hops: u8,
-    },
-    /// Hold this stream as a link (`crate::links`): after `Open` both ends
-    /// write link frames on it.
-    Link,
-    /// The stream the end that accepted a link asked its dialer for with this
-    /// token. After `Open` the requester serves it, and the end that asked
-    /// is the client.
-    Adopt(u64),
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) enum Response {
-    Lease(Lease),
-    Publications(Vec<Publication>),
-    Binding(Binding),
-    Open,
-    /// An `Accept` opened: the caller and its relay, as the host
-    /// authenticated them. Raw bytes follow, as after `Open`.
-    Accepted {
-        caller: Fingerprint,
-        via: Option<Fingerprint>,
-    },
-    Done,
-    Error(Error),
+    let (answer, challenge) = Challenge::new(&identity.0, random(), &read_frame(stream).await?).map_err(io::Error::other)?;
+    stream.write_all(&answer).await?;
+    let caller = challenge.verify(&read_frame(stream).await?).map_err(io::Error::other)?;
+    Ok(Session { caller, pinned_host: identity.fingerprint(), via: None })
 }
 
 type Registrations = Arc<Mutex<BTreeMap<(PublicationId, u64), Arc<Registration>>>>;
@@ -584,13 +514,13 @@ async fn serve(
                 loop {
                     tokio::select! {
                         publications = watch.recv() => {
-                            let Some(publications) = publications else { break };
+                            // The caller may no longer browse: the answer a watch refused at first gets.
+                            let Some(publications) = publications else { break Response::Error(Error::Denied) };
                             write_control(&mut stream, &Response::Publications(publications)).await?;
                         }
-                        _ = stream.read(&mut byte) => break,
+                        _ = stream.read(&mut byte) => return Ok(()),
                     }
                 }
-                return Ok(());
             }
             Err(error) => Response::Error(error),
         },
@@ -1215,6 +1145,8 @@ impl Tender for SshTender {
                                 remembered = publications.clone();
                                 if sender.send(publications).is_err() { break }
                             }
+                            // As when the request itself is refused, below.
+                            Ok(Response::Error(Error::Denied | Error::UntrustedIntermediary)) => return,
                             _ => {
                                 for publication in &mut remembered {
                                     if publication.availability == crate::Availability::Available {
@@ -1503,6 +1435,68 @@ mod tests {
             }
             drop(client);
             let _ = timeout(Duration::from_secs(1), pending).await.expect("host closes");
+        }
+    }
+
+    // A caller taken off the list is told so on its open watch, which then ends:
+    // one whose list was empty already, and one whose list keeps a withdrawn
+    // publication, so that neither list changes.
+    #[tokio::test]
+    async fn an_open_watch_ends_refused_when_its_caller_may_no_longer_browse() {
+        for withdrawn in [false, true] {
+            let (host, caller) = (Identity::from_secret([1; 32]), Identity::from_secret([2; 32]));
+            let own = Session { caller: host.fingerprint(), pinned_host: host.fingerprint(), via: None };
+            let group = || BTreeSet::from([host.fingerprint(), caller.fingerprint()]);
+            let policy = MemoryTender::new(host.fingerprint());
+            policy.set_access(group()).expect("host policy");
+            policy.set_trusted_group(group()).expect("host policy");
+            if withdrawn {
+                let id = PublicationId::new("vessel/7", "http");
+                let request = PublishRequest { id, label: Label::default(), display: String::new(), audience: None };
+                let published = policy.publish(&own, request).await.expect("published");
+                policy.withdraw(&own, &published.lease).await.expect("withdrawn");
+            }
+            let (mut client, server) = duplex(64 * 1024);
+            let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
+            let serving = spawn(serve(Box::new(server), None, host.clone(), policy.clone(), Registrations::default(), None, links));
+            client_handshake(&mut client, &caller, &host.fingerprint()).await.expect("authenticate");
+            write_control(&mut client, &Request::Watch).await.expect("watch");
+            let Response::Publications(first) = read_control(&mut client).await.expect("the list") else { panic!("no list") };
+            assert_eq!(first.len(), usize::from(withdrawn));
+
+            policy.set_access(BTreeSet::from([host.fingerprint()])).expect("host policy");
+            policy.set_trusted_group(BTreeSet::from([host.fingerprint()])).expect("host policy");
+            let told = read_control(&mut client).await.expect("told");
+            assert!(matches!(told, Response::Error(Error::Denied)), "{told:?}");
+            serving.await.expect("served").expect("the watch ends");
+            assert_eq!(client.read(&mut [0]).await.expect("closed"), 0);
+        }
+    }
+
+    // A watch ends once its caller is refused, whether on the open watch or when
+    // it asks again after losing its route: it does not keep asking.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_watch_does_not_ask_again() {
+        for route_lost in [false, true] {
+            let (host, caller) = (Identity::from_secret([1; 32]), Identity::from_secret([2; 32]));
+            let session = Session { caller: caller.fingerprint(), pinned_host: host.fingerprint(), via: None };
+            let policy = MemoryTender::new(host.fingerprint());
+            policy.allow_browse(caller.fingerprint()).expect("host policy");
+            let serve = || Server::in_process(host.clone(), policy.clone()).expect("server");
+            let mut server = serve();
+            let client = SshTender::with_dial(server.dialer(), host.fingerprint(), vec![caller.clone()]).expect("client");
+            let mut watch = client.watch(&session).await.expect("watch");
+            assert!(watch.recv().await.expect("the list").is_empty());
+            if route_lost {
+                drop(server);
+                assert!(watch.recv().await.expect("route lost").is_empty());
+            }
+            policy.set_access(BTreeSet::new()).expect("host policy");
+            if route_lost {
+                server = serve();
+                client.replace_dial(server.dialer());
+            }
+            assert_eq!(timeout(RETRY_LONGEST, watch.recv()).await.expect("ends"), None, "route lost: {route_lost}");
         }
     }
 
