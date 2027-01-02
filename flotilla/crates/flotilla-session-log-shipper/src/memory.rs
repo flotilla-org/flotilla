@@ -12,12 +12,13 @@ use std::{
 };
 
 use flotilla_agent_connector::{MemoryKey, MemoryTree};
-use futures::TryStreamExt;
+use futures::{stream, StreamExt, TryStreamExt};
 use object_store::{Error, ObjectStore, PutMode, PutOptions, PutPayload};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    ahead::AT_ONCE,
     follow::{ListedKind, VesselFiles},
     read::ReadError,
     stream::{path as store_path, ShipError},
@@ -55,11 +56,11 @@ pub struct MemoryFile {
 /// harness home, each checked against its hash. A version that does not read back whole is that
 /// file's error, and does not stand for an older one.
 pub async fn newest_memory(store: &dyn ObjectStore, key: &MemoryKey) -> Result<BTreeMap<String, Result<MemoryFile, ReadError>>, ReadError> {
-    let mut newest = BTreeMap::new();
-    for (path, version) in newest_versions(store, key).await? {
-        newest.insert(path.clone(), fetch(store, key, &path, version).await);
-    }
-    Ok(newest)
+    let files = stream::iter(newest_versions(store, key).await?).map(|(path, version)| async move {
+        let file = fetch(store, key, &path, version).await;
+        (path, file)
+    });
+    Ok(files.buffered(AT_ONCE).collect().await)
 }
 
 async fn newest_versions(store: &dyn ObjectStore, key: &MemoryKey) -> Result<BTreeMap<String, u64>, ReadError> {
@@ -143,19 +144,19 @@ impl Memory {
     }
 
     async fn reload(&mut self) -> Result<(), ReadError> {
-        let mut known = BTreeMap::new();
-        for (path, version) in newest_versions(self.store.as_ref(), &self.key).await? {
-            let sha256 = match fetch(self.store.as_ref(), &self.key, &path, version).await {
+        let (store, key) = (self.store.as_ref(), &self.key);
+        let known = stream::iter(newest_versions(store, key).await?).map(|(path, version)| async move {
+            let sha256 = match fetch(store, key, &path, version).await {
                 Ok(file) => file.bytes.as_deref().map(sha256),
-                Err(ReadError::Store(error)) => return Err(error.into()),
+                Err(ReadError::Store(error)) => return Err(ReadError::Store(error)),
                 Err(error) => {
                     tracing::warn!(%error, "a memory file's newest version does not read; the file is shipped again");
                     None
                 }
             };
-            known.insert(path, Known { version, sha256 });
-        }
-        self.known = known;
+            Ok((path, Known { version, sha256 }))
+        });
+        self.known = known.buffered(AT_ONCE).try_collect().await?;
         Ok(())
     }
 
