@@ -118,9 +118,21 @@ impl Party {
     /// The party a supervision policy's address names: a person by `person:<name>`, else the
     /// role inbox a crew role address names.
     pub fn of_policy_address(address: &str) -> Result<Self, String> {
-        match flotilla_resources::person_name(address) {
-            Some(person) => Ok(Self::Named(person.to_owned())),
-            None => flotilla_resources::convoy::engine::role_inbox(address).map(Self::Inbox),
+        let inbox = flotilla_resources::SupervisionTarget::inbox(address)?;
+        Ok(match flotilla_resources::person_name(address) {
+            Some(person) => Self::Named(person.to_owned()),
+            None => Self::Inbox(inbox),
+        })
+    }
+
+    /// Who is sent a turn at the rung `address` names, whose agent is `role` of convoy `convoy`. An
+    /// address naming a convoy may name it by a role it holds, and its crew reads under its own name.
+    pub fn of_held_address(address: &str, convoy: &str, role: &str) -> Result<Self, String> {
+        match address.parse::<flotilla_address::RoleAddress>() {
+            Ok(flotilla_address::RoleAddress { project, convoy: Some(_), .. }) => {
+                Ok(Self::Seat { project, convoy: convoy.to_owned(), role: role.to_owned() })
+            }
+            _ => Self::of_policy_address(address),
         }
     }
 

@@ -1259,7 +1259,11 @@ impl TableSource {
                     let (mut rows, sequence) = table.rows()?;
                     if let Some(address) = address {
                         if !rows.iter().any(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) {
-                            rows.extend(table.subject(&address)?);
+                            // An ended convoy's row has its record's address; asked by its role's, it answers to that.
+                            rows.extend(table.subject(&address)?.map(|mut row| {
+                                row.insert(ADDRESS.to_owned(), json!(address.as_str()));
+                                row
+                            }));
                         }
                     }
                     Ok::<_, String>((rows, sequence))

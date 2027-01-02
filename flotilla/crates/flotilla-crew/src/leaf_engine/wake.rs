@@ -652,7 +652,13 @@ impl ReconcilerWake {
                 underivable.push(error);
                 BTreeMap::new()
             });
-            underivable.dedup();
+            // A rule that cannot be derived costs this convoy's own rules alone.
+            let deliveries = instantiate_turn_delivery(convoy, &observed_change_requests, &forges).unwrap_or_else(|error| {
+                underivable.push(error);
+                Vec::new()
+            });
+            let mut said = HashSet::new();
+            underivable.retain(|why| said.insert(why.clone()));
             if !underivable.is_empty() {
                 let created_at = convoy.launch.admitted_at;
                 desired.push(LeafSubscriptionRow {
@@ -850,7 +856,7 @@ impl ReconcilerWake {
                         }
                     }
                 }
-                for delivery in instantiate_turn_delivery(convoy, &observed_change_requests, &forges)? {
+                for delivery in deliveries {
                     let eligible = is_active_change_request_probe(convoy, &delivery.rule, &delivery.leaf, &forges);
                     let changed =
                         self.subscriptions.inner.decisions.changed(format!("{namespace}/{}/{}", convoy.name(), delivery.source), eligible);
@@ -916,11 +922,22 @@ impl ReconcilerWake {
             let exit = instantiate_exit(convoy, &forges);
             let mut settlement_makers = Vec::new();
             // The launch's vessel records, whose ends discharge an unread checkout.
-            let mut launch_vessels = {
+            let launch_vessels: Result<_, String> = {
                 let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), convoy.name().to_owned());
                 tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
                     .await
-                    .map_err(|error| format!("vessel readings: {error}"))??
+                    .map_err(|error| format!("vessel readings: {error}"))?
+            };
+            let mut launch_vessels = match launch_vessels {
+                Ok(vessels) => vessels,
+                // One that does not read costs this convoy's rows alone: its next entry builds them.
+                Err(error) => match refused_by(lifecycle_reads, &record_codes(lifecycle_reads, &[RecordSet::Vessels]), &error) {
+                    Some(_) => {
+                        tracing::warn!(convoy = %convoy.name(), %error, "its landing is not followed while a vessel of it does not read");
+                        continue;
+                    }
+                    None => return Err(error),
+                },
             };
             launch_vessels.retain(|launch| launch.convoy_home == convoy.launch.home);
             // Use the same evaluator as the controller. Reuse the child
@@ -1009,7 +1026,7 @@ impl ReconcilerWake {
                     }
                 }
             }
-            for delivery in instantiate_turn_delivery(convoy, &observed_change_requests, &forges)? {
+            for delivery in deliveries {
                 // A merged PR cannot reopen a crew that already claimed settlement.
                 if is_merged_settlement_probe(&delivery.leaf) {
                     continue;

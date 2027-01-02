@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_address::{RoleAddress, RoleAddressError};
 use flotilla_resources::{convoy_reads::ConvoyRead, crew_sessions::CrewSession, lifecycle_reads::LifecycleReads};
 use serde::{Deserialize, Serialize};
 
@@ -170,10 +171,13 @@ fn topic_candidates_from_declarations(
 }
 
 fn session_has_address(session: &CrewSession, project: &str, address: &str) -> bool {
-    matches!(flotilla_resources::parse_crew_role_address(address), Some((p, convoy, vessel, role))
-        if p == project
-        && session.convoy() == Some(convoy.as_str())
-        && session.seats(vessel, role))
+    let named = address.parse::<RoleAddress>();
+    named.is_ok_and(|named| {
+        named.project == project
+            && session.convoy().is_some_and(|convoy| flotilla_resources::names_convoy(address, convoy))
+            && named.vessel.is_none_or(|vessel| session.work() == Some(vessel.as_str()))
+            && session.role() == named.role
+    })
 }
 
 /// The address book of the crew member at `own_address`, from the convoys and definitions held now.
@@ -183,8 +187,11 @@ pub async fn crew_address_book(
     namespace: &str,
     own_address: &str,
 ) -> Result<CrewAddressBook, ResourceError> {
-    let project = own_address.split('/').next().unwrap_or_default();
-    CrewAddressBooks::load(reads, cascade, namespace, project).await?.of(own_address)
+    CrewAddressBooks::load(reads, cascade, namespace, &crew_address(own_address)?.project).await?.of(own_address)
+}
+
+fn crew_address(address: &str) -> Result<RoleAddress, ResourceError> {
+    address.parse().map_err(|error: RoleAddressError| ResourceError::invalid(error.to_string()))
 }
 
 /// What the address books of one project's crews are read from, read once for all of a launch's: the
@@ -217,9 +224,8 @@ fn address_book(
     declarations: &CascadeDeclarations,
     own_address: &str,
 ) -> Result<CrewAddressBook, ResourceError> {
-    crate::validate_message_address(own_address)?;
-    let parts: Vec<_> = own_address.split('/').collect();
-    let project = parts.first().copied().ok_or_else(|| ResourceError::invalid("crew address requires a Project"))?;
+    let own = crew_address(own_address)?;
+    let project = own.project.as_str();
     let supervision = topic_candidates_from_declarations(
         TopicRouting::builder().project(project).topic("supervision").sender(own_address).reach(TopicReach::Ancestors).build(),
         ReceiverPresence::Current(receivers),
@@ -232,9 +238,7 @@ fn address_book(
     let subtree = if let Some(object) = projects.iter().find(|object| object.metadata.name == project) {
         let cascade = declarations.resolve(project, &object.spec)?;
         hierarchy.fleet() == Some(project)
-            || parts.last().is_some_and(|role| {
-                cascade.roles.get(*role).is_some_and(|role| role.subscriptions.iter().flatten().any(|subscription| subscription.subtree))
-            })
+            || cascade.roles.get(&own.role).is_some_and(|role| role.subscriptions.iter().flatten().any(|subscription| subscription.subtree))
     } else {
         false
     };
@@ -247,7 +251,7 @@ fn address_book(
         if !visible_projects.contains(candidate_project) || convoy.is_over() {
             continue;
         }
-        if !subtree && parts.len() == 4 && parts[1] != convoy.name() {
+        if !subtree && own.convoy.is_some() && !flotilla_resources::names_convoy(own_address, convoy.name()) {
             continue;
         }
         for (vessel, crew) in &convoy.crew {
@@ -352,51 +356,62 @@ async fn admit_charter_notifications(
     // Nothing is admitted before the fleet is designated.
     let Some(sender) = inbox.sender().await? else { return Ok(()) };
     let mut cascades = BTreeMap::new();
+    let mut untold = Vec::new();
     for holder in sessions {
-        let Some(vessel) = holder.holder().filter(|_| holder.here() && holder.is_agent()) else { continue };
-        let convoy = convoys.iter().find(|convoy| convoy.name() == vessel.convoy);
-        let Some(project) = convoy.map(|convoy| &convoy.launch.project) else { continue };
-        let role = holder.role().to_owned();
-        let (project_name, receiver) =
-            (project.clone(), flotilla_resources::crew_role_address(project, &vessel.convoy, vessel.work(), &role));
-        let Some(project) = projects.iter().find(|project| project.metadata.name == project_name) else { continue };
-        let Some(revision) = flotilla_resources::role_cascade::project_charter_revision(project) else { continue };
-        // Its brief was rendered from its convoy's frozen workflow cascade.
-        let briefed = convoy.and_then(|convoy| convoy.workflow().cascade.as_ref()).and_then(|cascade| cascade.charter_commit.as_ref());
-        if briefed == Some(&revision) {
-            continue;
+        let notified = async {
+            let Some(vessel) = holder.holder().filter(|_| holder.here() && holder.is_agent()) else { return Ok(()) };
+            let convoy = convoys.iter().find(|convoy| convoy.name() == vessel.convoy);
+            let Some(project) = convoy.map(|convoy| &convoy.launch.project) else { return Ok(()) };
+            let role = holder.role().to_owned();
+            let (project_name, receiver) =
+                (project.clone(), flotilla_resources::crew_role_address(project, &vessel.convoy, vessel.work(), &role));
+            let Some(project) = projects.iter().find(|project| project.metadata.name == project_name) else { return Ok(()) };
+            let Some(revision) = flotilla_resources::role_cascade::project_charter_revision(project) else { return Ok(()) };
+            // Its brief was rendered from its convoy's frozen workflow cascade.
+            let briefed = convoy.and_then(|convoy| convoy.workflow().cascade.as_ref()).and_then(|cascade| cascade.charter_commit.as_ref());
+            if briefed == Some(&revision) {
+                return Ok(());
+            }
+            let receiver_inbox = flotilla_resources::convoy::engine::role_inbox(&receiver).map_err(ResourceError::invalid)?;
+            let name = charter_notice_name(&receiver_inbox, &sender, &revision);
+            if inbox.existing(&receiver_inbox, &name).await? {
+                return Ok(());
+            }
+            if !cascades.contains_key(&project_name) {
+                let cascade = sources.cascade(namespace, &project_name, &project.spec).await?;
+                cascades.insert(project_name.clone(), cascade);
+            }
+            let cascade = cascades.get(&project_name).expect("loaded Project cascade");
+            let subject = IntentReference::subject(
+                flotilla_address::Address::project(&project_name).map_err(|error| ResourceError::invalid(error.to_string()))?,
+                flotilla_address::Revision::new(revision.clone()).map_err(|error| ResourceError::invalid(error.to_string()))?,
+            );
+            let rendered = renderer
+                .render(
+                    CharterBriefInput::builder()
+                        .project(project)
+                        .maybe_convoy(convoy.map(Arc::as_ref))
+                        .holder(holder)
+                        .role(&role)
+                        .revision(&revision)
+                        .cascade(cascade)
+                        .build(),
+                )
+                .await?;
+            let body = format!("Project charter updated: charter@{revision}\n\n{rendered}");
+            let mut intent = Intent::new(sender.clone(), receiver_inbox, MessageRelation::System, body);
+            intent.references = vec![subject];
+            intent.expectation = IntentExpectation::Nothing;
+            inbox.admit(&name, &intent).await?;
+            Ok::<(), ResourceError>(())
+        };
+        // One crew's record never keeps the others from being told.
+        if let Err(error) = notified.await {
+            untold.push(format!("{}: {error}", holder.name()));
         }
-        let receiver_inbox = flotilla_resources::convoy::engine::role_inbox(&receiver).map_err(ResourceError::invalid)?;
-        let name = charter_notice_name(&receiver_inbox, &sender, &revision);
-        if inbox.existing(&receiver_inbox, &name).await? {
-            continue;
-        }
-        if !cascades.contains_key(&project_name) {
-            let cascade = sources.cascade(namespace, &project_name, &project.spec).await?;
-            cascades.insert(project_name.clone(), cascade);
-        }
-        let cascade = cascades.get(&project_name).expect("loaded Project cascade");
-        let subject = IntentReference::subject(
-            flotilla_address::Address::project(&project_name).map_err(|error| ResourceError::invalid(error.to_string()))?,
-            flotilla_address::Revision::new(revision.clone()).map_err(|error| ResourceError::invalid(error.to_string()))?,
-        );
-        let rendered = renderer
-            .render(
-                CharterBriefInput::builder()
-                    .project(project)
-                    .maybe_convoy(convoy.map(Arc::as_ref))
-                    .holder(holder)
-                    .role(&role)
-                    .revision(&revision)
-                    .cascade(cascade)
-                    .build(),
-            )
-            .await?;
-        let body = format!("Project charter updated: charter@{revision}\n\n{rendered}");
-        let mut intent = Intent::new(sender.clone(), receiver_inbox, MessageRelation::System, body);
-        intent.references = vec![subject];
-        intent.expectation = IntentExpectation::Nothing;
-        inbox.admit(&name, &intent).await?;
     }
-    Ok(())
+    match untold.is_empty() {
+        true => Ok(()),
+        false => Err(ResourceError::other(untold.join("; "))),
+    }
 }

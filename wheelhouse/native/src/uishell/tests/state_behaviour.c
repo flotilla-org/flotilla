@@ -3147,7 +3147,7 @@ entry_point(CmdLine *cmdline)
     ctx = wh_view_context_from_view(scratch.arena, pair_address, pair_renderer, 0, r2f32p(0, 0, 640, 384));
     StateCheck((ctx.status & WH_SlotStatus_Waiting) && ctx.wait == WH_SlotWait_Unavailable);
     WH_SlotPlaceholder words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &ctx);
-    StateCheck(str8_match(words.title, str8_lit("This terminal can't attach yet"), 0));
+    StateCheck(str8_match(words.title, str8_lit("This isn't ready yet"), 0));
     // When the core names why it waits, the placeholder says that instead; with
     // no reason the words above stand.
     uishell_store_set_setting(pair, str8_lit("wait_title"), str8_lit("This host doesn't trust this machine"));
@@ -3158,7 +3158,7 @@ entry_point(CmdLine *cmdline)
     uishell_store_drop_setting(pair, str8_lit("wait_title"));
     uishell_store_drop_setting(pair, str8_lit("wait_detail"));
     words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &ctx);
-    StateCheck(str8_match(words.title, str8_lit("This terminal can't attach yet"), 0));
+    StateCheck(str8_match(words.title, str8_lit("This isn't ready yet"), 0));
     // Each wait has its own words; a failed one says how to recover.
     WH_ViewContext waited = ctx;
     waited.wait = WH_SlotWait_Held;
@@ -3234,7 +3234,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(state_slot_plan(state, bare, str8_lit("primary"), primary, 0) == WHEELHOUSE_CONTENT_UNAVAILABLE);
     ctx = wh_view_context_from_view(scratch.arena, address, renderer, 0, rect);
     StateCheck((ctx.status & WH_SlotStatus_Waiting) && ctx.wait == WH_SlotWait_Unavailable);
-    StateCheck(str8_match(wh_slot_placeholder_from_ctx(scratch.arena, renderer, &ctx).title, str8_lit("This terminal can't attach yet"), 0));
+    StateCheck(str8_match(wh_slot_placeholder_from_ctx(scratch.arena, renderer, &ctx).title, str8_lit("This isn't ready yet"), 0));
     state_bare = StateBare_Recipe;
     state_producer(state);
     state_frame(ws);

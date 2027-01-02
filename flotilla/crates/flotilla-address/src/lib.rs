@@ -19,6 +19,7 @@
 //! - Normalisation happens only in the constructors: a forge is named by its
 //!   id, a repository takes its [`ForgeKind`]'s case, and numbers are refused
 //!   with a sign or leading zero.
+//! - A crew role in either spelling is read by [`RoleAddress`] alone.
 //! - [`record_name`] is the only join from an address to a stored record.
 //! - A [`Reference`] is an address plus a [`Revision`]; a [`Condition`] and a
 //!   [`Template`] compare an addressed field with a literal.
@@ -38,6 +39,7 @@ mod lenient;
 mod record;
 mod reference;
 mod respell;
+mod role;
 #[cfg(test)]
 mod tests;
 
@@ -53,6 +55,7 @@ pub use record::{message_record_name, record_name};
 pub use reference::{Reference, Revision};
 pub use respell::respell;
 pub use rigging_address::encode;
+pub use role::{convoy_segment, RoleAddress, RoleAddressError};
 
 /// Why text did not parse or a value was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]

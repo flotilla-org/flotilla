@@ -105,7 +105,7 @@ fn a_subject_without_a_page_says_why() {
     };
     let text = |value: &str| serde_json::json!({"value": {"type": "text", "value": value}});
     let entity = reference("issue", "forge:lab/repo:org%2Fb/issue:7");
-    let why = "No page to open for org/b#7: flotilla gives no address for it. Is its Forge, lab, declared?";
+    let why = "No page to open for org/b#7: flotilla declares no GitHub or Forgejo Forge named \"lab\"";
     let says_why = |sidebar: &mut Sidebar| {
         assert!(!sidebar.offers(&entity).has_link);
         assert_eq!(sidebar.dispatch(Action::Activate { entity: entity.clone() }).unwrap(), [HostEffect::Say { text: why.into() }]);

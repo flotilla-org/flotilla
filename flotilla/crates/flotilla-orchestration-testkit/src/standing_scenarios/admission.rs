@@ -396,7 +396,7 @@ pub async fn an_abandoned_role_stays_ended_until_its_entry_changes() {
     let abandoned = generation(&daemon, &first_ref);
     assert_eq!(abandoned.launch.launch, first.launch.launch);
     assert_eq!(abandoned.phase, ConvoyPhase::Abandoned);
-    assert_eq!(abandoned.message(), Some("operator requested replacement"));
+    assert_eq!(abandoned.message().as_deref(), Some("operator requested replacement"));
     assert_eq!(abandoned.launch.admission.as_ref().expect("started").workflow_template, Some(workflow_snapshot_ref));
     assert!(open_generation(&daemon).launch.launch > first.launch.launch);
 }

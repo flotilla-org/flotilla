@@ -2012,16 +2012,15 @@ async fn the_listing_names_each_kind_once() {
     assert_eq!(call(&router, "/tables/accessdeliveries", false).await.status(), StatusCode::NOT_FOUND);
 }
 
-// #4707: the `change_request` and `issue` tables derive a web URL on read: the root of the
-// Forge the row's address names, as this home reads it, then the forge kind's path. A forge with no
+// #4707: the `change_request` table derives a change request's web URL on read: the root of the
+// Forge its address names, as this home reads it, then the forge kind's path. A forge with no
 // Forge declared, public GitHub's included, gives a null cell, never a guess.
 #[tokio::test(start_paused = true)]
-async fn a_change_requests_or_issues_url_is_its_forges_root_and_the_kinds_path() {
+async fn a_change_requests_url_is_its_forges_root_and_the_kinds_path() {
     use flotilla_provisioning::engine::{definitions::EngineDefinitions, observations::EngineObservations};
     use flotilla_provisioning_testkit::other_home::OtherHome;
     use flotilla_resources::{
-        address::record_name, engine_records::KindRecords, ChangeRequest, ChangeRequestSpec, Forge, ForgeKind, ForgeSpec, Issue,
-        IssueSpec,
+        address::record_name, engine_records::KindRecords, ChangeRequest, ChangeRequestSpec, Forge, ForgeKind, ForgeSpec,
     };
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(
@@ -2051,7 +2050,7 @@ async fn a_change_requests_or_issues_url_is_its_forges_root_and_the_kinds_path()
     beta.replicate_to(&service);
     let reads = surface_in("test");
     serve(&reads, Arc::new(EngineObservations::open(Arc::clone(&service), paused_clock()).unwrap()));
-    let (change_requests, issues) = (reads.listed::<ChangeRequest>(), reads.listed::<Issue>());
+    let change_requests = reads.listed::<ChangeRequest>();
     for (service, number) in [("lab", 1), ("github.com", 2), ("undeclared", 3)] {
         let spec = ChangeRequestSpec::builder()
             .service(service.into())
@@ -2061,35 +2060,24 @@ async fn a_change_requests_or_issues_url_is_its_forges_root_and_the_kinds_path()
             .build();
         let name = record_name(&spec.address(&[]).unwrap()).unwrap();
         change_requests.create("test", &InputMeta::builder().name(name).build(), spec).await.unwrap();
-        let spec = IssueSpec::builder()
-            .service(service.into())
-            .scope("team/repo".into())
-            .number(number)
-            .observing_authority("home".into())
-            .build();
-        let name = record_name(&spec.address(&[]).unwrap()).unwrap();
-        issues.create("test", &InputMeta::builder().name(name).build(), spec).await.unwrap();
     }
     let router = router(reads, &EngineStore { service, _directory: directory });
-    for (table, on_lab, on_github) in [("change_request", "pulls", "pull"), ("issue", "issues", "issues")] {
-        let rows = messages(&router, &format!("/tables/{table}/rows"), false).await;
-        let urls: BTreeMap<u64, serde_json::Value> = rows
-            .iter()
-            .filter_map(|message| match message {
-                Message::Rows { rows, .. } => Some(rows),
-                _ => None,
-            })
-            .flatten()
-            .map(|row| (row["number"].as_u64().unwrap(), row["web_url"].clone()))
-            .collect();
-        assert_eq!(
-            urls,
-            BTreeMap::from([
-                (1, json!(format!("https://lab.example/lab/team/repo/{on_lab}/1"))),
-                (2, json!(format!("https://github.com/team/repo/{on_github}/2"))),
-                (3, serde_json::Value::Null),
-            ]),
-            "{table}"
-        );
-    }
+    let rows = messages(&router, "/tables/change_request/rows", false).await;
+    let urls: BTreeMap<u64, serde_json::Value> = rows
+        .iter()
+        .filter_map(|message| match message {
+            Message::Rows { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten()
+        .map(|row| (row["number"].as_u64().unwrap(), row["web_url"].clone()))
+        .collect();
+    assert_eq!(
+        urls,
+        BTreeMap::from([
+            (1, json!("https://lab.example/lab/team/repo/pulls/1")),
+            (2, json!("https://github.com/team/repo/pull/2")),
+            (3, serde_json::Value::Null),
+        ])
+    );
 }

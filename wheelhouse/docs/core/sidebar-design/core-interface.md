@@ -76,9 +76,9 @@ inspect effect. The host decides how to show that information.
 
 Subject activation returns `HostEffect::OpenUrl`; `Action::CopySubjectUrl`
 returns `HostEffect::CopyUrl`. `Sidebar::subject_url` is the subject's
-`subject.web_url`, which the tables provider takes from the `web_url` of its
-`change_request` or `issue` row: flotilla derives that from the Forge's own
-record as the row is read. Only an HTTP(S) address counts. A change request or
+`subject.web_url`, which the tables provider derives from flotilla's `forge`
+table: the `https_url` of the Forge its address names, then that forge kind's
+path for it. Only an HTTP(S) address counts. A change request or
 issue without one offers no link; activating it returns `HostEffect::Say` with
 the reason, and copying is refused with it. Open/copy effects need no completion.
 

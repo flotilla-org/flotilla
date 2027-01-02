@@ -474,7 +474,10 @@ fn a_views_button_is_named_takes_the_keyboards_focus_and_clicks() {
     unsafe { Parts::read(&view) }.unwrap().write_id(VIEW, &mut expected).unwrap();
     assert_eq!(focus.parent().unwrap().data().author_id(), Some(expected.as_str()));
     expected.push_str("/button/copy-message/2a");
-    assert_eq!((focus.role(), focus.label().as_deref(), focus.data().author_id()), (Role::Button, Some("Copy message"), Some(expected.as_str())));
+    assert_eq!(
+        (focus.role(), focus.label().as_deref(), focus.data().author_id()),
+        (Role::Button, Some("Copy message"), Some(expected.as_str()))
+    );
     let route = model.route(NodeId(node_id(expected.as_bytes())), Action::Click);
     assert!(matches!(route, Some(Route::PressButton { button }) if button.row == "copy-message/2a"));
 }

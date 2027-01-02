@@ -63,7 +63,9 @@ fn automation_ids_read_back_as_what_their_parts_name(tc: TestCase) {
         PLACEMENT_VIEW if keyless => None,
         PLACEMENT_VIEW => owner.map(|owner| ViewAddress { owner, key: key.clone(), previous }.automation_id()),
         PLACEMENT_BUTTON if keyless => None,
-        PLACEMENT_BUTTON => owner.map(|owner| format!("{}/button/{row}", ViewAddress { owner, key: key.clone(), previous }.automation_id())),
+        PLACEMENT_BUTTON => {
+            owner.map(|owner| format!("{}/button/{row}", ViewAddress { owner, key: key.clone(), previous }.automation_id()))
+        }
         PLACEMENT_TAB if keyless => None,
         PLACEMENT_TAB => owner.map(|owner| format!("{}/tab", ViewAddress { owner, key: key.clone(), previous }.automation_id())),
         PLACEMENT_SECTION | PLACEMENT_ROW | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK | PLACEMENT_STRIP_ENTRY if keyless => None,

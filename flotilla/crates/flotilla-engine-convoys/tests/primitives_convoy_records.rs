@@ -518,7 +518,7 @@ async fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
     assert_eq!(read.phase, ConvoyPhase::Ended);
     assert!(read.is_over());
     assert_eq!((read.disposition(), read.finished_at()), (None, None), "how and when it ended are not held here");
-    assert_eq!(read.message(), Some(ConvoyRecord::END_NOT_HELD));
+    assert_eq!(read.message().as_deref(), Some(ConvoyRecord::END_NOT_HELD));
 }
 
 // Behaviour: a crew that hands its work to a crew it fans out reads as handed back, under its old

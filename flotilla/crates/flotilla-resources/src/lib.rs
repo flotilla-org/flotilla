@@ -213,7 +213,7 @@ pub use host::{
     AMBIENT_CLAUDE_CREDENTIAL_SCOPE, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE,
     DRYDOCKD_CONDITION_PREFIX, ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, FLEET_PEOPLE_CONDITION_TYPE,
     HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX,
-    SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    RESTART_BUDGET_EXHAUSTED, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 pub use issue::{Issue, IssueSpec, IssueStatus, ObservedIssueState};
 pub use labels::{
@@ -233,9 +233,8 @@ pub use message::{
     MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, REPLY_KIND, STALL_KIND,
 };
 pub use message_inbox::{
-    charter_person, convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
-    parse_crew_role_address, parse_topic_address, person_name, qualify_message_address, validate_message_address, MessageAddressContext,
-    OPERATOR_ROLE, ROLE_ADDRESS_ANNOTATION,
+    charter_person, convoy_crew_seats, convoy_seat_turns, crew_convoy_prefix, crew_role_address, names_convoy, parse_topic_address,
+    person_name, qualify_message_address, validate_message_address, MessageAddressContext, OPERATOR_ROLE, ROLE_ADDRESS_ANNOTATION,
 };
 pub use placement::{DockerImagePullPolicy, PlacementImageSource, DOCKER_POLICY_NAME_PREFIX};
 pub use platform::Platform;
@@ -282,11 +281,11 @@ pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, W
 pub use workflow_template::{
     builtin_workflow_templates, conversation_workflow_spec, implement_review_workflow_spec, interactive_single_workflow_spec,
     leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, resolve_inputs, single_agent_shepherd_workflow_spec,
-    single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit,
-    CompletionCondition, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InputRefusal, InputType, InterpolationField,
-    InterpolationLocation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable, SupervisionTarget, TemplatePromise,
-    TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowStart, WorkflowTemplate, WorkflowTemplateSpec,
-    CONVERSATION_WORKFLOW, TASK_WORKFLOW,
+    single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, validate_structure, AllocationDecision,
+    ArtifactSubjectBinding, ClaimExit, CompletionCondition, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InputRefusal,
+    InputType, InterpolationField, InterpolationLocation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable,
+    SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowStart,
+    WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

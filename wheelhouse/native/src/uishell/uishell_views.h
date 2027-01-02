@@ -90,6 +90,8 @@ struct UIShell_PickerViewState
   B32 copied;
   // It stands among other Views, and not for a workspace of its own.
   B32 beside;
+  // It holds a failed start's choices, to change.
+  B32 filled;
 };
 
 // What is typed in the connecting screen (uishell_connect.c).

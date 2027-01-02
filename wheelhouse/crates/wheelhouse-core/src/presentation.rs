@@ -1023,8 +1023,8 @@ fn repository_prefixes(entities: &[Rc<EvaluatedPlacement>]) -> FastHashMap<Strin
 
 /// A subject's repository, as `owner/name` or however its forge names it.
 pub const KEY_SUBJECT_REPOSITORY: &str = "subject.repository";
-/// A change request's or issue's page on its forge, as flotilla derives it
-/// from the Forge's own record.
+/// A change request's or issue's page, under the address flotilla's record of
+/// its Forge gives.
 pub const KEY_SUBJECT_WEB_URL: &str = "subject.web_url";
 /// A change request's or issue's number in its repository.
 /// Where a convoy's record lives, and what names it there: the verbs that
@@ -1034,6 +1034,9 @@ pub const KEY_CONVOY_NAME: &str = "flotilla.convoy.name";
 pub const KEY_CONVOY_PROJECT_REF: &str = "flotilla.convoy.project_ref";
 /// What flotilla says of a convoy's phase: of a failed one, why.
 pub const KEY_CONVOY_MESSAGE: &str = "flotilla.convoy.message";
+/// How ready a convoy's sandbox is, and the machine it is on.
+pub const KEY_CONVOY_READINESS: &str = "flotilla.convoy.readiness";
+pub const KEY_CONVOY_HOST: &str = "flotilla.convoy.host";
 /// How `flotilla` names the daemon a subject was read from, as the arguments
 /// that go before its subcommand: a command about a row goes to the row's own
 /// fleet, whatever others this machine can use.

@@ -1,5 +1,7 @@
-//! Resolve field overrides for saved presentations. See docs/design/overview-acceptance.md.
+//! What an overview document's levels and items take from their Profiles.
+//! docs/design/overview-acceptance.md.
 use super::document::{Arrangement, Document};
+use crate::profiles::{Ladder, Resolution, Setting};
 use binnacle_core::{Key, Value as Fact};
 use binnacle_group::items::{GroupBy, Missing, Several};
 
@@ -12,31 +14,6 @@ pub struct Catalog {
     pub defs: Value,
     pub defaults: Value,
     pub order: BTreeMap<String, Vec<String>>,
-}
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Setting {
-    #[serde(default)]
-    pub profile: Option<String>,
-    #[serde(default)]
-    pub edits: BTreeMap<String, Value>,
-}
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Resolution {
-    pub values: BTreeMap<String, Value>,
-    pub from: BTreeMap<String, String>,
-}
-impl Resolution {
-    pub fn text(&self, key: &str) -> Option<&str> {
-        self.values.get(key)?.as_str()
-    }
-    fn apply(&mut self, fields: &Value, source: &str) {
-        if let Some(fields) = fields.as_object() {
-            for (k, v) in fields {
-                self.values.insert(k.clone(), v.clone());
-                self.from.insert(k.clone(), source.to_owned());
-            }
-        }
-    }
 }
 impl Catalog {
     pub(super) fn group_by<F>(&self, level: &Level<F>, (name, field): (&str, Key)) -> GroupBy {
@@ -67,18 +44,7 @@ impl Catalog {
         }
     }
     pub fn names(&self, target: &str, kind: &str) -> Vec<String> {
-        let table = self.table(target, kind);
-        let mut names = vec![];
-        for scope in ["built-in", "shared", "user"] {
-            if let Some(map) = table[scope].as_object() {
-                for name in map.keys() {
-                    if !names.contains(name) {
-                        names.push(name.clone());
-                    }
-                }
-            }
-        }
-        names
+        Ladder { tables: &[self.table(target, kind)], ..Ladder::default() }.names()
     }
     /// Preserve other renderers' definitions on disk. Offer only layouts this
     /// editor can reopen, using the same scope precedence as the document.
@@ -93,34 +59,9 @@ impl Catalog {
     }
 
     pub fn resolve(&self, target: &str, kind: &str, area: &Setting, instance: &Setting) -> Resolution {
-        let table = self.table(target, kind);
-        let mut out = Resolution::default();
-        for rung in ["built-in", "source", "shared", "area", "instance"] {
-            let defaults = &self.defaults[target][rung];
-            let explicit = match rung {
-                "area" => Some(area),
-                "instance" => Some(instance),
-                _ => None,
-            };
-            let name = explicit.and_then(|s| s.profile.as_deref()).or_else(|| defaults["profile"].as_str());
-            if let Some(name) = name {
-                for scope in ["user", "shared", "built-in"] {
-                    if let Some(fields) = table[scope].get(name) {
-                        out.apply(fields, &format!("{rung} / {name} ({scope})"));
-                        break;
-                    }
-                }
-            }
-            if let Some(s) = explicit {
-                for (key, value) in &s.edits {
-                    out.values.insert(key.clone(), value.clone());
-                    out.from.insert(key.clone(), format!("{rung} edit"));
-                }
-            } else {
-                out.apply(&defaults["edits"], &format!("{rung} setting"))
-            }
-        }
-        out
+        let tables = &[self.table(target, kind)];
+        let defaults = Some(&self.defaults[target]);
+        Ladder { tables, defaults, area: Some(area), instance: Some(instance), ..Ladder::default() }.resolve()
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

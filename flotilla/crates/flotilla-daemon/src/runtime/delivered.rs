@@ -6,10 +6,11 @@
 use std::collections::BTreeMap;
 
 use conversation_events::{Event, Origin, OriginKind, Role, TextMessageContent, TextMessageEnd, TextMessageStart};
+use flotilla_address::RoleAddress;
 use flotilla_agent::adapter::is_delivered_brief;
 use flotilla_agent_connector::Translate;
 use flotilla_messaging::{read_turn, Expects, Framed, FramedSender, Part, TurnText};
-use flotilla_resources::{parse_crew_role_address, TerminalBrief};
+use flotilla_resources::TerminalBrief;
 
 /// A reading whose delivered Messages say who sent them.
 pub(super) struct Delivered {
@@ -125,8 +126,10 @@ fn origin(framed: &Framed) -> Origin {
         FramedSender::Flotilla { rule } => (OriginKind::Orchestrator, Some("flotilla".to_owned()), None, Some(rule.clone())),
         FramedSender::Session(address) => {
             let kind = if matches!(framed.relation, Supervisor | System) { OriginKind::Orchestrator } else { OriginKind::Peer };
-            let role = address.rsplit('/').next().unwrap_or(address);
-            (kind, Some(role.to_owned()), Some(address.clone()), None)
+            // One of the reader's own convoy is shortened to its vessel and role, as framed.
+            let named = address.parse::<RoleAddress>();
+            let role = named.map_or_else(|_| address.rsplit('/').next().unwrap_or(address).to_owned(), |named| named.role);
+            (kind, Some(role), Some(address.clone()), None)
         }
     };
     let expects = match framed.expects {
@@ -143,7 +146,7 @@ fn origin(framed: &Framed) -> Origin {
 /// The convoy of the crew `event`'s message is from, where that is another than the reader's.
 pub(super) fn other_convoy(event: &Event) -> Option<String> {
     let Event::TextMessageStart(TextMessageStart { origin: Some(origin), .. }) = event else { return None };
-    parse_crew_role_address(origin.fields.get("address")?.as_str()?).map(|(_, convoy, ..)| convoy)
+    origin.fields.get("address")?.as_str()?.parse::<RoleAddress>().ok()?.convoy
 }
 
 /// Says that the crew `event`'s message is from is of the convoy `called`: `reviewer of Fix the parser`.

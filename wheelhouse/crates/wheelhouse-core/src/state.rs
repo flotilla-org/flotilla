@@ -219,7 +219,10 @@ const KIND_PROJECT: &str = "project";
 pub(crate) const KIND_CONVOY: &str = "convoy";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
-use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_WEB_URL};
+use crate::presentation::{
+    KEY_CONVOY_HOME, KEY_CONVOY_HOST, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_CONVOY_READINESS,
+    KEY_FLOTILLA_DAEMON, KEY_SUBJECT_WEB_URL,
+};
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
 // Opener-owned identity must outrank observational discovery such as cwd-derived associations.
@@ -889,9 +892,9 @@ fn graft(node: &Rc<EvaluatedPlacement>, path: &[usize], orphans: &[Rc<EvaluatedP
 }
 
 /// `card` with the finished crews below it moved to one group at its end
-/// (sidebar-rules.md, decision 15), or none if it has none to move. The one
-/// `in_place` stays where it is.
-fn group_finished(card: &Rc<EvaluatedPlacement>, in_place: Option<&EntityRef>) -> Option<Rc<EvaluatedPlacement>> {
+/// (sidebar-rules.md, decision 15), or none if it has none to move. Those
+/// `in_place` stay where they are.
+fn group_finished(card: &Rc<EvaluatedPlacement>, in_place: &dyn Fn(&EntityRef) -> bool) -> Option<Rc<EvaluatedPlacement>> {
     let label = card.annotation.finished_group.clone()?;
     let key = PlacementKey::Finished { parent: card.entity.clone() };
     let mut finished = vec![];
@@ -923,7 +926,7 @@ fn group_finished(card: &Rc<EvaluatedPlacement>, in_place: Option<&EntityRef>) -
 /// under one takes its place. A finished crew's reference elsewhere goes.
 fn without_finished(
     nodes: &[Rc<EvaluatedPlacement>],
-    in_place: Option<&EntityRef>,
+    in_place: &dyn Fn(&EntityRef) -> bool,
     group: &PlacementKey,
     finished: &mut Vec<Rc<EvaluatedPlacement>>,
 ) -> Option<Vec<Rc<EvaluatedPlacement>>> {
@@ -933,7 +936,7 @@ fn without_finished(
         let at = finished.len();
         let below = without_finished(&node.children, in_place, group, finished);
         moved |= below.is_some();
-        if !node.annotation.finished || in_place == Some(&node.entity) {
+        if !node.annotation.finished || in_place(&node.entity) {
             left.push(match below {
                 Some(children) => Rc::new(EvaluatedPlacement { children, ..(**node).clone() }),
                 None => node.clone(),
@@ -1027,6 +1030,19 @@ struct CatalogEntity {
     facts: Rc<ResolvedFacts>,
 }
 
+/// How far a convoy has got.
+pub(crate) struct CrewStanding {
+    /// A provider names it now.
+    pub named: bool,
+    /// None too for one taken as ended whose provider has yet to answer how.
+    pub outcome: Option<Outcome>,
+    pub why: Option<String>,
+    pub readiness: Option<String>,
+    pub host: Option<String>,
+    /// An agent of its runs.
+    pub running: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubjectLifecycle {
     Unknown,
@@ -1039,7 +1055,7 @@ const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "r
 
 impl Outcome {
     /// How a crew in `state` ended or failed, if that is one it does either
-    /// in: `Finished` where it doesn't say.
+    /// in: `Unsaid` where it only says that it ended.
     pub fn of(state: &str) -> Option<Outcome> {
         let said = |outcome: &str| state.eq_ignore_ascii_case(outcome);
         if said("landed") {
@@ -1048,14 +1064,16 @@ impl Outcome {
             Some(Outcome::Abandoned)
         } else if said("failed") {
             Some(Outcome::Failed)
+        } else if said("cancelled") {
+            Some(Outcome::Finished)
         } else {
-            ENDED_STATES.iter().any(|state| said(state)).then_some(Outcome::Finished)
+            ENDED_STATES.iter().any(|state| said(state)).then_some(Outcome::Unsaid)
         }
     }
 }
 
 /// How the crew `facts` are of ended or failed, if it is a crew that has:
-/// `Finished` where its last state doesn't say.
+/// `Unsaid` where its last state doesn't say.
 pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
     let text = |key: &str| match facts.get(key) {
         Some(MetadataValue::Text(text)) => Some(&**text),
@@ -1071,7 +1089,7 @@ pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
     }
     let state = text(KEY_SUBJECT_STATE).or_else(|| text(KEY_CONVOY_PHASE)).unwrap_or_default();
     let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
-    Outcome::of(state).or(ended.then_some(Outcome::Finished))
+    Outcome::of(state).or(ended.then_some(Outcome::Unsaid))
 }
 
 /// Whether a producer publishes the subject `facts` are of.
@@ -1082,13 +1100,19 @@ fn observed(facts: &ResolvedFacts) -> bool {
 /// Current producer evidence, independent of attachment recipes and saved
 /// workspace history. A standing role outlives the attempt whose phase it lifts.
 /// A subject its provider doesn't name has ended if the provider lists all
-/// of its kind: it was removed while no one here was watching.
-fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, metadata: &MetadataStore) -> SubjectLifecycle {
+/// of its kind: it was removed while no one here was watching. One `awaited`
+/// was started here, and may be yet to be named.
+fn subject_lifecycle(
+    subject: &EntityRef,
+    facts: &ResolvedFacts,
+    metadata: &MetadataStore,
+    awaited: &BTreeSet<EntityRef>,
+) -> SubjectLifecycle {
     if metadata.is_stale(&subject.provider) {
         return SubjectLifecycle::Unknown;
     }
     if !observed(facts) && metadata.listed(&subject.provider).is_some_and(|listed| listed.all_of(&subject.kind)) {
-        return SubjectLifecycle::Ended;
+        return if awaited.contains(subject) { SubjectLifecycle::Unknown } else { SubjectLifecycle::Ended };
     }
     stated_lifecycle(subject, facts)
 }
@@ -1429,6 +1453,13 @@ pub struct ControllerState {
     /// The crew that finished while its workspace was shown, and so keeps
     /// its place until another is (sidebar-rules.md, decision 15).
     finished_in_place: Option<EntityRef>,
+    /// The convoys started here that no provider has named yet.
+    awaited: BTreeSet<EntityRef>,
+    /// The ended crews whose provider, asked how they ended, didn't say.
+    unsaid: BTreeSet<EntityRef>,
+    /// The convoys started in the workspaces they are shown in, until they
+    /// run: one that fails keeps its place.
+    started: BTreeSet<EntityRef>,
     // Authoritative ends are terminal for an identity; new attempts use new IDs.
     ended_subjects: BTreeSet<EntityRef>,
     pane_statuses: FastHashMap<PaneTarget, StoredPaneStatus>,
@@ -1469,6 +1500,9 @@ impl Default for ControllerState {
             template_workspaces: Default::default(),
             shown_live: None,
             finished_in_place: None,
+            awaited: Default::default(),
+            unsaid: Default::default(),
+            started: Default::default(),
             ended_subjects: Default::default(),
             pane_statuses: Default::default(),
             pinned_tabs: Default::default(),
@@ -3009,9 +3043,10 @@ impl ControllerState {
             })
             .collect();
         self.place_orphans(&mut sections, catalog, index, open, &revealed, &rooted, &homes, &mut orphans);
+        let in_place = |crew: &EntityRef| self.finished_in_place.as_ref() == Some(crew) || self.started.contains(crew);
         for section in &mut sections {
             for node in &mut section.entities {
-                if let Some(grouped) = group_finished(node, self.finished_in_place.as_ref()) {
+                if let Some(grouped) = group_finished(node, &in_place) {
                     *node = grouped;
                 }
             }
@@ -4174,6 +4209,7 @@ impl ControllerState {
         let mut changed = false;
         self.retained_subjects.retain(|entity, _| subjects.contains(entity));
         self.ended_subjects.retain(|entity| subjects.contains(entity));
+        self.unsaid.retain(|entity| subjects.contains(entity));
         for subject in subjects {
             if !self.retained_subjects.contains_key(&subject) {
                 let target = EntityId::Entity(subject.clone());
@@ -4181,7 +4217,7 @@ impl ControllerState {
                 // Seed history before choosing retained display facts below.
                 // Neither saved phases nor stale facts are new lifecycle evidence.
                 if saved.get(&subject).is_some_and(|record| record.ended)
-                    && subject_lifecycle(&subject, &facts, &self.metadata) != SubjectLifecycle::Live
+                    && subject_lifecycle(&subject, &facts, &self.metadata, &self.awaited) != SubjectLifecycle::Live
                 {
                     changed |= self.ended_subjects.insert(subject.clone());
                 }
@@ -4216,15 +4252,19 @@ impl ControllerState {
         };
         for (subject, retained) in self.retained_subjects.range_mut::<EntityRef, _>(range) {
             let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), now);
-            let lifecycle = subject_lifecycle(subject, &facts, &self.metadata);
+            let lifecycle = subject_lifecycle(subject, &facts, &self.metadata, &self.awaited);
             // While identity remains observed, individual facts keep their ordinary
             // freshness. Only unobserved identities need the last known record.
             if observed(&facts) {
                 changed |= retained.facts != facts;
                 retained.facts = facts;
+                self.awaited.remove(subject);
             }
             match lifecycle {
-                SubjectLifecycle::Live => changed |= self.ended_subjects.remove(subject),
+                SubjectLifecycle::Live => {
+                    changed |= self.ended_subjects.remove(subject);
+                    self.unsaid.remove(subject);
+                }
                 SubjectLifecycle::Ended => changed |= self.ended_subjects.insert(subject.clone()),
                 SubjectLifecycle::Unknown => {}
             }
@@ -4245,7 +4285,8 @@ impl ControllerState {
                     // Historical ancestry cannot end a currently live subject.
                     if !self.metadata.is_stale(&subject.provider)
                         && (observed(&facts) || self.gone_when_unnamed(subject))
-                        && subject_lifecycle(subject, &facts, &self.metadata) != SubjectLifecycle::Live
+                        && !self.awaited.contains(subject)
+                        && subject_lifecycle(subject, &facts, &self.metadata, &self.awaited) != SubjectLifecycle::Live
                     {
                         changed |= self.ended_subjects.insert(subject.clone());
                     }
@@ -4976,7 +5017,7 @@ impl ControllerState {
             let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
             // One that had finished still has while its fleet is out of reach.
             stated_lifecycle(subject, &facts) == SubjectLifecycle::Ended
-                || subject_lifecycle(subject, &facts, &self.metadata) == SubjectLifecycle::Ended
+                || subject_lifecycle(subject, &facts, &self.metadata, &self.awaited) == SubjectLifecycle::Ended
         };
         let facts = self.entity_facts(convoy);
         // One its fleet no longer lists is what it was when last seen.
@@ -4986,7 +5027,12 @@ impl ControllerState {
             return Some(WaitReason::Failed(known(KEY_CONVOY_MESSAGE)));
         }
         if convoy.kind == "convoy" && ended(convoy) {
-            return Some(WaitReason::Finished);
+            return Some(match known(KEY_SUBJECT_STATE).and_then(|state| Outcome::of(&state)) {
+                Some(Outcome::Unsaid) => WaitReason::Unsaid,
+                Some(_) => WaitReason::Finished,
+                None if self.unsaid.contains(convoy) => WaitReason::Unsaid,
+                None => WaitReason::Unheard,
+            });
         }
         ended(shown).then_some(WaitReason::Ended)
     }
@@ -5156,18 +5202,112 @@ impl ControllerState {
             && stated_lifecycle(crew, &self.last_facts(crew)) != SubjectLifecycle::Ended
     }
 
-    /// Note the state a finished crew's provider keeps it in, which its rows
-    /// no longer say. Returns whether it says how the crew ended.
-    pub(crate) fn note_ended_state(&mut self, crew: &EntityRef, state: &str) -> bool {
+    /// Note the state a finished crew's provider keeps it in, and why where
+    /// that is given, which its rows no longer say. Returns whether it says
+    /// how the crew ended.
+    pub(crate) fn note_ended_state(&mut self, crew: &EntityRef, state: &str, why: Option<&str>) -> bool {
         // One that failed and is no longer listed ended so.
         if !ENDED_STATES.iter().chain(&["failed"]).any(|ended| state.eq_ignore_ascii_case(ended)) {
             return false;
         }
-        let entry =
-            MetadataEntry { value: MetadataValue::Text(state.into()), updated_at: self.now(), ttl_ms: None, precedence: 0, ordinal: 0 };
+        let now = self.now();
         let Some(retained) = self.retained_subjects.get_mut(crew).filter(|_| self.ended_subjects.contains(crew)) else { return false };
-        retained.insert(KEY_SUBJECT_STATE, Fact { entry: Rc::new(entry), source: None });
+        for (key, text) in [(KEY_SUBJECT_STATE, Some(state)), (KEY_CONVOY_MESSAGE, why)] {
+            let Some(text) = text else { continue };
+            let entry = MetadataEntry { value: MetadataValue::Text(text.into()), updated_at: now, ttl_ms: None, precedence: 0, ordinal: 0 };
+            retained.insert(key, Fact { entry: Rc::new(entry), source: None });
+        }
         true
+    }
+
+    /// Wait for a provider to name the convoy `crew`, started here; or, not
+    /// to `wait` any more, take it as ended for not being named.
+    pub(crate) fn await_start(&mut self, crew: &EntityRef, wait: bool) {
+        if wait {
+            self.awaited.insert(crew.clone());
+            self.ended_subjects.remove(crew);
+            self.unsaid.remove(crew);
+        } else if self.awaited.remove(crew) && self.retained_subjects.contains_key(crew) {
+            self.ended_subjects.insert(crew.clone());
+        }
+    }
+
+    /// `crew`'s provider answered how it ended without saying. Returns
+    /// whether that is news.
+    pub(crate) fn note_unsaid(&mut self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew) && self.unsaid.insert(crew.clone())
+    }
+
+    /// Whether `crew` is taken as ended, and its provider has yet to answer
+    /// how, or that it did.
+    pub(crate) fn unheard(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew) && !self.unsaid.contains(crew) && self.crew_standing(crew).outcome.is_none()
+    }
+
+    pub(crate) fn is_started(&self, crew: &EntityRef) -> bool {
+        self.started.contains(crew)
+    }
+
+    pub(crate) fn awaits(&self, crew: &EntityRef) -> bool {
+        self.awaited.contains(crew)
+    }
+
+    pub(crate) fn set_started(&mut self, started: BTreeSet<EntityRef>) -> bool {
+        self.awaited.retain(|crew| started.contains(crew));
+        if self.started.is_empty() && started.is_empty() {
+            return false;
+        }
+        let changed = self.started != started;
+        self.started = started;
+        changed
+    }
+
+    /// How far the convoy `crew` has got, by its provider's last word.
+    pub(crate) fn crew_standing(&self, crew: &EntityRef) -> CrewStanding {
+        let facts = self.last_facts(crew);
+        let said = |key: &str| metadata_entry_text(&facts, key).filter(|text| !text.is_empty()).map(str::to_owned);
+        let outcome = said(KEY_SUBJECT_STATE).and_then(|state| Outcome::of(&state));
+        let mut running = false;
+        for target in self.metadata.targets() {
+            let EntityId::Entity(session) = target else { continue };
+            if session.kind != "session" || session.provider != crew.provider {
+                continue;
+            }
+            let facts = self.metadata.resolved(target, self.now());
+            let of_crew = match facts.get(KEY_SUBJECT_PARENT).map(|fact| &fact.value) {
+                Some(MetadataValue::EntityRefs(parents)) => parents.contains(crew),
+                _ => false,
+            };
+            if of_crew && metadata_entry_text(&facts, KEY_SUBJECT_STATE) == Some("Live") {
+                running = true;
+            }
+        }
+        CrewStanding {
+            named: observed(&self.metadata.resolved(&EntityId::Entity(crew.clone()), self.now())),
+            outcome: outcome.or((self.ended_subjects.contains(crew) && self.unsaid.contains(crew)).then_some(Outcome::Unsaid)),
+            why: said(KEY_CONVOY_MESSAGE),
+            readiness: said(KEY_CONVOY_READINESS),
+            host: said(KEY_CONVOY_HOST),
+            running,
+        }
+    }
+
+    /// The provider whose projects a start from a picker goes to: the one
+    /// its row was read from, or the only one with `project`.
+    pub(crate) fn start_provider(&self, known: Option<&str>, project: &str) -> Result<String, String> {
+        if let Some(known) = known {
+            return Ok(known.to_owned());
+        }
+        let id = format!("project:{project}");
+        let mut with = self.metadata.targets().filter_map(|target| match target {
+            EntityId::Entity(entity) if entity.kind == KIND_PROJECT && entity.id == id => Some(&entity.provider),
+            _ => None,
+        });
+        match (with.next(), with.next()) {
+            (Some(provider), None) => Ok(provider.clone()),
+            (Some(_), Some(_)) => Err(format!("more than one subscription has a project {project}: press + on the one to start in")),
+            (None, _) => Err(format!("no subscription here has a project {project}, so what is started there couldn't be shown")),
+        }
     }
 
     /// An entity's facts now, or those last seen while a workspace or pin
@@ -5237,10 +5377,8 @@ impl ControllerState {
         }
         let name = self.subject_label(subject).unwrap_or_else(|| subject.id.clone());
         let forge = subject.id.strip_prefix("forge:").and_then(|rest| rest.split('/').next());
-        Some(match forge {
-            Some(forge) => format!("No page to open for {name}: flotilla gives no address for it. Is its Forge, {forge}, declared?"),
-            None => format!("No page to open for {name}: flotilla gives no address for it."),
-        })
+        let named = forge.map(|forge| format!(" named \"{forge}\"")).unwrap_or_default();
+        Some(format!("No page to open for {name}: flotilla declares no GitHub or Forgejo Forge{named}"))
     }
 
     pub(crate) fn verb_run(&self, entity: &EntityRef) -> Option<&VerbRun> {

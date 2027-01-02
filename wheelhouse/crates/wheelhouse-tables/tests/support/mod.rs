@@ -46,7 +46,7 @@ pub fn description(table: &str) -> Json {
         "convoys" => json!({
             "fields": [field("resource.home", &[]), field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.title", &["caption"]), field("spec.role", &["caption"]),
                 field("status.phase", &["state"]),
-                field("status.message", &["badge"]), field("address", &[])],
+                field("status.message", &["badge"]), field("readiness", &[]), field("host", &[]), field("address", &[])],
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "convoy", "field": "address"},
             "foreignKeys": [{"fields": ["spec.project_ref"], "reference": {"resource": "projects", "fields": ["metadata.name"]}, "relation": "parent"}],

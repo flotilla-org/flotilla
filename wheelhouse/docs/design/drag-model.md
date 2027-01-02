@@ -236,7 +236,7 @@ Card features and profiles (`card-features-prototype.html`) can reuse RAD's per-
 
 - **Schemas.** Add schema entries for `pinned_cards` (per-area defaults) and for `card` (per-card overrides). That provides typed storage on the config node, `@default` values, and the existing settings lister as the "all settings" view.
 - **No enum type.** A small enum is a `string` with a lister, or a `u64 @range`.
-- **Profiles.** There is no preset mechanism other than theme presets. Profiles would copy that pattern: a table of named presets plus a string setting.
+- **Profiles.** Settled in [Cards](cards.md): the core resolves them, from data, and a person's choice for each kind is the setting `card_profiles`.
 - **Popover.** A compact custom popover is the everyday editor; the RAD lister is kept as the full view.
 
 ## Slices

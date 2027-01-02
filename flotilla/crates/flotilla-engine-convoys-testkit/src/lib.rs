@@ -82,6 +82,11 @@ impl EngineConvoysHome {
         &self.reads
     }
 
+    /// From now, a vessel of convoy `name` does not read: a read of its vessels is refused.
+    pub fn refuse_vessels_of(&self, name: &str) {
+        *self.meter.unread_crew.lock().expect("the unread crew") = Some(name.to_owned());
+    }
+
     /// `reads` with this home's convoys added, as [`Self::reads`] adds them.
     pub fn serving(&self, reads: Arc<dyn LifecycleReads>) -> Arc<dyn LifecycleReads> {
         Arc::new(WithConvoys::new(reads, Arc::clone(&self.records), Arc::clone(&self.meter)))
