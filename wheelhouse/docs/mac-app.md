@@ -48,8 +48,10 @@ its C ABI and `native/src/uishell/uishell_suite.c` the host's side.
 
 ## Joining a fleet
 
-**File > Connect to Your Fleet** opens the page (`uishell_connect.c`). An invite, or a
-reply to one, is pasted there. The joining is Tender's
+**File > Connect to Your Fleet** opens Fleets (`uishell_connect.c`): a list of the fleets
+and of the joins still waiting, with **Join a fleet** and **Let someone in** under it. Each
+step after that is the whole page, with a way back to the list that stops nothing. With
+nothing joined it opens on pasting an invite. The joining is Tender's
 ([its README](../../rigging/crates/tender/README.md#joining-by-an-invite)), and
 `crates/wheelhouse-tables-http/src/joining.rs` drives it.
 
@@ -69,7 +71,9 @@ You're in lab, once the fleet's front door opens to this computer
   asks Tender for nothing, so nothing has to be undone.
 - **Waiting outlives the page and Wheelhouse.** The joins are in `joining.json`, in this
   device's own folder beside `last_dashboard`. A join that is done adds an ordinary
-  Dashboard subscription, whether or not the page is open.
+  Dashboard subscription, whether or not the page is open. It stays in the file until the
+  fleet is removed, or joined again: it says who this person and this computer are in the
+  fleet, and that the fleet let it in.
 - **"In" means a front door is open to this computer**: one with the invite's fleet name,
   on the computer that invited or reached through it. A door of the same name elsewhere
   isn't taken for it.
@@ -86,7 +90,7 @@ What Wheelhouse puts in the messages' `parts`:
 | `person` | invite, reply | the invited person's short name, and in the reply the one they chose |
 | `invited` | invite | the day it was made, `2026-12-31` |
 
-Two steps are not on the page yet (flotilla-org/flotilla#5371):
+Two steps are not on a page yet (flotilla-org/flotilla#5371):
 
 - **An invite is made in a terminal**, on a home of the fleet:
 
@@ -95,7 +99,7 @@ Two steps are not on the page yet (flotilla-org/flotilla#5371):
   ```
 
 - **The new computer is added to the fleet's people.** Approving lets it reach the home
-  and no more. A charter with a `people` list takes the fingerprint both pages give. A
+  and no more. A charter with a `people` list takes the fingerprint both computers show. A
   fleet with a `roster` takes [`flotilla people`](../../flotilla/docs/configuration.md#people-in-muster):
   `begin` and `offer` on the new computer, then `add` on one already in the fleet. Someone
   who already has a device uses `device offer` and `device add` instead.
@@ -105,12 +109,17 @@ and `tender approve '<reply>'`.
 
 ### How a fleet stands
 
-The page also lists each fleet the Dashboard subscribes to. A fleet's publication,
-`tender/<fingerprint>:flotilla/http/<fleet>/<home>`, can be pasted in place of an invite.
+Each fleet is listed by its name, and with the home it is read from where two have the
+same one. A fleet's publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, can
+be pasted in place of an invite. **Remove** stops following a fleet here. It doesn't take
+this computer out of it.
 
-- **No route yet**: this computer hasn't joined, or the other can't be reached.
-- **No permission yet**: it is reached, and the publication isn't offered to this
-  computer, or flotillad refused it. The owner adds the identity the page shows.
+- **Can't reach it**: this computer hasn't joined, or the other can't be reached.
+- **No longer has permission**: the fleet took this computer out. Its host stopped offering
+  what it had offered, or refuses a computer the fleet is known to have let in. The
+  sidebar's notice says it too, and not "Not following the fleet".
+- **Isn't open to this computer**: it is reached and refuses, and nothing says whether this
+  computer was ever let in. The owner adds the identity the page shows.
 - **Wrong publication**: it is reached, and offers this computer another one, which the page names.
 
 `flotilla` finds the fleet through this machine's Tender, in Wheelhouse's terminals
