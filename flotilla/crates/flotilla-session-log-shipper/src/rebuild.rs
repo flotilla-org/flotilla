@@ -105,8 +105,9 @@ impl HomeFiles for Rebuilt {
     }
 }
 
-/// The files a stream's generations make, each generation taking over where its file ended, or
-/// writing the file anew from its start.
+/// The files a stream's generations make, each generation taking over from where it starts in its file: at
+/// the file's end, at its start where the file was replaced, or between, where the one before it wrote other
+/// bytes from there.
 fn files(generations: Vec<Generation>) -> Result<Restored, String> {
     let mut files = Restored::new();
     for generation in generations {
@@ -114,17 +115,16 @@ fn files(generations: Vec<Generation>) -> Result<Restored, String> {
             return Err(format!("generation {} names `{}`, which is not a file under a harness home", generation.number, generation.file));
         }
         let file = files.entry(generation.file).or_default();
-        match generation.start {
-            0 => *file = generation.bytes,
-            start if start == file.len() as u64 => file.extend_from_slice(&generation.bytes),
-            start => {
-                return Err(format!(
-                    "generation {} starts at byte {start} of a file the ones before it leave at {}",
-                    generation.number,
-                    file.len()
-                ))
-            }
+        if generation.start > file.len() as u64 {
+            return Err(format!(
+                "generation {} starts at byte {} of a file the ones before it leave at {}",
+                generation.number,
+                generation.start,
+                file.len()
+            ));
         }
+        file.truncate(generation.start as usize);
+        file.extend_from_slice(&generation.bytes);
     }
     Ok(files)
 }

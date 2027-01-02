@@ -125,5 +125,6 @@ OPT_LEVELS = {
     "wit-parser": "1",
     "zerocopy": "1",
     "zerocopy-derive": "1",
-    "zmij": "1"
+    "zmij": "1",
+    "zstd-sys": "3"
 }
