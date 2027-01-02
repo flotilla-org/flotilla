@@ -5,8 +5,6 @@
 #![cfg(unix)]
 #[path = "support/drydockd.rs"]
 mod drydockd;
-#[path = "support/engine.rs"]
-mod engine;
 #[path = "support/tender.rs"]
 mod tender_support;
 #[path = "support/uploads.rs"]
@@ -17,9 +15,9 @@ use drydock::{
     config::Config,
     daemon::ProviderApi,
 };
+use drydock_host::docker_engine::stand_in::Engine;
 use drydock_protocol::*;
 use drydockd::Drydock;
-use engine::Engine;
 use futures::StreamExt;
 use hegel::generators as gs;
 use serde_json::json;

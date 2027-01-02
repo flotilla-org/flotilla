@@ -168,8 +168,11 @@ impl Unseen {
             return Ok(());
         }
         self.looked = true;
-        within(handle.start()).await?;
-        let unsaved = self.look_inside(state, provider, backing, &handle, left).await;
+        // One whose start failed may run all the same: it is stopped like any other.
+        let unsaved = match within(handle.start()).await {
+            Ok(()) => self.look_inside(state, provider, backing, &handle, left).await,
+            Err(error) => Err(error),
+        };
         let stopped = self.stop(&handle).await;
         self.unsaved = unsaved?;
         if !self.unsaved.is_empty() {

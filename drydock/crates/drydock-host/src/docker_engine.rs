@@ -35,6 +35,9 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(unix)]
+pub mod stand_in;
+
 const ENGINE: Vendor = Vendor("Docker Engine");
 /// The API version every request names: Engine 25 and later.
 const API_VERSION: &str = "v1.44";
@@ -569,17 +572,20 @@ impl DockerEngine {
         }
         self.url(&[&["containers", id][..], rest].concat())
     }
+    /// Starts or stops the container, as `verb` says; one already so is left as it is.
+    async fn switch(&self, id: &str, verb: &str, c: &Credentials) -> Result<()> {
+        let url = self.container_url(id, &[verb])?;
+        let operation = operation(&Method::POST, &url);
+        let response = self.api.send(Method::POST, url, Body::None, c, true, &[]).await?;
+        match response.status() {
+            reqwest::StatusCode::NOT_MODIFIED => Ok(()),
+            _ => self.api.answer::<IgnoredAny>(&operation, &response).map(drop),
+        }
+    }
     /// Starts the container made as `id`, unless it already runs, and answers it as it then is.
     async fn started(&self, id: &str, c: &Credentials) -> std::result::Result<Environment, ProvisionFailure> {
         let left = |e: ProtocolError, doing: &str| ProvisionFailure::made(e.context(doing), &self.name, id);
-        let start = self.container_url(id, &["start"])?;
-        let operation = operation(&Method::POST, &start);
-        let started = self.api.send(Method::POST, start, Body::None, c, true, &[]).await.and_then(|response| match response.status() {
-            // Another provision of its label started it.
-            reqwest::StatusCode::NOT_MODIFIED => Ok(()),
-            _ => self.api.answer::<IgnoredAny>(&operation, &response).map(drop),
-        });
-        started.map_err(|e| left(e, "starting the container"))?;
+        self.switch(id, "start", c).await.map_err(|e| left(e, "starting the container"))?;
         let found = match self.container(id, c).await {
             Ok(container) => self.inspected(container, c).await,
             Err(e) => Err(e),
@@ -810,6 +816,10 @@ impl Provider for DockerEngine {
             }],
             quota: true,
             machine_memory: true,
+            suspend_resume: true,
+            // A stop ends every process, and keeps the container's files.
+            suspend_preserves_memory: Some(false),
+            semantics: Semantics { token_is_id: true, ..remote.semantics },
             storage: storage(),
             // The engine holds a container's name once, and the name is the label's.
             exclusive_label: true,
@@ -835,6 +845,7 @@ impl Provider for DockerEngine {
         Operations {
             exec: Some(self),
             files: Some(self),
+            suspend_resume: Some(self),
             quota: Some(self),
             events: Some(self),
             feed: Some(self),
@@ -984,9 +995,17 @@ impl Provider for DockerEngine {
                 Ok(container) => self.inspected(container, c).await,
                 Err(e) => Err(e),
             };
-            let found = found.map_err(|e| e.context("taking up the container the name holds"))?;
+            let going = || ProtocolError::unavailable(format!("container {name} is being removed"), None);
+            let found = found.map_err(|e| match e {
+                // Its removal ended since.
+                ProtocolError::NotFound { .. } => going(),
+                e => e.context("taking up the container the name holds"),
+            })?;
             if !r.names(&found) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
+            }
+            if !found.live() {
+                return Err(going().into());
             }
             // Its maker may have ended before its start, so nothing else would start it.
             if found.vendor.as_ref().is_some_and(|v| v.state == "created") {
@@ -1234,6 +1253,20 @@ impl GuestFiles for DockerEngine {
         let deadline = Duration::from_secs(self.settings.upload_seconds);
         let body = Body::Content(archive, "application/x-tar");
         self.api.call_within::<IgnoredAny>(Method::PUT, url, body, c, deadline).await.map(drop)
+    }
+}
+
+/// The engine's own stop and start. The container runs nothing but the `sleep`
+/// it was made with, so a start runs none of what ran in it before: drydockd
+/// puts the agent back, and the agent starts no service again.
+#[async_trait]
+impl SuspendResume for DockerEngine {
+    async fn suspend(&self, id: &str, c: &Credentials) -> Result<ResumeToken> {
+        self.switch(id, "stop", c).await?;
+        Ok(ResumeToken { token: Secret::new(id) })
+    }
+    async fn resume(&self, id: &str, _: ResumeToken, c: &Credentials) -> Result<()> {
+        self.switch(id, "start", c).await
     }
 }
 

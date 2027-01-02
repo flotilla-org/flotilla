@@ -48,7 +48,7 @@ over_both_providers!(
     a_vessel_that_ends_as_it_is_looked_at_is_lost_at_once
 );
 
-async fn realised(daemon: &TestDaemon) -> String {
+pub(crate) async fn realised(daemon: &TestDaemon) -> String {
     let row = daemon.wait_row("a Realised environment", "environment", "", |row| {
         text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-")
     });
@@ -63,7 +63,7 @@ async fn abandoned(daemon: &TestDaemon, convoy: &str) {
 }
 
 /// The vessel that replaces `left`, once it is set up.
-async fn replaced(daemon: &TestDaemon, left: &str) -> String {
+pub(crate) async fn replaced(daemon: &TestDaemon, left: &str) -> String {
     let next = daemon.wait_row("its replacement", "environment", "", |row| {
         let name = text(row, "resource.name");
         text(row, "state") == "Realised" && name != left && !name.starts_with("host-direct-")
@@ -706,7 +706,7 @@ async fn a_vessel_that_runs_again_keeps_an_ended_crews_unpushed_work() {
 }
 
 /// What a crew of `convoy` was told of its vessel `left`.
-async fn crew_told(daemon: &TestDaemon, convoy: &str, left: &str) -> Vec<String> {
+pub(crate) async fn crew_told(daemon: &TestDaemon, convoy: &str, left: &str) -> Vec<String> {
     let messages = daemon.rows("message", "").await;
     let ours = messages.iter().filter(|row| text(row, "inbox").contains(&convoy.replace('#', "%23")));
     ours.filter_map(|row| row.get("body")?["tx"].as_str()).filter(|body| body.contains(left)).map(str::to_owned).collect()

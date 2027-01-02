@@ -3,20 +3,18 @@
 #![cfg(unix)]
 #[path = "support/drydockd.rs"]
 mod drydockd;
-#[path = "support/engine.rs"]
-mod engine;
 #[allow(dead_code)]
 #[path = "support/tender.rs"]
 mod tender_support;
 use drydock::{
-    api::ObservationStream,
-    client::{Client, Error},
+    api::{ObservationStream, Provisioned},
+    client::{Client, Error, ProvisionError},
     conformance::{self, Options, ResourceOptions, Scenario},
     daemon::ProviderApi,
 };
+use drydock_host::docker_engine::stand_in::{Agents, End, Engine};
 use drydock_protocol::*;
 use drydockd::Drydock;
-use engine::Engine;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -399,4 +397,107 @@ async fn a_container_made_and_never_started_is_started_by_the_next_provision() {
     let refused = make(&client, "crew", json!([])).await;
     assert!(refused.is_none(), "its container is left: {refused:?}");
     assert_eq!(status(), ["created"], "and not started");
+}
+
+/// Agents that serve nobody: a provision and a resume end with the agent's start.
+struct Silent;
+impl Agents for Silent {
+    fn start(&self, _: &str) {}
+    fn end(&self, _: &str) {}
+    fn socket(&self, _: &str) -> PathBuf {
+        "/nonexistent".into()
+    }
+}
+fn crewed() -> Engine {
+    Engine { agents: Some(Arc::new(Silent)), ..Default::default() }
+}
+/// A container made for the label `crew`, with its agent in it.
+async fn made(client: &Client) -> Result<Environment, ProvisionError> {
+    let image = json!({"provider": "engine", "id": "sha256:i", "platform": {"os": "linux", "architecture": "amd64"},
+        "image_digest": "i", "tools_digest": "t"});
+    let ask = json!({"label": "crew", "prepared": image, "size": {"cpus": 1.0, "memory_bytes": GIB}});
+    ProviderApi::provision(client, "engine", &serde_json::from_value(ask).unwrap()).await.map(Provisioned::into_inner)
+}
+
+// flotilla-org/flotilla#6194, #6260: a container that goes at any step of being made and given its
+// agent refused nothing, so another may be made: the provision says it is unavailable. So it is while
+// the engine is still removing it, and where it only tells later that the container ended. The next
+// provision of its label makes another as soon as the name is free. One that only did not start is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_container_that_goes_at_any_step_of_being_made_is_unavailable() {
+    const SOON: Duration = Duration::from_millis(300);
+    for end in [End::Stopped, End::Removed, End::Removing(SOON), End::Killed(SOON)] {
+        let mut steps = 0;
+        loop {
+            let case = format!("{end:?} at step {steps}");
+            let engine = Engine { ends: Arc::new(Mutex::new(Some((steps, end)))), ..crewed() };
+            let (drydock, _dir) = over(&engine, "").await;
+            let client = drydock.local();
+            let first = made(&client).await;
+            if engine.ends.lock().unwrap().is_some() {
+                first.unwrap_or_else(|failed| panic!("{case}: no step is left: {failed:?}"));
+                break;
+            }
+            // One killed as it starts, or as a process is only made, may be up before it goes.
+            if let Err(failed) = first {
+                let unavailable = matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. }));
+                assert_eq!(unavailable, (steps, end) != (0, End::Stopped), "{case}: {failed:?}");
+                assert!(matches!(failed.left, Left::Made { .. }), "{case}: {failed:?}");
+            } else {
+                assert!(matches!(end, End::Killed(_)), "{case}: it came up");
+            }
+            if end != End::Stopped {
+                let another = eventually("another is made", || async {
+                    match made(&client).await {
+                        Ok(made) if made.id != "c0" => Some(made),
+                        Ok(_) => None,
+                        Err(failed) => {
+                            assert!(matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. })), "{case}: {failed:?}");
+                            None
+                        }
+                    }
+                })
+                .await;
+                assert_eq!(another.state, Observation::Running, "{case}");
+            }
+            steps += 1;
+        }
+        assert_eq!(steps, 8, "{end:?}: its start, its agent's directory, file, place and start");
+    }
+}
+
+// flotilla-org/flotilla#6260: the instance declares that it stops and starts a container, keeping its
+// files and nothing that ran. One started again runs drydock's agent and none of what ran before. Each
+// is done once, whoever did it, and a drydockd that restarted since knows how to start it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_container_is_started_with_its_agent_alone() {
+    let engine = crewed();
+    let (mut drydock, _dir) = over(&engine, "").await;
+    let client = drydock.local();
+    let declared = client.provider("engine").await.unwrap().capabilities;
+    assert!(declared.suspend_resume && declared.semantics.token_is_id);
+    assert_eq!(declared.suspend_preserves_memory, Some(false));
+    made(&client).await.unwrap();
+    eventually("drydockd follows the engine", || async { engine.followed().then_some(()) }).await;
+
+    engine.end("c0", End::Stopped);
+    drydock.stop().await;
+    drydock.serve().await;
+    let client = drydock.local();
+    let before = engine.execs.lock().unwrap().len();
+    let token = ResumeToken { token: Secret::new("c0") };
+    for again in [false, true] {
+        client.resume("engine", "c0", &token).await.unwrap();
+        assert_eq!(client.inspect("engine", "c0").await.unwrap().state, Observation::Running, "again: {again}");
+    }
+    let ran: Vec<String> = engine.execs.lock().unwrap()[before..].iter().map(|exec| exec.argv.join(" ")).collect();
+    assert!(!ran.is_empty() && ran.iter().all(|ran| ran.contains("test -x") || ran.contains("--supervise")), "{ran:?}");
+
+    for again in [false, true] {
+        assert_eq!(client.suspend("engine", "c0").await.unwrap(), token, "again: {again}");
+        assert!(matches!(client.inspect("engine", "c0").await.unwrap().state, Observation::Stopped { .. }), "again: {again}");
+    }
+    assert_eq!(engine.containers.lock().unwrap().len(), 1, "its files are kept");
+    client.destroy("engine", "c0").await.unwrap();
+    assert!(engine.containers.lock().unwrap().is_empty());
 }

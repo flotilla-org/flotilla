@@ -20,6 +20,7 @@ mod crew_skills;
 mod daemon_crashes;
 mod decision_documents;
 mod default_branches;
+mod drydock_docker_vessels;
 mod drydockd;
 mod dummy_accounts;
 mod dummy_fleet;

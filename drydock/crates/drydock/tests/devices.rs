@@ -4,8 +4,6 @@
 #![cfg(target_os = "linux")]
 #[path = "support/drydockd.rs"]
 mod drydockd;
-#[path = "support/engine.rs"]
-mod engine;
 #[allow(dead_code)]
 #[path = "support/tender.rs"]
 mod tender_support;
@@ -13,9 +11,9 @@ use drydock::{
     client::{Client, Error},
     daemon::ProviderApi,
 };
+use drydock_host::docker_engine::stand_in::Engine;
 use drydock_protocol::*;
 use drydockd::Drydock;
-use engine::Engine;
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{os::unix::fs::PermissionsExt, path::Path};
@@ -78,26 +76,6 @@ async fn a_container_is_given_the_device_its_request_names() {
     assert!(said.contains(CARD) && said.contains("1 environment holds all of it"), "{said}");
     let said = reason(make(&drydock.local(), "other", json!([{"name": "nvidia.com/gpu=1"}])).await.error);
     assert!(said.contains("no device nvidia.com/gpu=1"), "{said}");
-}
-
-// flotilla-org/flotilla#6194: a container that goes while it is made refused nothing, so another
-// may be made: the provision says it is unavailable. One that only did not start is not that.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_container_that_goes_as_it_is_made_is_unavailable() {
-    for (goes, unavailable) in
-        [(Some(("start", true)), true), (Some(("exec", true)), true), (Some(("exec", false)), true), (Some(("start", false)), false)]
-    {
-        let engine = Engine { goes, ..Default::default() };
-        let dir = private_dir();
-        let socket = dir.path().join("engine.sock");
-        engine.serve(&socket);
-        let config = format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display());
-        let drydock = Drydock::start(&config, None).await;
-        let failed =
-            ProviderApi::provision(&drydock.local(), "engine", &request("engine", "crew", "sha256:i", json!([]))).await.unwrap_err();
-        assert!(matches!(failed.left, Left::Made { .. }), "{goes:?}: {failed:?}");
-        assert_eq!(matches!(failed.error, Error::Protocol(ProtocolError::Unavailable { .. })), unavailable, "{goes:?}: {failed:?}");
-    }
 }
 
 /// A vessel's agent, on a socket every environment's relay leads to. Its card
