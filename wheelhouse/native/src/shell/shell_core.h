@@ -83,6 +83,21 @@ struct WH_ViewSettings
 // Defined by the store that produces it (uishell_workspace_store.h).
 typedef struct UIShell_ViewSpec UIShell_ViewSpec;
 
+// Somewhere within a View that it can be asked to go to, which a tool strip
+// can list (wh_view_places).
+typedef struct WH_ViewPlace WH_ViewPlace;
+struct WH_ViewPlace
+{
+  // Which place it is, whatever it is called.
+  String8 key;
+  String8 name;
+  // A symbolic name or a glyph; empty for none.
+  String8 icon;
+  // What the places from here are under; empty for the same as the last.
+  String8 heading;
+  B32 current;
+};
+
 // Everything a Renderer's `ui` is given for one View this frame.
 typedef struct WH_ViewContext WH_ViewContext;
 struct WH_ViewContext
@@ -436,6 +451,15 @@ struct RD_ViewState
   // Slot Host until it shows the Renderer (wh_slot_host_ui).
   Arena *held_cmd_arena;
   struct UIShell_CmdList *held_cmds;
+
+  // The places it last said it has, the one it has been asked to go to and
+  // not yet taken, and whether a strip was listing them.
+  Arena *places_arena;
+  WH_ViewPlace *places;
+  U64 place_count;
+  U8 place_asked[64];
+  U64 place_asked_size;
+  B32 places_listed;
 
   // rjf: query state
   B32 query_is_open;

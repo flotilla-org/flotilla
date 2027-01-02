@@ -346,6 +346,107 @@ uishell_look_diagnostics(RD_WindowState *ws)
   return failures;
 }
 
+// A whole page of `lines` lines, which scrolls once they are taller.
+internal void
+uishell_parts_diag_page(UIShell_PartsDiag *d, U32 lines, UIShell_PageFocus *focus, UI_Event *event)
+{
+  Temp scratch = scratch_begin(&d->arena, 1);
+  UI_EventNode node = {0};
+  UI_EventList events = {0};
+  if(event) { node.v = *event; events = (UI_EventList){&node, &node, 1}; }
+  ui_begin_build(d->ws->os, &events, &d->ws->ui->icon_info, d->theme, &d->animation, 1.f/60, 1.f/60);
+  ui_state->mouse = d->mouse;
+  ui_state->root->fixed_size = dim_2f32(d->rect);
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size)
+  {
+    UIShell_Look look = uishell_look();
+    Vec2F32 dim = dim_2f32(d->rect);
+    UI_Box *root = uishell_page_begin(&look, dim, str8_lit("long"));
+    Rng2F32 column = uishell_page(&look, r2f32p(0, 0, dim.x, dim.y), 0).column;
+    F32 y = column.y0;
+    for(U32 i = 0; i < lines; i += 1)
+    {
+      y += uishell_text(&look, root, v2f32(column.x0, y), dim_2f32(column).x, push_str8f(scratch.arena, "Sounding %u, east reach", i), look.text,
+                        push_str8f(scratch.arena, "long_%u", i), 0);
+    }
+    uishell_page_end(&look, root, focus, y + look.space_l);
+  }
+  ui_end_build();
+  scratch_end(scratch);
+}
+
+// The page's scroll bar, if it was built this frame.
+internal UI_Box *
+uishell_parts_diag_bar(void)
+{
+  UI_Box *page = uishell_parts_diag_box(str8_lit("###long_page"));
+  UI_Box *bar = ui_box_from_key(ui_key_from_stringf(page->key, "scroll_region_bar_%i", Axis2_Y));
+  return ui_box_is_nil(bar) || bar->last_touched_build_index + 1 < ui_state->build_index ? &ui_nil_box : bar;
+}
+
+// A page taller than its pane has the scroll bar, which can be dragged, and
+// its text is where it was without one.
+internal U32
+uishell_page_scroll_diagnostics(UIShell_PartsDiag *d)
+{
+  U32 failures = 0;
+  Rng2F32 full = d->rect;
+  UI_ScrollBarStyle style = ui_active_scroll_bar_style();
+  UI_AnimationInfo animation = d->animation;
+  d->animation.scroll_animation_rate = 1;
+  UIShell_PageFocus focus = {0};
+  d->rect = r2f32p(0, 0, 420, 400), d->scale = 1, d->font_size = 12, d->mouse = v2f32(-100, -100);
+  struct { UI_ScrollBarStyle style; char *name; } styles[] = {{UI_ScrollBarStyle_Overlay, "thin"}, {UI_ScrollBarStyle_Classic, "classic"}};
+  struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
+  for EachElement(s, styles)
+  {
+    Temp scratch = scratch_begin(&d->arena, 1);
+    ui_set_active_scroll_bar_style(styles[s].style);
+    d->theme = rd_theme_from_name_and_colors(str8_cstring(themes[0].theme), (RD_ThemeColorArray){0}, 1);
+    for(U32 i = 0; i < 3; i += 1) { uishell_parts_diag_page(d, 4, &focus, 0); }
+    B32 none = ui_box_is_nil(uishell_parts_diag_bar());
+    Rng2F32 first = uishell_parts_diag_text(str8_lit("Sounding 0, east reach"))->rect;
+    for(U32 i = 0; i < 3; i += 1) { uishell_parts_diag_page(d, 80, &focus, 0); }
+    UI_Box *bar = uishell_parts_diag_bar(), *thumb = uishell_parts_diag_box(str8_lit("##_scroller_1"));
+    PartsCheck(none && !ui_box_is_nil(bar) && !ui_box_is_nil(thumb) && bar->rect.x1 > d->rect.x1 - 3*d->font_size,
+               push_str8f(scratch.arena, "%s bar: a page has one at its edge only when it is taller than its pane", styles[s].name).str);
+    Rng2F32 with = uishell_parts_diag_text(str8_lit("Sounding 0, east reach"))->rect;
+    PartsCheck(MemoryMatchStruct(&first, &with), push_str8f(scratch.arena, "%s bar: no text moves when it comes", styles[s].name).str);
+    for EachElement(t, themes)
+    {
+      d->theme = rd_theme_from_name_and_colors(str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
+      for(U32 i = 0; i < 30; i += 1) { uishell_parts_diag_page(d, 80, &focus, 0); }
+      if(uishell_parts_diag_screenshots_dir.size)
+      {
+        String8 path = push_str8f(scratch.arena, "%S/scroll-%s-%s.ppm", uishell_parts_diag_screenshots_dir, styles[s].name, themes[t].name);
+        PartsCheck(uishell_diag_screenshot(d->rect, ui_state->root, path), "the scrolled page reads back as a screenshot");
+      }
+    }
+    thumb = uishell_parts_diag_box(str8_lit("##_scroller_1"));
+    Vec2F32 from = center_2f32(thumb->rect), to = v2f32(from.x, d->rect.y1);
+    F32 top = thumb->rect.y0;
+    d->mouse = from;
+    uishell_parts_diag_page(d, 80, &focus, 0);
+    uishell_parts_diag_page(d, 80, &focus, &(UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = from});
+    d->mouse = to;
+    uishell_parts_diag_page(d, 80, &focus, 0);
+    uishell_parts_diag_page(d, 80, &focus, &(UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = to});
+    for(U32 i = 0; i < 3; i += 1) { uishell_parts_diag_page(d, 80, &focus, 0); }
+    UI_Box *page = uishell_parts_diag_box(str8_lit("###long_page"));
+    F32 end = page->view_bounds.y - page->fixed_size.y;
+    PartsCheck(abs_f32(page->view_off.y - end) < 2 && uishell_parts_diag_box(str8_lit("##_scroller_1"))->rect.y0 > top,
+               push_str8f(scratch.arena, "%s bar: dragged to the foot, the page is at its end", styles[s].name).str);
+    for(U32 i = 0; i < 4; i += 1) { uishell_parts_diag_page(d, 4, &focus, 0); }
+    PartsCheck(ui_box_is_nil(uishell_parts_diag_bar()), push_str8f(scratch.arena, "%s bar: and it goes with the length", styles[s].name).str);
+    d->mouse = v2f32(-100, -100);
+    scratch_end(scratch);
+  }
+  ui_set_active_scroll_bar_style(style);
+  d->animation = animation;
+  d->rect = full;
+  return failures;
+}
+
 internal B32
 uishell_page_parts_diagnostics(RD_WindowState *ws)
 {
@@ -430,6 +531,8 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     d->scale = 1;
     d->font_size = 12;
   }
+
+  failures += uishell_page_scroll_diagnostics(d);
 
   //- The page, light and dark, narrow and wide, with its menu open.
   {

@@ -2841,6 +2841,19 @@ uishell_store_strip(CFG_Node *owner)
     views[i].showing = rd_view_is_selected(view);
     views[i].focused = views[i].showing && rd_panel_address_match(rd_panel_from_view(view), ws->active_panel);
     views[i].thread = uishell_store_thread_read(view, doc.views[i]->string);
+    RD_ViewState *vs = rd_view_state_from_view__existing(view);
+    if(vs->place_count)
+    {
+      WheelhouseStripPlace *places = push_array(arena, WheelhouseStripPlace, vs->place_count);
+      for(U64 p = 0; p < vs->place_count; p += 1)
+      {
+        WH_ViewPlace *place = &vs->places[p];
+        places[p] = (WheelhouseStripPlace){uishell_sidebar_text(place->key), uishell_sidebar_text(place->name), uishell_sidebar_text(place->icon),
+                                           uishell_sidebar_text(place->heading), place->current};
+      }
+      views[i].places = places;
+      views[i].place_count = vs->place_count;
+    }
   }
   const WheelhouseStrip *strip = UIShell_StoreCall(state, wheelhouse_strip_get(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner)), views, doc.tab_count, 0));
   scratch_end(scratch);
@@ -2862,6 +2875,77 @@ uishell_store_strip_shown(CFG_Node *workspace)
 {
   const WheelhouseStrip *strip = uishell_store_strip(workspace);
   return strip && strip->shown;
+}
+
+//- A View's places (docs/core/sidebar-design/tool-strip.md)
+
+internal B32
+uishell_view_places_match(WH_ViewPlace *a, WH_ViewPlace *b, U64 count)
+{
+  for(U64 i = 0; i < count; i += 1)
+  {
+    if(!str8_match(a[i].key, b[i].key, 0) || !str8_match(a[i].name, b[i].name, 0) || !str8_match(a[i].icon, b[i].icon, 0) ||
+       !str8_match(a[i].heading, b[i].heading, 0) || a[i].current != b[i].current) { return 0; }
+  }
+  return 1;
+}
+
+// A View says what places it has, every time it builds, and is told whether a
+// tool strip is listing them. A View with a picker of its own among them shows
+// it exactly when this returns 0, and no other rule decides that.
+internal B32
+wh_view_places(WH_ViewContext *ctx, WH_ViewPlace *places, U64 count)
+{
+  RD_ViewState *vs = rd_view_state_from_view(ctx->settings.view);
+  if(vs->place_count != count || !uishell_view_places_match(vs->places, places, count))
+  {
+    if(!vs->places_arena) { vs->places_arena = arena_alloc(); }
+    arena_clear(vs->places_arena);
+    vs->places = push_array(vs->places_arena, WH_ViewPlace, count);
+    vs->place_count = count;
+    for(U64 i = 0; i < count; i += 1)
+    {
+      vs->places[i] = (WH_ViewPlace){
+        push_str8_copy(vs->places_arena, places[i].key), push_str8_copy(vs->places_arena, places[i].name),
+        push_str8_copy(vs->places_arena, places[i].icon), push_str8_copy(vs->places_arena, places[i].heading), places[i].current,
+      };
+    }
+    rd_request_frame();
+  }
+  // Only the workspace on screen has a strip; a picture of another is as it
+  // was last there.
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
+  CFG_Node *owner = ws != &rd_nil_window_state ? cfg_node_from_id(ws->root_controlled_split_selected_workspace_id) : &cfg_nil_node;
+  if(owner != &cfg_nil_node && ctx->slot.key.size &&
+     rd_view_address_match(uishell_store_placed_view(owner, ctx->slot.key), ctx->settings.view))
+  {
+    const WheelhouseStrip *strip = ws->tool_strip_shown ? uishell_store_strip(owner) : 0;
+    B32 listed = 0;
+    for(U64 i = 0; strip && i < strip->place_slot_count; i += 1)
+    { listed = listed || str8_match(uishell_sidebar_string(strip->place_slots[i]), ctx->slot.key, 0); }
+    vs->places_listed = listed;
+  }
+  return vs->places_listed;
+}
+
+// The place `view` was asked to go to since it last looked, or empty.
+internal String8
+wh_view_place_asked(WH_ViewContext *ctx)
+{
+  RD_ViewState *vs = rd_view_state_from_view(ctx->settings.view);
+  String8 asked = str8(vs->place_asked, vs->place_asked_size);
+  vs->place_asked_size = 0;
+  return asked;
+}
+
+internal void
+uishell_view_place_go(RD_ViewAddress view, String8 key)
+{
+  if(rd_view_address_is_nil(view) || key.size > sizeof(((RD_ViewState *)0)->place_asked)) { return; }
+  RD_ViewState *vs = rd_view_state_from_view(view);
+  MemoryCopy(vs->place_asked, key.str, key.size);
+  vs->place_asked_size = key.size;
+  rd_request_frame();
 }
 
 //- Agent state documents (#700)

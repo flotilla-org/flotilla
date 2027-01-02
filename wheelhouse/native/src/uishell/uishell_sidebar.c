@@ -1867,10 +1867,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     state->initialized = 1;
     char *error = 0;
     // A host requires exactly the ABI it was built against.
-    if(wheelhouse_abi_version() != 29)
+    if(wheelhouse_abi_version() != 30)
     {
       Temp scratch = scratch_begin(0, 0);
-      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 29 is required; this library has ABI %u",
+      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 30 is required; this library has ABI %u",
         (U32)wheelhouse_abi_version()));
       scratch_end(scratch);
       return state;
@@ -3159,6 +3159,8 @@ uishell_sidebar_icon(String8 icon, String8 kind, B32 *icon_font)
     {"file", RD_IconKind_FileOutline}, {"table", RD_IconKind_Grid},
     {"checklist", RD_IconKind_CheckHollow}, {"tasks", RD_IconKind_List},
     {"web", RD_IconKind_Window}, {"add", RD_IconKind_Add},
+    {"palette", RD_IconKind_Palette}, {"sidebar", RD_IconKind_XSplit},
+    {"lock", RD_IconKind_Locked},
   };
   for(U64 i = 0; i < ArrayCount(icons); i++)
   { if(str8_match(icon, str8_cstring(icons[i].name), 0)) { return rd_icon_kind_text_table[icons[i].kind]; } }

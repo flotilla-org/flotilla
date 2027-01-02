@@ -217,31 +217,3 @@ WH_VIEW_UI_FUNCTION_DEF(connect)
   }
   scratch_end(scratch);
 }
-
-// The selected workspace's tab of `kind`, a page there is one of, opened if it
-// has none.
-internal void
-uishell_page_tab_open(String8 kind)
-{
-  Temp scratch = scratch_begin(0, 0);
-  CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
-  if(window == &cfg_nil_node) { window = cfg_node_from_id(rd_state->last_focused_window); }
-  UIShell_MaterializedWorkspace *workspace = window == &cfg_nil_node ? 0 : uishell_root_controlled_split_from_window(scratch.arena, window).inventory.selected;
-  RD_PanelTree tree = workspace ? workspace->mount.panel_tree : (RD_PanelTree){&rd_nil_panel_node, &rd_nil_panel_node};
-  for(RD_PanelNode *panel = tree.root; panel != &rd_nil_panel_node; panel = rd_panel_node_rec__depth_first_pre(tree.root, panel).next)
-  {
-    for(RD_ViewAddressNode *tab = panel->tabs.first; tab != 0; tab = tab->next)
-    {
-      if(!str8_match(rd_cfg_from_view(tab->v)->string, kind, 0)) { continue; }
-      UIShell_RegsScope(.panel = panel->address, .view = tab->v, .tab = tab->v)
-      {
-        uishell_push_cmd_current(str8_lit("focus_tab"));
-        uishell_push_cmd_current(str8_lit("focus_panel"));
-      }
-      scratch_end(scratch);
-      return;
-    }
-  }
-  UIShell_RegsScope(.string = kind, .expr = str8_zero()) { uishell_push_cmd_current(str8_lit("build_tab")); }
-  scratch_end(scratch);
-}

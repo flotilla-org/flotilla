@@ -1262,6 +1262,7 @@ rd_view_states_free_released(void)
     next = vs->hash_next;
     if(vs->release_user_data) { vs->release_user_data(vs->user_data); }
     if(vs->held_cmd_arena) { arena_release(vs->held_cmd_arena); }
+    if(vs->places_arena) { arena_release(vs->places_arena); }
     for(RD_ArenaExt *ext = vs->first_arena_ext; ext != 0; ext = ext->next)
     {
       arena_release(ext->arena);
@@ -1702,6 +1703,8 @@ WH_VIEW_UI_FUNCTION_DEF(pending)
     }
     if(vs->release_user_data) { vs->release_user_data(vs->user_data); vs->release_user_data = 0; }
     vs->query_extras = 0;
+    vs->place_count = vs->place_asked_size = 0;
+    vs->places_listed = 0;
     arena_pop_to(vs->arena, vs->arena_reset_pos);
     vs->user_data = 0;
     vs->user_data_size = 0;

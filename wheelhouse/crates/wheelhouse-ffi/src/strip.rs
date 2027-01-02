@@ -4,7 +4,7 @@
 use super::*;
 use ::rich_text::Typed;
 use conversation_events::{ChecklistStatus, TaskStatus};
-use wheelhouse_core::tool_strip::{DocumentTally, Opens, ShownView, Strip, StripEntry};
+use wheelhouse_core::tool_strip::{DocumentTally, Opens, Place, ShownView, Strip, StripEntry};
 
 use crate::rich_text::WheelhouseRichText;
 
@@ -16,12 +16,14 @@ pub const WHEELHOUSE_STRIP_OPENS_SLOT: u32 = 1;
 pub const WHEELHOUSE_STRIP_OPENS_DOCUMENT: u32 = 2;
 /// It takes its entity's primary action.
 pub const WHEELHOUSE_STRIP_OPENS_ENTITY: u32 = 3;
+/// It shows the View of `slot` and has it go to its place `place`.
+pub const WHEELHOUSE_STRIP_OPENS_PLACE: u32 = 4;
 
 /// It waits on the person.
 pub const WHEELHOUSE_STRIP_ATTENTION: u32 = 1;
 /// There is nothing in it yet, or it isn't on screen.
 pub const WHEELHOUSE_STRIP_WEAK: u32 = 2;
-/// Its View has the focus.
+/// Its View has the focus, or it is the place showing.
 pub const WHEELHOUSE_STRIP_FOCUSED: u32 = 4;
 /// `count` is how many are left of what it counts.
 pub const WHEELHOUSE_STRIP_HAS_COUNT: u32 = 8;
@@ -41,6 +43,23 @@ pub struct WheelhouseStripView {
     /// The agent's thread it has read, whose state documents the strip
     /// counts; NULL for none.
     pub thread: *const WheelhouseRichText,
+    /// The places it has, in order.
+    pub places: *const WheelhouseStripPlace,
+    pub place_count: usize,
+}
+
+/// Somewhere within a View that it can be asked to go to, such as a page.
+#[repr(C)]
+pub struct WheelhouseStripPlace {
+    /// Which place it is, whatever it is called.
+    pub key: Text,
+    pub name: Text,
+    /// A symbolic name or a glyph; empty for none.
+    pub icon: Text,
+    /// What the places from here are under; empty for the same as the last.
+    pub heading: Text,
+    /// It is the one the View is showing.
+    pub current: u32,
 }
 
 #[repr(C)]
@@ -62,6 +81,7 @@ pub struct WheelhouseStripEntry {
     pub opens: u32,
     pub slot: Text,
     pub document: Text,
+    pub place: Text,
 }
 
 #[repr(C)]
@@ -84,6 +104,10 @@ pub struct WheelhouseStrip {
     pub layout_says: Text,
     /// Whether the workspace shows its strip.
     pub shown: u32,
+    /// The slots whose Views' places are listed: while the strip is on
+    /// screen, such a View needs no picker of its own.
+    pub place_slots: *const Text,
+    pub place_slot_count: usize,
 }
 
 /// What a WheelhouseStrip points into, and what it was read from.
@@ -95,6 +119,7 @@ pub(crate) struct StripCache {
     _strip: Strip,
     _sections: Vec<WheelhouseStripSection>,
     _entries: Vec<Vec<WheelhouseStripEntry>>,
+    _place_slots: Vec<Text>,
 }
 
 /// Which thread a View had read, and how far.
@@ -113,13 +138,42 @@ impl StripCache {
             let same = (kept.slot.as_str(), kept.kind.as_str(), kept.title.as_str())
                 == (view.slot.borrow()?, view.kind.borrow()?, view.title.borrow()?)
                 && (kept.showing, kept.focused) == (view.showing != 0, view.focused != 0)
-                && *read == thread_read(view);
+                && *read == thread_read(view)
+                && same_places(&kept.places, slice(view.places, view.place_count)?)?;
             if !same {
                 return Ok(false);
             }
         }
         Ok(true)
     }
+}
+
+unsafe fn same_places(kept: &[Place], places: &[WheelhouseStripPlace]) -> Result<bool, String> {
+    if kept.len() != places.len() {
+        return Ok(false);
+    }
+    for (kept, place) in kept.iter().zip(places) {
+        let same = (kept.key.as_str(), kept.name.as_str(), kept.icon.as_str(), kept.heading.as_str(), kept.current)
+            == (place.key.borrow()?, place.name.borrow()?, place.icon.borrow()?, place.heading.borrow()?, place.current != 0);
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+unsafe fn read_places(places: &[WheelhouseStripPlace]) -> Result<Vec<Place>, String> {
+    (places.iter())
+        .map(|place| {
+            Ok(Place {
+                key: place.key.read()?,
+                name: place.name.read()?,
+                icon: place.icon.read()?,
+                heading: place.heading.read()?,
+                current: place.current != 0,
+            })
+        })
+        .collect()
 }
 
 fn tallies(thread: &WheelhouseRichText) -> Vec<DocumentTally> {
@@ -141,11 +195,12 @@ fn tallies(thread: &WheelhouseRichText) -> Vec<DocumentTally> {
 
 fn entry_view(entry: &StripEntry) -> WheelhouseStripEntry {
     let optional = |value: &Option<String>| Text::borrowed(value.as_deref().unwrap_or(""));
-    let (opens, slot, document) = match &entry.opens {
-        Opens::Nothing => (WHEELHOUSE_STRIP_OPENS_NOTHING, "", ""),
-        Opens::Slot(slot) => (WHEELHOUSE_STRIP_OPENS_SLOT, slot.as_str(), ""),
-        Opens::Document { host, key } => (WHEELHOUSE_STRIP_OPENS_DOCUMENT, host.as_str(), key.as_str()),
-        Opens::Entity => (WHEELHOUSE_STRIP_OPENS_ENTITY, "", ""),
+    let (opens, slot, document, place) = match &entry.opens {
+        Opens::Nothing => (WHEELHOUSE_STRIP_OPENS_NOTHING, "", "", ""),
+        Opens::Slot(slot) => (WHEELHOUSE_STRIP_OPENS_SLOT, slot.as_str(), "", ""),
+        Opens::Document { host, key } => (WHEELHOUSE_STRIP_OPENS_DOCUMENT, host.as_str(), key.as_str(), ""),
+        Opens::Entity => (WHEELHOUSE_STRIP_OPENS_ENTITY, "", "", ""),
+        Opens::Place { slot, key } => (WHEELHOUSE_STRIP_OPENS_PLACE, slot.as_str(), "", key.as_str()),
     };
     let flags = [
         (entry.attention, WHEELHOUSE_STRIP_ATTENTION),
@@ -167,6 +222,7 @@ fn entry_view(entry: &StripEntry) -> WheelhouseStripEntry {
         opens,
         slot: Text::borrowed(slot),
         document: Text::borrowed(document),
+        place: Text::borrowed(place),
     }
 }
 
@@ -200,6 +256,7 @@ pub unsafe extern "C" fn wheelhouse_strip_get(
                     showing: view.showing != 0,
                     focused: view.focused != 0,
                     documents: view.thread.as_ref().map(tallies),
+                    places: read_places(slice(view.places, view.place_count)?)?,
                 };
                 kept.push((shown, thread_read(view)));
             }
@@ -217,6 +274,7 @@ pub unsafe extern "C" fn wheelhouse_strip_get(
             let layout = |text: fn(&wheelhouse_core::tool_strip::StripLayout) -> &String| {
                 Text::borrowed(strip.layout.as_ref().map_or("", |layout| text(layout)))
             };
+            let place_slots: Vec<Text> = strip.place_slots.iter().map(|slot| Text::borrowed(slot)).collect();
             let value = WheelhouseStrip {
                 sections: sections.as_ptr(),
                 section_count: sections.len(),
@@ -225,8 +283,19 @@ pub unsafe extern "C" fn wheelhouse_strip_get(
                 layout_name: layout(|layout| &layout.name),
                 layout_says: layout(|layout| &layout.says),
                 shown: strip.shown as u32,
+                place_slots: place_slots.as_ptr(),
+                place_slot_count: place_slots.len(),
             };
-            h.strip = Some(StripCache { value, workspace, stamp, views: kept, _strip: strip, _sections: sections, _entries: entries });
+            h.strip = Some(StripCache {
+                value,
+                workspace,
+                stamp,
+                views: kept,
+                _strip: strip,
+                _sections: sections,
+                _entries: entries,
+                _place_slots: place_slots,
+            });
         }
         Ok(&h.strip.as_ref().expect("just built").value as *const WheelhouseStrip)
     })

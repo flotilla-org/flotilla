@@ -5,7 +5,7 @@ mod common;
 use common::{entity, list, patch, refs, text, worker, Feed, CONFIG};
 use wheelhouse_core::managed::ContentState;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
-use wheelhouse_core::tool_strip::{DocumentTally, Opens, ShownView, StripEntry};
+use wheelhouse_core::tool_strip::{DocumentTally, Opens, Place, ShownView, StripEntry};
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataValue, Sidebar};
 
 const DAILY: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -336,12 +336,106 @@ fn invalid_strips_are_rejected() {
         ("an unknown matcher", of(r#"slots colour="red""#)),
         ("a nested loop", of(r#"for "vessel" kind="vessel" { for "issue" kind="issue"; }"#)),
         ("a field in a loop", of(r#"for "vessel" kind="vessel" { field "x" key="y"; }"#)),
+        ("places of no slot", of("places")),
+        ("places listed twice", of(r#"places key="t:a"; places key="t:a""#)),
         ("an unbound of", of(r#"for "vessel" kind="vessel" { match "k" of="vessel"; }"#)),
         ("the subject's own binding", of(r#"for "convoy" kind="convoy""#)),
         ("an undeclared visibility policy", of(r#"for "vessel" kind="vessel" visibility="nope""#)),
     ];
     for (what, config) in cases {
         assert!(Sidebar::new(&format!("{CONFIG}\n{config}")).is_err(), "{what} should be rejected");
+    }
+}
+
+/// A View of a kind the strip knows nothing of, with places, and a
+/// workspace that lists them.
+const ATLAS: &str = r#"
+workspace kind="atlas" name="Atlas" {
+  slot "map" kind="scroll_region_fixture" link=""
+  slot "index" kind="table" link="t:/tables/places"
+  strip {
+    section "Map" { places key="t:map"; };
+    section "Views" { slots rest=true; };
+  }
+}
+"#;
+
+fn atlas() -> Sidebar {
+    let mut sidebar = Sidebar::new(&format!("{CONFIG}\n{ATLAS}")).unwrap();
+    sidebar.dispatch(Action::OpenTemplate { workspace: worker(), template: "atlas".into(), id: None, name: None }).unwrap();
+    observe(&mut sidebar);
+    sidebar
+}
+
+fn place(key: &str, name: &str, heading: &str, current: bool) -> Place {
+    Place { key: key.into(), name: name.into(), icon: "map".into(), heading: heading.into(), current }
+}
+
+fn map(showing: bool, places: Vec<Place>) -> ShownView {
+    ShownView { places, ..view("t:map", showing, false) }
+}
+
+#[test]
+fn a_views_places_are_listed_under_their_headings() {
+    let sidebar = atlas();
+    let places = vec![
+        place("north", "North", "", false),
+        place("south", "South", "Seas", true),
+        place("east", "East", "", false),
+        place("peak", "Peak", "Hills", false),
+    ];
+    let views = [map(true, places.clone())];
+    assert_eq!(
+        listed(&sidebar, &views),
+        [
+            section("Map", &["North: "]),
+            section("Seas", &["South: ", "East: "]),
+            section("Hills", &["Peak: "]),
+            section("Views", &["Index: Not shown"]),
+        ],
+        "a heading starts a section and lasts until the next; the View itself isn't listed again"
+    );
+    let south = entry(&sidebar, &views, "South");
+    assert_eq!(south.opens, Opens::Place { slot: "t:map".into(), key: "south".into() });
+    assert_eq!((south.icon.as_deref(), south.focused, south.weak), (Some("map"), true, false));
+    assert!(!entry(&sidebar, &views, "North").focused);
+    assert!(!entry(&sidebar, &[map(false, places)], "South").focused, "a View behind another tab shows nowhere");
+    assert_eq!(sidebar.strip(worker(), &views).place_slots, ["t:map"]);
+    assert!(crew().strip(worker(), &[]).place_slots.is_empty());
+}
+
+#[test]
+fn a_view_without_places_is_listed_itself_and_the_list_may_change() {
+    let sidebar = atlas();
+    let none = [map(true, vec![])];
+    assert_eq!(listed(&sidebar, &none), [section("Map", &["Map: "]), section("Views", &["Index: Not shown"])]);
+    assert_eq!(entry(&sidebar, &none, "Map").opens, Opens::Slot("t:map".into()));
+    assert!(sidebar.strip(worker(), &none).shown);
+
+    // A list that grows, with long names, whose current one moves.
+    let long = "A place whose name is far longer than any strip is wide, as a message's first line is";
+    let mut places: Vec<Place> = (0..200).map(|i| place(&i.to_string(), &format!("{long} {i}"), "", i == 0)).collect();
+    let before = entries(&sidebar, &[map(true, places.clone())]);
+    places[0].current = false;
+    places[150].current = true;
+    places.push(place("200", "Newest", "", false));
+    let after = entries(&sidebar, &[map(true, places)]);
+    assert_eq!(after.len(), before.len() + 1);
+    let keys = |entries: &[StripEntry]| entries.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&after)[..200], keys(&before)[..200], "each keeps its key");
+    assert_eq!(after.iter().filter(|entry| entry.focused).map(|entry| &entry.key).collect::<Vec<_>>(), ["place/t:map/150"]);
+}
+
+// Behaviour: Settings and Connect are workspaces of the bundled templates'.
+#[test]
+fn the_bundled_settings_and_connect_workspaces_open() {
+    for (template, slot, named) in [("settings", "t:settings", Some(vec!["t:settings"])), ("connect", "t:connect", None)] {
+        let mut sidebar = Sidebar::new(DAILY).unwrap();
+        sidebar.dispatch(Action::OpenTemplate { workspace: worker(), template: template.into(), id: None, name: None }).unwrap();
+        observe(&mut sidebar);
+        let strip = sidebar.strip(worker(), &[view(slot, true, true)]);
+        assert_eq!(strip.place_slots, named.clone().unwrap_or_default());
+        assert_eq!(strip.shown, named.is_some(), "{template}");
     }
 }
 

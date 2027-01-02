@@ -50,6 +50,31 @@ uishell_template_open(CFG_Node *window, String8 kind, String8 id, String8 name, 
   scratch_end(scratch);
 }
 
+// Shows the workspace of template `kind`, which is on no subject, with its
+// slot `slot` in front, and returns that View.
+internal RD_ViewAddress
+uishell_template_show(String8 kind, String8 slot)
+{
+  CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
+  if(window == &cfg_nil_node) { window = cfg_node_from_id(rd_state->last_focused_window); }
+  uishell_template_open(window, kind, str8_zero(), str8_zero(), str8_zero());
+  RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
+  if(ws == &rd_nil_window_state) { return rd_nil_view_address; }
+  CFG_Node *owner = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
+  RD_ViewAddress view = uishell_store_placed_view(owner, slot);
+  if(rd_view_address_is_nil(view))
+  {
+    uishell_store_show_slot(owner, 0, slot);
+    view = uishell_store_placed_view(owner, slot);
+  }
+  if(!rd_view_address_is_nil(view))
+  {
+    if(rd_panel_exists(rd_panel_from_view(view))) { rd_panel_focus_mark(rd_panel_from_view(view)); }
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_panel_from_view(view), .view = view, .tab = view) { uishell_push_cmd_current(str8_lit("focus_tab")); }
+  }
+  return view;
+}
+
 // Opens the inbox of `entity`, labelled `label` in the sidebar.
 internal void
 uishell_template_open_inbox_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label)

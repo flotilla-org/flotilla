@@ -1426,13 +1426,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 // It takes its entity's primary action.
 #define WHEELHOUSE_STRIP_OPENS_ENTITY 3
 
+// It shows the View of `slot` and has it go to its place `place`.
+#define WHEELHOUSE_STRIP_OPENS_PLACE 4
+
 // It waits on the person.
 #define WHEELHOUSE_STRIP_ATTENTION 1
 
 // There is nothing in it yet, or it isn't on screen.
 #define WHEELHOUSE_STRIP_WEAK 2
 
-// Its View has the focus.
+// Its View has the focus, or it is the place showing.
 #define WHEELHOUSE_STRIP_FOCUSED 4
 
 // `count` is how many are left of what it counts.
@@ -3602,6 +3605,8 @@ typedef struct {
   uint32_t open;
   // Whose the pages from here on are; empty for the same as the last.
   WheelhouseText whose;
+  // A symbolic name or a glyph.
+  WheelhouseText icon;
 } WheelhouseSettingsTab;
 
 typedef struct {
@@ -3982,6 +3987,7 @@ typedef struct {
   uint32_t opens;
   WheelhouseText slot;
   WheelhouseText document;
+  WheelhouseText place;
 } WheelhouseStripEntry;
 
 typedef struct {
@@ -4002,7 +4008,24 @@ typedef struct {
   WheelhouseText layout_says;
   // Whether the workspace shows its strip.
   uint32_t shown;
+  // The slots whose Views' places are listed: while the strip is on
+  // screen, such a View needs no picker of its own.
+  const WheelhouseText *place_slots;
+  size_t place_slot_count;
 } WheelhouseStrip;
+
+// Somewhere within a View that it can be asked to go to, such as a page.
+typedef struct {
+  // Which place it is, whatever it is called.
+  WheelhouseText key;
+  WheelhouseText name;
+  // A symbolic name or a glyph; empty for none.
+  WheelhouseText icon;
+  // What the places from here are under; empty for the same as the last.
+  WheelhouseText heading;
+  // It is the one the View is showing.
+  uint32_t current;
+} WheelhouseStripPlace;
 
 // A View in a tab of the workspace.
 typedef struct {
@@ -4016,6 +4039,9 @@ typedef struct {
   // The agent's thread it has read, whose state documents the strip
   // counts; NULL for none.
   const WheelhouseRichText *thread;
+  // The places it has, in order.
+  const WheelhouseStripPlace *places;
+  size_t place_count;
 } WheelhouseStripView;
 
 // How setting up stands; its texts are good until the next call with the

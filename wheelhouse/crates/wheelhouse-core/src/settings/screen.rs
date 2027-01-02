@@ -40,6 +40,22 @@ impl Page {
         }
     }
 
+    /// A symbolic name or a glyph, which tells the pages apart where there
+    /// is no room for their names.
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Theme => "palette",
+            Page::Text => "Aa",
+            Page::Window => "workspace",
+            Page::Sidebar => "sidebar",
+            Page::Terminal => "terminal",
+            Page::Keys => "⌘",
+            Page::Overview => "overview",
+            Page::Privacy => "lock",
+            Page::Project => "folder",
+        }
+    }
+
     fn about(self) -> &'static str {
         match self {
             Page::Theme => "Colors and shape, on every device of yours",
@@ -94,6 +110,7 @@ impl More {
 pub struct Tab {
     pub page: Page,
     pub label: String,
+    pub icon: &'static str,
     pub open: bool,
 }
 
@@ -168,7 +185,7 @@ impl Screen {
     /// open project is called.
     pub fn view<'h>(&self, settings: &Settings, project: &str, host: impl Fn(&str) -> &'h str) -> View {
         let finding = !self.search.is_empty();
-        let tab = |page: Page, label: &str| Tab { page, label: label.to_owned(), open: !finding && page == self.page };
+        let tab = |page: Page, label: &str| Tab { page, label: label.to_owned(), icon: page.icon(), open: !finding && page == self.page };
         let mut view =
             View { whose: vec![Whose { title: "You", pages: YOURS.map(|page| tab(page, page.title())).into() }], ..View::default() };
         if !project.is_empty() {

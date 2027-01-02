@@ -72,9 +72,8 @@ uishell_settings_label(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, String8 te
 //~ The ways in: a search over every page, and the pages by whose they are
 
 internal void
-uishell_settings_open(UIShell_SettingsPage *p, WheelhouseText name)
+uishell_settings_open(UIShell_SettingsPageState *v, WheelhouseText name)
 {
-  UIShell_SettingsPageState *v = p->v;
   wheelhouse_settings_page_open(v->core, name);
   uishell_text_box_clear(&v->search);
   v->color_row = 0;
@@ -116,12 +115,7 @@ internal void
 uishell_settings_tabs(UIShell_SettingsPage *p, Rng2F32 rect)
 {
   UIShell_Look *l = &p->look;
-  UI_Box *list = &ui_nil_box;
-  UI_Parent(p->root) UI_Rect(rect) UI_ChildLayoutAxis(Axis2_Y)
-  {
-    list = ui_build_box_from_string(UI_BoxFlag_Floating|UI_BoxFlag_Clip|UI_BoxFlag_Scroll|UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|UI_BoxFlag_AllowOverflowY,
-                                    str8_lit("###settings_tabs"));
-  }
+  UI_Box *list = uishell_scroll_box(p->root, rect, UI_BoxFlag_Floating, str8_lit("###settings_tabs"));
   F32 y = 0, w = dim_2f32(rect).x;
   for(U64 i = 0; i < p->shown.tab_count; i += 1)
   {
@@ -135,10 +129,9 @@ uishell_settings_tabs(UIShell_SettingsPage *p, Rng2F32 rect)
       y += l->line + l->space_xs;
     }
     UIShell_MenuRow row = {.label = uishell_sidebar_string(tab->label), .selected = tab->open};
-    if(uishell_menu_row(l, list, &y, &row, push_str8f(p->scratch, "settings_tab_%S", name))) { uishell_settings_open(p, tab->name); }
+    if(uishell_menu_row(l, list, &y, &row, push_str8f(p->scratch, "settings_tab_%S", name))) { uishell_settings_open(p->v, tab->name); }
   }
-  UI_Parent(list) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(y, 1)) { ui_spacer(ui_px(y, 1)); }
-  ui_signal_from_box(list);
+  uishell_scroll_box_end(list, y);
 }
 
 ////////////////////////////////
@@ -692,7 +685,7 @@ uishell_settings_menu(UIShell_SettingsPage *p)
   switch(v->open)
   {
     default:{}break;
-    case UIShell_SettingsMenu_Pages: { uishell_settings_open(p, p->shown.tabs[chosen].name); }break;
+    case UIShell_SettingsMenu_Pages: { uishell_settings_open(p->v, p->shown.tabs[chosen].name); }break;
     case UIShell_SettingsMenu_Choices: { uishell_settings_change(row, WHEELHOUSE_CHANGE_TO, uishell_sidebar_string(row->choices[chosen].value)); }break;
     case UIShell_SettingsMenu_More:
     {
@@ -709,8 +702,30 @@ uishell_settings_menu(UIShell_SettingsPage *p)
   rd_request_frame();
 }
 
+// Its pages as places of the View, by whose they are.
+internal U64
+uishell_settings_places(Arena *arena, WheelhouseSettingsView *shown, WH_ViewPlace **out)
+{
+  WH_ViewPlace *places = push_array(arena, WH_ViewPlace, shown->tab_count);
+  for(U64 i = 0; i < shown->tab_count; i += 1)
+  {
+    const WheelhouseSettingsTab *tab = &shown->tabs[i];
+    places[i] = (WH_ViewPlace){uishell_sidebar_string(tab->name), uishell_sidebar_string(tab->label), uishell_sidebar_string(tab->icon),
+                               uishell_sidebar_string(tab->whose), tab->open};
+  }
+  *out = places;
+  return shown->tab_count;
+}
+
 internal void
-uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
+uishell_settings_show(UIShell_SettingsPageState *v, WheelhouseSettingsView *out)
+{
+  wheelhouse_settings_page_show(v->core, rd_state->settings, rd_setting_held_text, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), out);
+}
+
+// `listed`: its pages are listed beside it, so it has no list of its own.
+internal void
+uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim, B32 listed)
 {
   Temp scratch = scratch_begin(0, 0);
   UIShell_SettingsPage page = {.look = uishell_look(), .scratch = scratch.arena, .v = v}, *p = &page;
@@ -724,13 +739,20 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   p->root->background_color = l->on_ground ? l->ground : l->surface;
   if(v->open && uishell_menu_dismissed(&v->menu, p->root, &v->focus, str8_lit("settings"))) { v->open = UIShell_SettingsMenu_None; }
 
-  wheelhouse_settings_page_show(v->core, rd_state->settings, rd_setting_held_text, 0, cfg_change_gen(), uishell_sidebar_text(uishell_settings_project()), &p->shown);
+  uishell_settings_show(v, &p->shown);
+  if(listed && v->open == UIShell_SettingsMenu_Pages) { v->open = UIShell_SettingsMenu_None; }
   uishell_settings_menu(p);
 
   F32 pad = l->space_s, tabs_w = floor_f32(l->px*13);
   B32 narrow = dim.x < l->px*46;
   Rng2F32 content = r2f32p(tabs_w + 2*pad, pad, dim.x - pad, dim.y - pad);
-  if(narrow)
+  if(listed)
+  {
+    F32 search_w = Min(floor_f32(l->px*18), dim.x - 2*pad);
+    F32 search_h = uishell_settings_search(p, r2f32p(dim.x - pad - search_w, pad, dim.x - pad, 0));
+    content = r2f32p(pad, 2*pad + search_h, dim.x - pad, dim.y - pad);
+  }
+  else if(narrow)
   {
     String8 open = str8_lit("Pages");
     for(U64 i = 0; i < p->shown.tab_count; i += 1) { if(p->shown.tabs[i].open) { open = uishell_sidebar_string(p->shown.tabs[i].label); } }
@@ -749,11 +771,12 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
   }
 
   // A page of its own for each, so each keeps its place and starts at its top.
-  UI_Parent(p->root) UI_Rect(content) UI_BackgroundColor(l->background) UI_CornerRadius(l->radius_card) UI_ChildLayoutAxis(Axis2_Y)
+  UI_BackgroundColor(l->background)
   {
-    p->content = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_Scroll|UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|
-                                           UI_BoxFlag_AllowOverflowY, "###settings_content_%S", uishell_sidebar_string(p->shown.title));
+    p->content = uishell_scroll_box(p->root, content, UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground,
+                                    push_str8f(scratch.arena, "###settings_content_%S", uishell_sidebar_string(p->shown.title)));
   }
+  for EachIndex(c, Corner_COUNT) { p->content->corner_radii[c] = l->radius_card; }
   Vec2F32 content_dim = dim_2f32(content);
   Rng2F32 column = uishell_page(l, r2f32p(0, 0, content_dim.x, content_dim.y), 0).column;
   p->x0 = column.x0, p->x1 = column.x1, p->y = column.y0;
@@ -769,8 +792,7 @@ uishell_settings_page(UIShell_SettingsPageState *v, Vec2F32 dim)
     first = end;
   }
   p->y += l->space_l;
-  UI_Parent(p->content) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(p->y, 1)) { ui_spacer(ui_px(p->y, 1)); }
-  ui_signal_from_box(p->content);
+  uishell_scroll_box_end(p->content, p->y);
   if(shows && p->said_y1 > 0)
   {
     // Asked again until it stays: a page that has just grown scrolls only as
@@ -799,11 +821,14 @@ WH_VIEW_UI_FUNCTION_DEF(user_settings)
     v->arena = rd_push_view_arena();
     rd_view_state_from_view(ctx->settings.view)->release_user_data = uishell_settings_page_release;
   }
-  if(uishell_settings_page_wanted.size)
-  {
-    wheelhouse_settings_page_open(v->core, rd_setting_text(uishell_settings_page_wanted));
-    uishell_text_box_clear(&v->search);
-    uishell_settings_page_wanted = str8_zero();
-  }
-  uishell_settings_page(v, dim_2f32(ctx->rect));
+  String8 asked = wh_view_place_asked(ctx);
+  if(asked.size) { uishell_settings_open(v, uishell_sidebar_text(asked)); }
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseSettingsView shown = {0};
+  uishell_settings_show(v, &shown);
+  WH_ViewPlace *places = 0;
+  U64 count = uishell_settings_places(scratch.arena, &shown, &places);
+  B32 listed = wh_view_places(ctx, places, count);
+  scratch_end(scratch);
+  uishell_settings_page(v, dim_2f32(ctx->rect), listed);
 }
