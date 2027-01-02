@@ -23,7 +23,6 @@ zstd = {workspace = true}
 [dev-dependencies]
 async-trait = {workspace = true}
 hegeltest = {workspace = true}
-serde = {workspace = true, features = ["derive"]}
 tokio = {workspace = true, features = ["full", "test-util", "macros", "rt"]}
 
 [lints.rust.unexpected_cfgs]
