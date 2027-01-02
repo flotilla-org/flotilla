@@ -4,6 +4,7 @@ Kind tables only; the shared tables are in `crew.sql`.
 
 | Table | Role | Columns | From enum expansion | Child tables | Indexes |
 |---|---|--:|---|---|---|
+| `hibernation` | root | 7 | – | – | `by_work` (convoy, launch_of) |
 | `process` | root | 26 | 2: `ending` 2 | – | `live` (state_since), `by_environment` (environment), `by_holder` (holder), `by_launch` (launch_of, launch), `by_agent_session` (agent_session) |
 | `process_launch_facts` | root | 7 | – | – | – |
 | `terminal_launch_facts` | root | 10 | – | – | – |
@@ -24,6 +25,7 @@ Interned column domains:
 
 | Table | Column | Domain |
 |---|---|---|
+| `hibernation` | `launch_of` | `ln` |
 | `process` | `launch_of` | `ln` |
 | `process` | `holder` | `hl` |
 | `process` | `harness` | `ad` |

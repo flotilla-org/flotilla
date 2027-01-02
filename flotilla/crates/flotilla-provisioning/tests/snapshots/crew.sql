@@ -56,6 +56,25 @@ CREATE TABLE snapshot_cause (
 CREATE TABLE codes (
   kind TEXT NOT NULL, field TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
   PRIMARY KEY (kind, field, code)) STRICT, WITHOUT ROWID;
+CREATE TABLE "hibernation" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "convoy" INTEGER NOT NULL REFERENCES "resource_identity" ("id"),
+  "launch_of" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "environment" TEXT NOT NULL,
+  "since" INTEGER NOT NULL,
+  "woken" INTEGER
+) STRICT;
+CREATE INDEX "hibernation_by_work" ON "hibernation" ("convoy", "launch_of");
+CREATE VIEW "hibernation_view" AS SELECT
+  "hibernation"."id",
+  "hibernation"."version",
+  "hibernation"."convoy",
+  (SELECT "s" FROM "strings" WHERE "id" = "hibernation"."launch_of") AS "launch_of",
+  "hibernation"."environment",
+  "hibernation"."since",
+  "hibernation"."woken"
+FROM "hibernation";
 CREATE TABLE "process" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
