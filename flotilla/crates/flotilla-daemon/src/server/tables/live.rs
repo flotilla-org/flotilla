@@ -590,7 +590,7 @@ impl Live {
         };
         let (query, carrier, shape) = (&self.query, &self.carrier, &*self.query.shape);
         let sequence = at.values().sum();
-        for row in &rows {
+        for row in rows.iter() {
             let row = Entry { row, shape };
             self.pending.push_back(carrier.upsert(&carrier.key(shape, &row)?, &carrier.row(query, &row)?, sequence)?);
         }

@@ -49,6 +49,8 @@ mod error;
 mod handle;
 mod index;
 mod line;
+mod log_rows;
+pub use log_rows::{LogCell, LogRow, LogRows};
 mod memory;
 mod moment;
 pub mod moving;

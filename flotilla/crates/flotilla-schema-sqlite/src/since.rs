@@ -202,7 +202,7 @@ impl Read<'_> {
         let log = self.view().entries();
         let named = History::of(record.home, record.kind.as_str(), record.name, 1);
         let newest = |history: History<'_>| -> Result<Option<(u64, What)>, StoreError> {
-            Ok(log.history(history)?.first().map(|logged| (logged.position(), logged.entry.what())))
+            Ok(log.first_of(history)?)
         };
         let up_to = |what| newest(History { from: position, ..named.newest_first().only(what) });
         let rebuilt = |placed: Option<Placed>| {

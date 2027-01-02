@@ -6,7 +6,7 @@ use super::{
     Retired, SubjectTable, Table,
 };
 use flotilla_engine_store::{
-    store::{Earlier, Kept, MemoryHeld, MemoryReading, MemoryRow, Rebuilt, Store, StoreError, Touched},
+    store::{Earlier, Kept, LogCell, LogRow, MemoryHeld, MemoryReading, MemoryRow, Rebuilt, Store, StoreError, Touched},
     stream::Service,
     views::{Subscription, ViewRead, Views},
 };
@@ -1409,18 +1409,17 @@ fn reference(address: &str) -> String {
 
 /// One row of a kind's log, its values in the order of the table's columns.
 pub(super) struct Logged<'a> {
-    pub row: &'a [Stored],
+    pub row: LogRow<'a>,
     pub shape: &'a Shape,
 }
 
 impl Cells for Logged<'_> {
     fn held(&self, at: usize) -> Result<Field<'_>, String> {
-        Ok(match (&self.row[at], &self.shape.column(at).ty) {
-            (Stored::Null, _) => Field::Null,
-            (Stored::Int(value), ColumnType::Timestamp) => Field::Time(*value),
-            (Stored::Int(value), _) => Field::Int(*value),
-            (Stored::Text(text) | Stored::Str(text), _) => Field::Text(text.into()),
-            _ => return Err("unresolved local value".into()),
+        Ok(match (self.row.cell(at), &self.shape.column(at).ty) {
+            (LogCell::Null, _) => Field::Null,
+            (LogCell::Int(value), ColumnType::Timestamp) => Field::Time(value),
+            (LogCell::Int(value), _) => Field::Int(value),
+            (LogCell::Text(text), _) => Field::Text(text.into()),
         })
     }
 }

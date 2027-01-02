@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use flotilla_cbor::ErrorKind;
 use flotilla_schema::{
-    By, Cause, Change, ChangeHeader, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, Named, Step, Timestamp, Value, LOG_LIMITS,
+    By, Cause, Change, ChangeHeader, ChangeItem, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, LentChange, LentEvent, Named, Step,
+    Timestamp, Value, LOG_LIMITS, STARTED_BY_SESSION,
 };
 use hegel::{generators as gs, TestCase};
 
@@ -89,29 +90,94 @@ fn sequence(tc: &TestCase) -> u64 {
     tc.draw(gs::integers::<u64>().min_value(0).max_value(i64::MAX as u64))
 }
 
+fn event(tc: &TestCase) -> Event {
+    Event {
+        topic: Code::new("all"),
+        kind: KindCode::new(tc.draw(gs::sampled_from(vec!["a", "k1", "zz_9", "abcdefgh"]))),
+        name: name(tc),
+        home: name(tc),
+        home_seq: sequence(tc),
+        prev_seq: sequence(tc),
+        cause: cause(tc),
+        change: sequence(tc),
+        about: tc.draw(gs::booleans()).then(|| identity(tc)),
+        arguments: tc.draw(gs::booleans()).then(|| tc.draw(gs::binary().max_size(8))),
+        effect: effect(tc),
+    }
+}
+
 // Behaviour (#3392 G8): an entry and its effect decode to what they encode, for every cause,
 // change and value variant, across the integer bounds, with and without a payload, a master and
 // objects; the encoding is deterministic.
 #[hegel::test]
 fn events_round_trip_through_cbor(tc: TestCase) {
-    let event = Event {
-        topic: flotilla_schema::Code::new("all"),
-        kind: KindCode::new(tc.draw(gs::sampled_from(vec!["a", "k1", "zz_9", "abcdefgh"]))),
-        name: name(&tc),
-        home: name(&tc),
-        home_seq: sequence(&tc),
-        prev_seq: sequence(&tc),
-        cause: cause(&tc),
-        change: sequence(&tc),
-        about: tc.draw(gs::booleans()).then(|| identity(&tc)),
-        arguments: tc.draw(gs::booleans()).then(|| tc.draw(gs::binary().max_size(8))),
-        effect: effect(&tc),
-    };
+    let event = event(&tc);
     let bytes = event.encode().expect("encode");
     assert_eq!(Event::decode(&bytes).expect("decode"), event);
     assert_eq!(event.clone().encode().expect("encode"), bytes);
     let effect = event.effect.encode().expect("encode");
     assert_eq!(Effect::decode(&effect).expect("decode"), event.effect);
+}
+
+/// `bytes` with up to three of them changed, or cut short: most are still CBOR, of other types and keys.
+fn damaged(tc: &TestCase, mut bytes: Vec<u8>) -> Vec<u8> {
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(0).max_value(3)) {
+        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(bytes.len() - 1));
+        bytes[at] = match tc.draw(gs::booleans()) {
+            true => tc.draw(gs::integers::<u8>()),
+            // Another major type with the same argument, or another length near it.
+            false => bytes[at] ^ tc.draw(gs::sampled_from(vec![0x01, 0x02, 0x20, 0x40, 0x60, 0x80])),
+        };
+    }
+    if tc.draw(gs::integers::<u8>().min_value(0).max_value(9)) == 0 {
+        bytes.truncate(tc.draw(gs::integers::<usize>().min_value(0).max_value(bytes.len())));
+    }
+    bytes
+}
+
+// Behaviour (#6231): an entry read in place says what the decoded one does, and bytes that one
+// refuses are refused with the same error.
+#[hegel::test(test_cases = 2000)]
+fn an_entry_read_in_place_says_what_the_decoded_one_does(tc: TestCase) {
+    let mut event = event(&tc);
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(0).max_value(2)) {
+        let values = BTreeMap::from([(STARTED_BY_SESSION.to_owned(), value(&tc)), (name(&tc), value(&tc))]);
+        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(event.effect.changes.len()));
+        event.effect.changes.insert(at, Change::Set { row: row(&tc), field: name(&tc), values });
+    }
+    let bytes = damaged(&tc, event.encode().expect("encode"));
+    match (LentEvent::read(&bytes), Event::decode(&bytes)) {
+        (Ok(lent), Ok(event)) => {
+            let Event { kind, name, home, home_seq, cause, change, .. } = &event;
+            assert_eq!((lent.kind, lent.name, lent.home), (*kind, &**name, &**home));
+            assert_eq!((lent.home_seq, lent.cause, lent.change), (*home_seq, *cause, *change));
+            let unsaid = ChangeHeader { home: home.clone(), seq: 1, writer: "w".into(), at: Timestamp(1), items: Vec::new(), by: By::Nobody };
+            assert_eq!(lent.started_by, event.made_by(&unsaid).shown());
+        }
+        (Err(lent), Err(whole)) => assert_eq!(lent.to_string(), whole.to_string()),
+        (lent, whole) => panic!("{lent:?} in place, {whole:?} decoded"),
+    }
+}
+
+// Behaviour (#6231): as for an entry, for the change that wrote it.
+#[hegel::test(test_cases = 1000)]
+fn a_change_read_in_place_says_what_the_decoded_one_does(tc: TestCase) {
+    let items = (0..tc.draw(gs::integers::<usize>().min_value(0).max_value(2)))
+        .map(|_| ChangeItem::new(identity(&tc), tc.draw(gs::booleans()).then(|| name(&tc))))
+        .collect();
+    let by = match tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+        0 => By::Nobody,
+        1 => By::NotKnown,
+        _ => By::Known(name(&tc).into()),
+    };
+    let at = Timestamp(tc.draw(gs::integers::<i64>()));
+    let change = ChangeHeader { home: name(&tc), seq: sequence(&tc), writer: name(&tc), at, items, by };
+    let bytes = damaged(&tc, flotilla_cbor::to_vec(&change, &LOG_LIMITS).expect("encode"));
+    match (LentChange::read(&bytes), flotilla_cbor::from_slice::<ChangeHeader>(&bytes, &LOG_LIMITS)) {
+        (Ok(lent), Ok(change)) => assert_eq!((lent.seq, lent.at, lent.by), (change.seq, change.at, change.by.shown())),
+        (Err(lent), Err(whole)) => assert_eq!(lent.0.to_string(), whole.to_string()),
+        (lent, whole) => panic!("{lent:?} in place, {whole:?} decoded"),
+    }
 }
 
 // Behaviour (#5696): a change header leaves out who asked while nobody did, as every header before

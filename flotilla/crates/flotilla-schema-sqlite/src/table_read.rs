@@ -8,17 +8,22 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, VecDeque},
-    sync::Arc,
+    collections::{hash_map::Entry as Slot, BTreeMap, BinaryHeap, HashMap},
+    ops::Range,
 };
 
 use flotilla_schema::{
-    engine::{Entry, EntryLog, History, Logged, PageLimit, What},
-    Cause, ChangeHeader, Code, Effect, Event, Filterable, KindRegistry, Table, TableSet, Value,
+    engine::{History, PageLimit, What},
+    Cause, Code, Filterable, KindRegistry, LentEvent, Table, TableSet, Timestamp,
 };
 use rigging_condition::{Checked, Condition, Lookup, Path, Row, Timestamp as Instant, Type, Value as Cell};
 
-use crate::{store::View, StoreError};
+use crate::{
+    entry_log::Lent,
+    log_rows::{Column, LogRows, Packed, Word, Writing},
+    store::View,
+    StoreError,
+};
 
 /// How much of a log one page of a read takes.
 const PAGE: PageLimit = PageLimit { entries: 1024, bytes: 8 * 1024 * 1024 };
@@ -41,8 +46,8 @@ pub enum LogOrder {
 
 pub struct TableRead {
     pub descriptor: Table,
-    /// Each row's values, in the order of the descriptor's key and then its columns.
-    pub rows: Vec<Vec<Value>>,
+    /// Each row's values in the order of the descriptor's key and then its columns.
+    pub rows: LogRows,
     /// The last position of every home's log as it was read.
     pub positions: Positions,
     /// Where the next page starts, when there are more rows: a home not named has none left.
@@ -55,9 +60,9 @@ pub enum LogSince {
     Expired(String),
     Changed {
         /// The entries written, as a [`TableRead`]'s rows.
-        rows: Vec<Vec<Value>>,
-        /// The keys of the entries that went with their archived record: home and sequence.
-        gone: Vec<Vec<Value>>,
+        rows: LogRows,
+        /// The entries that went with their archived record, which have a home and a sequence alone.
+        gone: LogRows,
         /// How far this read, and whether there is more to read.
         positions: Positions,
         more: bool,
@@ -66,26 +71,30 @@ pub enum LogSince {
 
 /// One row of the read, by its filterable columns' paths.
 struct Cells<'a> {
-    row: &'a [Value],
-    names: &'a [String],
-    fields: &'a Filterable,
+    row: &'a Packed,
+    rows: &'a Writing,
+    projection: &'a Projection<'a>,
 }
 
 impl Row for Cells<'_> {
     fn get(&self, path: &Path) -> Lookup<'_> {
-        let field = self.fields.column(path).zip(self.fields.schema().field(path));
-        let cell = field.and_then(|(column, field)| match (&field.ty, &self.row[self.names.iter().position(|name| *name == column)?]) {
-            (Type::Timestamp, Value::Int(micros)) => Some(Cell::Timestamp(Instant::from_unix_micros(*micros)?)),
-            (_, Value::Int(value)) => Some(Cell::Int(*value)),
-            (_, Value::Text(value)) => Some(Cell::String(value.clone())),
-            _ => None,
-        });
-        cell.map_or(Lookup::Absent, |cell| Lookup::Present(Cow::Owned(cell)))
+        let fields = &self.projection.fields;
+        let Some((column, field)) = fields.column(path).zip(fields.schema().field(path)) else { return Lookup::Absent };
+        let int = |value: i64| match field.ty {
+            Type::Timestamp => Instant::from_unix_micros(value).map(Cell::Timestamp),
+            _ => Some(Cell::Int(value)),
+        };
+        let cell = match Column::named(column) {
+            Column::Sequence => int(i64::try_from(self.row.sequence).unwrap_or(i64::MAX)).map(Cow::Owned),
+            Column::At => self.row.at.and_then(|at| int(at.micros())).map(Cow::Owned),
+            column => self.rows.operand(self.row, column).map(Cow::Borrowed),
+        };
+        cell.map_or(Lookup::Absent, Lookup::Present)
     }
 }
 
 /// The names of a kind's edges and of its root state's labels, which its log's entries hold as
-/// codes. A code a later build wrote has none here.
+/// codes, each by its place. A code a later build wrote has none here.
 struct Names<'k> {
     set: &'k TableSet,
     labels: &'k [(String, String)],
@@ -97,19 +106,70 @@ impl<'k> Names<'k> {
         Self { set, labels }
     }
 
-    fn edge(&self, code: Code) -> Option<&'k str> {
-        self.set.edges.iter().position(|edge| *edge == code).map(|at| self.set.edge_names[at].as_str())
+    fn edge(&self, code: Code) -> Option<usize> {
+        self.set.edges.iter().position(|edge| *edge == code)
     }
 
-    fn label(&self, code: Code) -> Option<&'k str> {
-        self.labels.iter().find(|(label, _)| label == code.as_str()).map(|(_, name)| name.as_str())
+    fn label(&self, code: Code) -> Option<usize> {
+        self.labels.iter().position(|(label, _)| label == code.as_str())
+    }
+}
+
+/// An event of a page being read, without what it changed.
+#[derive(Clone, Copy)]
+struct Brief {
+    position: u64,
+    change: u64,
+    cause: Cause,
+}
+
+impl Brief {
+    fn of(event: &LentEvent<'_>) -> Self {
+        Self { position: event.home_seq, change: event.change, cause: event.cause }
+    }
+}
+
+/// An event of a page of a kind's log, its texts among the page's.
+struct Scanned {
+    brief: Brief,
+    name: Range<usize>,
+    started_by: Option<Range<usize>>,
+}
+
+/// A page of a kind's entries in one home's log. Each is read whole before any is looked at: a record
+/// is looked up in the log too.
+#[derive(Default)]
+struct Scan {
+    text: String,
+    events: Vec<Scanned>,
+}
+
+impl Scan {
+    /// Reads the page from `from` on, in place of the one before it: its last position.
+    fn read(&mut self, view: &View<'_>, home: &str, kind: &str, from: u64) -> Result<Option<u64>, StoreError> {
+        let Self { text, events } = self;
+        text.clear();
+        events.clear();
+        let mut last = None;
+        view.core.log.lend_of_kind(home, kind, from, PAGE, |lent| {
+            last = Some(lent.position());
+            let Lent::Event(event) = lent else { return };
+            let mut keep = |of: &str| {
+                let start = text.len();
+                text.push_str(of);
+                start..text.len()
+            };
+            let (name, started_by) = (keep(event.name), event.started_by.map(&mut keep));
+            events.push(Scanned { brief: Brief::of(&event), name, started_by });
+        })?;
+        Ok(last)
     }
 }
 
 /// Where the name was last expunged in `home`'s log: 0 for never, or for longer ago than is kept.
 fn last_expunged(view: &View<'_>, kind: &str, home: &str, name: &str) -> Result<u64, StoreError> {
     let last = History::of(home, kind, name, 1).only(What::Expunge).newest_first();
-    Ok(view.core.log.history(last)?.first().map_or(0, Logged::position))
+    Ok(view.core.log.first_of(last)?.map_or(0, |(position, _)| position))
 }
 
 /// Which events in one home's log are of archived records, or their expunges: those entries stay
@@ -117,47 +177,61 @@ fn last_expunged(view: &View<'_>, kind: &str, home: &str, name: &str) -> Result<
 /// use again.
 struct Archived<'v> {
     view: &'v View<'v>,
-    kind: &'v str,
+    set: &'v TableSet,
     home: &'v str,
-    /// Where each name still in use was last expunged; 0 for never.
-    expunged: BTreeMap<String, u64>,
+    /// The records met, by their ids.
+    records: HashMap<i64, Met>,
+}
+
+/// A record whose name is still in use.
+struct Met {
+    /// Where its name was last expunged; 0 for never.
+    expunged: u64,
+    /// Its name among the texts of the rows, once one has it.
+    name: Word,
 }
 
 impl<'v> Archived<'v> {
     fn of(view: &'v View<'v>, set: &'v TableSet, home: &'v str) -> Self {
-        Self { view, kind: set.code.as_str(), home, expunged: BTreeMap::new() }
+        Self { view, set, home, records: HashMap::new() }
     }
 
-    fn holds(&mut self, event: &Event) -> Result<bool, StoreError> {
-        if event.cause == Cause::Expunge || self.view.state.find(&event.identity()).id().is_none() {
-            return Ok(true);
-        }
-        if let Some(expunged) = self.expunged.get(&event.name) {
-            return Ok(event.home_seq < *expunged);
-        }
-        let expunged = last_expunged(self.view, self.kind, self.home, &event.name)?;
-        self.expunged.insert(event.name.clone(), expunged);
-        Ok(event.home_seq < expunged)
+    /// The record the event `brief`, of `name`, is read as one of: none where it is archived.
+    fn record(&mut self, brief: &Brief, name: &str) -> Result<Option<&mut Met>, StoreError> {
+        let Self { view, set, home, records } = self;
+        let id = match brief.cause {
+            Cause::Expunge => None,
+            _ => view.state.find_at(home, set.code, name).id(),
+        };
+        let Some(id) = id else { return Ok(None) };
+        let met = match records.entry(id.0) {
+            Slot::Occupied(met) => met.into_mut(),
+            Slot::Vacant(slot) => {
+                slot.insert(Met { expunged: last_expunged(view, set.code.as_str(), home, name)?, name: Word::default() })
+            }
+        };
+        Ok((brief.position >= met.expunged).then_some(met))
     }
 }
 
-/// Hands `each` every event of `set`'s kind in `home`'s log from position `from` on, in order, a page
-/// at a time, until it says it has enough. Those of archived records are left out.
+/// Hands `each` every event of `set`'s kind in `home`'s log from position `from` on, in order, with
+/// its name, its record and who an earlier build says started it, a page at a time, until it says it
+/// has enough. Those of archived records are left out.
 fn events(
     view: &View<'_>,
     set: &TableSet,
     home: &str,
     mut from: u64,
-    mut each: impl FnMut(&Event) -> Result<bool, StoreError>,
+    mut each: impl FnMut(&Brief, &str, &mut Met, Option<&str>) -> Result<bool, StoreError>,
 ) -> Result<(), StoreError> {
     let through = view.last_sequence(home);
     let mut archived = Archived::of(view, set, home);
-    loop {
-        let page = view.core.log.of_kind(home, set.code.as_str(), from, PAGE)?;
-        let Some(last) = page.last().map(Logged::position) else { return Ok(()) };
-        for logged in page.iter().filter(|logged| logged.position() <= through) {
-            let Entry::Event(event) = &logged.entry else { continue };
-            if !archived.holds(event)? && !each(event)? {
+    let mut scan = Scan::default();
+    while let Some(last) = scan.read(view, home, set.code.as_str(), from)? {
+        for Scanned { brief, name, started_by } in scan.events.iter().filter(|event| event.brief.position <= through) {
+            let name = &scan.text[name.clone()];
+            let Some(record) = archived.record(brief, name)? else { continue };
+            if !each(brief, name, record, started_by.clone().map(|by| &scan.text[by]))? {
                 return Ok(());
             }
         }
@@ -166,18 +240,81 @@ fn events(
         }
         from = last + 1;
     }
+    Ok(())
+}
+
+/// What a row says of the change that wrote it.
+#[derive(Clone, Copy)]
+struct Told {
+    at: Timestamp,
+    by: Word,
+}
+
+/// The changes of one home's log, as its rows tell them.
+struct Changes<'v> {
+    view: &'v View<'v>,
+    home: &'v str,
+    /// The last one read: the entries of one change follow each other.
+    last: Option<(u64, Told)>,
+}
+
+impl<'v> Changes<'v> {
+    fn of(view: &'v View<'v>, home: &'v str) -> Self {
+        Self { view, home, last: None }
+    }
+
+    /// What change `seq` says, who asked for it among the texts of `rows`.
+    fn told(&mut self, seq: u64, rows: &mut Rows<'_>) -> Result<Told, StoreError> {
+        if let Some((_, told)) = self.last.filter(|(last, _)| *last == seq) {
+            return Ok(told);
+        }
+        let told = match self.view.state.recent_change(self.home, seq) {
+            Some(change) => Some(Told { at: change.at, by: rows.who(change.by.shown()) }),
+            None => {
+                let mut told = None;
+                self.view.core.log.lend_entry(self.home, seq, |lent| {
+                    if let Lent::Change(change) = lent {
+                        told = Some(Told { at: change.at, by: rows.who(change.by) });
+                    }
+                })?;
+                told
+            }
+        };
+        let told = told.ok_or_else(|| StoreError::MissingChange { home: self.home.to_owned(), seq })?;
+        self.last = Some((seq, told));
+        Ok(told)
+    }
 }
 
 /// One record's entries, being read back from its last.
 struct Thread<'v> {
     name: &'v str,
-    /// Its next events, without what each changed.
-    read: VecDeque<Event>,
+    /// The name among the texts of the rows, once one has it.
+    word: Word,
+    /// Which of the pages holds its next events, and where in it they are.
+    page: usize,
+    left: Range<usize>,
     /// Whether its first entry has been read.
     whole: bool,
     /// Whether it has entries after the read's start, which may say that what comes before them is of
     /// an archived record that had the name.
     later: bool,
+}
+
+/// The pages of the records being read, each used again once its record is done with it.
+#[derive(Default)]
+struct Pages {
+    events: Vec<[Option<Brief>; RECORD_PAGE as usize]>,
+    free: Vec<usize>,
+}
+
+impl Pages {
+    fn take(&mut self) -> usize {
+        self.free.pop().unwrap_or_else(|| {
+            self.events.push([None; RECORD_PAGE as usize]);
+            self.events.len() - 1
+        })
+    }
 }
 
 /// The events of one kind in one home's log, from the last back. Each record's last position is held
@@ -187,60 +324,76 @@ struct Back<'v> {
     view: &'v View<'v>,
     kind: &'v str,
     home: &'v str,
+    changes: Changes<'v>,
     /// The records with entries left, each by the highest position its next may have.
     next: BinaryHeap<(u64, usize)>,
     threads: Vec<Thread<'v>>,
+    pages: Pages,
+}
+
+/// The next event of a home's log, the record it is of, and what its change says.
+struct Head {
+    brief: Brief,
+    thread: usize,
+    told: Told,
 }
 
 impl<'v> Back<'v> {
     /// The events at or before position `from`.
     fn of(view: &'v View<'v>, set: &'v TableSet, home: &'v str, from: u64) -> Self {
         let records = view.state.last_entries(home, set.code);
-        let (next, threads) = records
-            .enumerate()
-            .map(|(at, (name, last))| ((last.min(from), at), Thread { name, read: VecDeque::new(), whole: false, later: last > from }))
-            .unzip();
-        Self { view, kind: set.code.as_str(), home, next, threads }
+        let thread =
+            |name, last| Thread { name, word: Word::default(), page: 0, left: 0..0, whole: false, later: last > from };
+        let (next, threads) =
+            records.enumerate().map(|(at, (name, last))| ((last.min(from), at), thread(name, last))).unzip();
+        Self { view, kind: set.code.as_str(), home, changes: Changes::of(view, home), next, threads, pages: Pages::default() }
     }
 
-    /// The next event, and the change that wrote it.
-    fn next(&mut self) -> Result<Option<(Arc<ChangeHeader>, Event)>, StoreError> {
-        while let Some((at, thread)) = self.next.pop() {
-            let Thread { name, read, whole, later } = &mut self.threads[thread];
-            if std::mem::take(later) && last_expunged(self.view, self.kind, self.home, name)? > at {
+    fn next(&mut self, rows: &mut Rows<'_>) -> Result<Option<Head>, StoreError> {
+        while let Some((at, number)) = self.next.pop() {
+            let thread = &mut self.threads[number];
+            if std::mem::take(&mut thread.later) && last_expunged(self.view, self.kind, self.home, thread.name)? > at {
                 continue;
             }
-            if read.is_empty() {
-                let page = History::of(self.home, self.kind, name, RECORD_PAGE).newest_first().from(at);
-                let page = self.view.core.log.history(page)?;
-                *whole = page.len() < RECORD_PAGE as usize;
-                let events = page.into_iter().filter_map(|logged| match logged.entry {
-                    Entry::Event(event) => Some(Event { arguments: None, effect: Effect::default(), ..event }),
-                    _ => None,
-                });
-                *read = events.collect();
+            if thread.left.is_empty() {
+                let page = self.pages.take();
+                let (events, mut read) = (&mut self.pages.events[page], 0);
+                let history = History::of(self.home, self.kind, thread.name, RECORD_PAGE).newest_first().from(at);
+                let entries = self.view.core.log.lend_history(history, |lent| {
+                    if let Lent::Event(event) = lent {
+                        events[read] = Some(Brief::of(&event));
+                        read += 1;
+                    }
+                })?;
+                (thread.page, thread.left, thread.whole) = (page, 0..read, entries < RECORD_PAGE as usize);
             }
-            let Some(position) = read.front().map(|event| event.home_seq) else { continue };
-            if position < at {
-                self.next.push((position, thread));
+            let page = &self.pages.events[thread.page];
+            let first = |left: &Range<usize>| page[left.clone()].first().copied().flatten();
+            let Some(brief) = first(&thread.left) else {
+                self.pages.free.push(thread.page);
+                continue;
+            };
+            if brief.position < at {
+                self.next.push((brief.position, number));
                 continue;
             }
-            let event = read.pop_front().expect("the record's next event");
+            thread.left.start += 1;
             // What comes before it is of an archived record that had the name.
-            if event.cause == Cause::Expunge {
-                *read = VecDeque::new();
+            if brief.cause == Cause::Expunge {
+                thread.left = 0..0;
+                self.pages.free.push(thread.page);
                 continue;
             }
-            match read.front().map(|event| event.home_seq) {
-                Some(before) => self.next.push((before, thread)),
+            match first(&thread.left) {
+                Some(before) => self.next.push((before.position, number)),
                 None => {
-                    *read = VecDeque::new();
-                    if !*whole && position > 1 {
-                        self.next.push((position - 1, thread));
+                    self.pages.free.push(thread.page);
+                    if !thread.whole && brief.position > 1 {
+                        self.next.push((brief.position - 1, number));
                     }
                 }
             }
-            return Ok(Some((change_of(self.view, &event)?, event)));
+            return Ok(Some(Head { brief, thread: number, told: self.changes.told(brief.change, rows)? }));
         }
         Ok(None)
     }
@@ -252,7 +405,7 @@ struct Projection<'k> {
     names: Names<'k>,
     causes: BTreeMap<String, String>,
     descriptor: Table,
-    columns: Vec<String>,
+    columns: Vec<Column>,
     fields: Filterable,
 }
 
@@ -264,48 +417,88 @@ impl<'k> Projection<'k> {
         let stored = set.log_projection();
         let causes = stored.columns.iter().filter(|column| column.name == "cause").flat_map(|column| column.categories.clone()).collect();
         let descriptor = stored.readable();
-        let columns = descriptor.key.iter().chain(&descriptor.columns).map(|column| column.name.clone()).collect();
+        let columns = descriptor.key.iter().chain(&descriptor.columns).map(|column| Column::named(&column.name)).collect();
         Ok(Self { set, names: Names::of(set), causes, columns, fields: descriptor.filterable(), descriptor })
-    }
-
-    /// The row of the entry at `sequence` of `home`'s log, its other columns as `value` gives them.
-    fn cells(&self, home: &str, sequence: u64, value: impl Fn(&str) -> Value) -> Vec<Value> {
-        let cell = |column: &String| match column.as_str() {
-            "home" => Value::Text(home.to_owned()),
-            "sequence" => Value::Int(i64::try_from(sequence).unwrap_or(i64::MAX)),
-            other => value(other),
-        };
-        self.columns.iter().map(cell).collect()
-    }
-
-    /// `event`, which `change` wrote, as a row.
-    fn row(&self, event: &Event, change: &ChangeHeader) -> Vec<Value> {
-        let (edge, from, to) = match event.cause {
-            Cause::Edge { edge, from, to } => (self.names.edge(edge), self.names.label(from), self.names.label(to)),
-            _ => (None, None, None),
-        };
-        let text = |value: Option<&str>| value.map_or(Value::Null, |value| Value::Text(value.to_owned()));
-        self.cells(&event.home, event.home_seq, |column| match column {
-            "name" => text(Some(&event.name)),
-            "cause" => text(self.causes.get(event.cause.name()).map(String::as_str)),
-            "edge" => text(edge),
-            "from" => text(from),
-            "to" => text(to),
-            "at" => Value::Int(change.at.micros()),
-            "by" => text(event.made_by(change).shown()),
-            _ => Value::Null,
-        })
-    }
-
-    fn keeps(&self, filter: Option<&Checked<Condition>>, row: &[Value]) -> bool {
-        filter.is_none_or(|filter| filter.evaluate(&Cells { row, names: &self.columns, fields: &self.fields }).is_true())
     }
 }
 
-/// The change that wrote `event`.
-fn change_of(view: &View<'_>, event: &Event) -> Result<Arc<ChangeHeader>, StoreError> {
-    let missing = || StoreError::MissingChange { home: event.home.clone(), seq: event.change };
-    view.change(&event.home, event.change)?.ok_or_else(missing)
+/// Rows of a log table being read, and where among their texts the names its description gives are.
+struct Rows<'r> {
+    projection: &'r Projection<'r>,
+    filter: Option<&'r Checked<Condition>>,
+    written: Writing,
+    /// Each cause met, by its name in the log.
+    causes: Vec<(&'static str, Word)>,
+    edges: Vec<Word>,
+    labels: Vec<Word>,
+    /// Who asked for the changes met.
+    asked: HashMap<Box<str>, Word>,
+}
+
+/// An entry as its row is made.
+struct Entry<'e> {
+    home: Word,
+    brief: &'e Brief,
+    name: &'e str,
+    /// `name` among the rows' texts, once one of them has it.
+    word: &'e mut Word,
+    told: Told,
+    /// Who an earlier build says started the record, where the change does not say who asked.
+    started_by: Option<&'e str>,
+}
+
+impl<'r> Rows<'r> {
+    fn new(projection: &'r Projection<'r>, filter: Option<&'r Checked<Condition>>) -> Self {
+        let mut written = Writing::default();
+        let edges = projection.set.edge_names.iter().map(|name| written.words.add(name)).collect();
+        let labels = projection.names.labels.iter().map(|(_, name)| written.words.add(name)).collect();
+        Self { projection, filter, written, causes: Vec::new(), edges, labels, asked: HashMap::new() }
+    }
+
+    fn who(&mut self, by: Option<&str>) -> Word {
+        let Some(by) = by else { return Word::default() };
+        if let Some(word) = self.asked.get(by) {
+            return *word;
+        }
+        let word = self.written.words.add(by);
+        self.asked.insert(by.into(), word);
+        word
+    }
+
+    fn cause(&mut self, cause: &'static str) -> Word {
+        if let Some((_, word)) = self.causes.iter().find(|(met, _)| *met == cause) {
+            return *word;
+        }
+        let word = self.projection.causes.get(cause).map_or(Word::default(), |name| self.written.words.add(name));
+        self.causes.push((cause, word));
+        word
+    }
+
+    /// The row of `entry`, where the filter keeps it.
+    fn row(&mut self, entry: Entry<'_>) -> Option<Packed> {
+        let Entry { home, brief, name, word, told, started_by } = entry;
+        let named = |words: &[Word], at: Option<usize>| at.map_or(Word::default(), |at| words[at]);
+        let (edge, from, to) = match brief.cause {
+            Cause::Edge { edge, from, to } => {
+                let names = &self.projection.names;
+                (named(&self.edges, names.edge(edge)), named(&self.labels, names.label(from)), named(&self.labels, names.label(to)))
+            }
+            _ => Default::default(),
+        };
+        if word.is_none() {
+            *word = self.written.words.add(name);
+        }
+        let by = if told.by.is_none() { self.who(started_by) } else { told.by };
+        let cause = self.cause(brief.cause.name());
+        let row = Packed { sequence: brief.position, at: Some(told.at), home, name: *word, cause, edge, from, to, by };
+        let Some(filter) = self.filter else { return Some(row) };
+        self.written.compared();
+        filter.evaluate(&Cells { row: &row, rows: &self.written, projection: self.projection }).is_true().then_some(row)
+    }
+
+    fn finish(self) -> LogRows {
+        self.written.finish(&self.projection.columns)
+    }
 }
 
 pub(crate) fn observed(
@@ -317,45 +510,47 @@ pub(crate) fn observed(
 ) -> Result<Vec<(String, String, u64)>, StoreError> {
     let Some(set) = kinds.iter().find(|set| set.code.as_str() == kind) else { return Ok(Vec::new()) };
     let names = Names::of(set);
-    let mut counted: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut counted: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     for log in view.state.log_names().filter(|log| home.is_none_or(|home| home == &***log)) {
-        events(view, set, log, 1, |event| {
+        events(view, set, log, 1, |event, of, _, _| {
             let Cause::Edge { from, to, .. } = event.cause else { return Ok(true) };
-            if name.is_none_or(|name| name == event.name) {
-                if let Some((from, to)) = names.label(from).zip(names.label(to)) {
-                    *counted.entry((from.to_owned(), to.to_owned())).or_default() += 1;
+            if name.is_none_or(|name| name == of) {
+                if let Some(labels) = names.label(from).zip(names.label(to)) {
+                    *counted.entry(labels).or_default() += 1;
                 }
             }
             Ok(true)
         })?;
     }
-    Ok(counted.into_iter().map(|((from, to), count)| (from, to, count)).collect())
+    // In the order of their names.
+    let mut named: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for ((from, to), count) in counted {
+        *named.entry((&names.labels[from].1, &names.labels[to].1)).or_default() += count;
+    }
+    Ok(named.into_iter().map(|((from, to), count)| (from.to_owned(), to.to_owned(), count)).collect())
 }
 
 /// A page being read: its rows, and where the next one starts.
 struct Page<'r> {
-    projection: &'r Projection<'r>,
-    filter: Option<&'r Checked<Condition>>,
     limit: usize,
-    rows: Vec<Vec<Value>>,
+    rows: Rows<'r>,
     /// The next position to read in each home's log that has one.
     next: Positions,
     more: bool,
 }
 
 impl Page<'_> {
-    /// Takes `event`, after which its home's log goes on at `next`. False once the page is full and
+    /// Takes `entry` of `home`'s log, which goes on after it at `next`. False once the page is full and
     /// another row is known to follow it.
-    fn take(&mut self, event: &Event, change: &ChangeHeader, next: u64) -> bool {
-        let row = self.projection.row(event, change);
-        if self.projection.keeps(self.filter, &row) {
-            if self.rows.len() == self.limit {
+    fn take(&mut self, home: &str, entry: Entry<'_>, next: u64) -> bool {
+        if let Some(row) = self.rows.row(entry) {
+            if self.rows.written.rows.len() == self.limit {
                 self.more = true;
                 return false;
             }
-            self.rows.push(row);
+            self.rows.written.rows.push(row);
         }
-        self.next.insert(event.home.clone(), next);
+        *self.next.get_mut(home).expect("a home being read") = next;
         true
     }
 }
@@ -385,11 +580,17 @@ pub(crate) fn read_log(
         (at > 0).then(|| (home.clone(), at))
     };
     let next = positions.iter().filter_map(first).collect();
-    let mut page = Page { projection: &projection, filter, limit, rows: Vec::new(), next, more: false };
+    let mut page = Page { limit, rows: Rows::new(&projection, filter), next, more: false };
     match order {
         LogOrder::Oldest => {
             for (home, from) in page.next.clone() {
-                events(view, projection.set, &home, from, |event| Ok(page.take(event, &*change_of(view, event)?, event.home_seq + 1)))?;
+                let word = page.rows.written.words.add(&home);
+                let mut changes = Changes::of(view, &home);
+                events(view, projection.set, &home, from, |brief, name, record, started_by| {
+                    let told = changes.told(brief.change, &mut page.rows)?;
+                    let entry = Entry { home: word, brief, name, word: &mut record.name, told, started_by };
+                    Ok(page.take(&home, entry, brief.position + 1))
+                })?;
                 if page.more {
                     break;
                 }
@@ -398,41 +599,45 @@ pub(crate) fn read_log(
         }
         LogOrder::Newest => {
             let starts = page.next.clone();
+            let homes: Vec<Word> = starts.keys().map(|home| page.rows.written.words.add(home)).collect();
             let mut backs: Vec<_> = starts.iter().map(|(home, from)| Back::of(view, projection.set, home, *from)).collect();
-            let mut heads = backs.iter_mut().map(Back::next).collect::<Result<Vec<_>, _>>()?;
+            let mut heads = backs.iter_mut().map(|back| back.next(&mut page.rows)).collect::<Result<Vec<_>, _>>()?;
             // The newest of the homes' next events, and of two as old the first home's.
-            let newest = |heads: &[Option<(Arc<ChangeHeader>, Event)>]| {
-                let when = heads.iter().enumerate().filter_map(|(at, head)| Some((head.as_ref()?.0.at, Reverse(at))));
+            let newest = |heads: &[Option<Head>]| {
+                let when = heads.iter().enumerate().filter_map(|(at, head)| Some((head.as_ref()?.told.at, Reverse(at))));
                 when.max().map(|(_, Reverse(at))| at)
             };
             while let Some(at) = newest(&heads) {
-                let (change, event) = heads[at].take().expect("the home's next event");
-                if !page.take(&event, &change, event.home_seq - 1) {
+                let Head { brief, thread, told } = heads[at].take().expect("the home's next event");
+                let home = backs[at].home;
+                let Thread { name, word, .. } = &mut backs[at].threads[thread];
+                // Who an earlier build says started the record is told only from the oldest on.
+                let entry = Entry { home: homes[at], brief: &brief, name, word, told, started_by: None };
+                if !page.take(home, entry, brief.position - 1) {
                     break;
                 }
-                heads[at] = backs[at].next()?;
+                heads[at] = backs[at].next(&mut page.rows)?;
             }
         }
     }
     let Page { rows, next, more, .. } = page;
-    Ok(TableRead { rows, positions, next: more.then_some(next), descriptor: projection.descriptor })
+    Ok(TableRead { rows: rows.finish(), positions, next: more.then_some(next), descriptor: projection.descriptor })
 }
 
-/// The positions of the entries of the record `expunge` archived.
-fn entries_before(view: &View<'_>, kind: &str, expunge: &Event) -> Result<Vec<u64>, StoreError> {
+/// The positions of the entries of the record `name`, which its entry at `expunged` archived.
+fn entries_before(view: &View<'_>, kind: &str, home: &str, name: &str, expunged: u64) -> Result<Vec<u64>, StoreError> {
     let mut positions = Vec::new();
-    let mut before = expunge.home_seq;
+    let (mut before, mut ended) = (expunged, false);
     loop {
-        let page = History::of(&expunge.home, kind, &expunge.name, PAGE.entries).newest_first().from(before - 1);
-        let page = view.core.log.history(page)?;
-        for logged in &page {
-            before = logged.position();
-            if logged.entry.what() == What::Expunge {
-                return Ok(positions);
+        let page = History::of(home, kind, name, PAGE.entries).newest_first().from(before - 1);
+        let read = view.core.log.lend_history(page, |lent| {
+            ended |= lent.what() == What::Expunge;
+            if !ended {
+                before = lent.position();
+                positions.push(before);
             }
-            positions.push(before);
-        }
-        if page.len() < PAGE.entries as usize || before == 1 {
+        })?;
+        if ended || read < PAGE.entries as usize || before == 1 {
             return Ok(positions);
         }
     }
@@ -454,7 +659,8 @@ pub(crate) fn log_since(
         return expired(home, "is no longer held");
     }
     let mut positions = at.clone();
-    let (mut rows, mut gone) = (Vec::new(), Vec::new());
+    let (mut rows, mut gone) = (Rows::new(&projection, filter), Writing::default());
+    let mut scan = Scan::default();
     for home in view.state.log_names() {
         // A home followed since: its history belongs among the rows, not after them.
         let Some(since) = at.get(&**home).copied() else { return expired(home, "is newly held") };
@@ -465,32 +671,32 @@ pub(crate) fn log_since(
         if since == through {
             continue;
         }
-        let page = view.core.log.of_kind(home, kind, since + 1, PAGE)?;
+        let last = scan.read(view, home, kind, since + 1)?;
         // Asked after the entries: some may have been removed between the two reads.
         if !view.reaches(home, since)? {
             return expired(home, &format!("no longer reaches back to position {since}"));
         }
-        let mut archived = Archived::of(view, projection.set, home);
-        for logged in page.iter().filter(|logged| logged.position() <= through) {
-            let Entry::Event(event) = &logged.entry else { continue };
-            if !archived.holds(event)? {
-                let row = projection.row(event, &*change_of(view, event)?);
-                if projection.keeps(filter, &row) {
-                    rows.push(row);
-                }
-            } else if event.cause == Cause::Expunge {
-                let entries = entries_before(view, kind, event)?;
+        let (mut archived, mut changes) = (Archived::of(view, projection.set, home), Changes::of(view, home));
+        let (word, went) = (rows.written.words.add(home), gone.words.add(home));
+        for Scanned { brief, name, started_by } in scan.events.iter().filter(|event| event.brief.position <= through) {
+            let name = &scan.text[name.clone()];
+            if let Some(record) = archived.record(brief, name)? {
+                let (told, started_by) = (changes.told(brief.change, &mut rows)?, started_by.clone().map(|by| &scan.text[by]));
+                let row = rows.row(Entry { home: word, brief, name, word: &mut record.name, told, started_by });
+                rows.written.rows.extend(row);
+            } else if brief.cause == Cause::Expunge {
+                let entries = entries_before(view, kind, home, name, brief.position)?;
                 if entries.is_empty() {
-                    return expired(home, &format!("no longer holds the entries of {}, archived since", event.name));
+                    return expired(home, &format!("no longer holds the entries of {name}, archived since"));
                 }
-                gone.extend(entries.into_iter().map(|position| projection.cells(home, position, |_| Value::Null)));
+                gone.rows.extend(entries.into_iter().map(|sequence| Packed { sequence, home: went, ..Packed::default() }));
             }
         }
-        let last = page.last().map_or(through, Logged::position).min(through);
+        let last = last.unwrap_or(through).min(through);
         positions.insert(home.to_string(), last);
         if last < through {
-            return Ok(LogSince::Changed { rows, gone, positions, more: true });
+            return Ok(LogSince::Changed { rows: rows.finish(), gone: gone.finish(&projection.columns), positions, more: true });
         }
     }
-    Ok(LogSince::Changed { rows, gone, positions, more: false })
+    Ok(LogSince::Changed { rows: rows.finish(), gone: gone.finish(&projection.columns), positions, more: false })
 }

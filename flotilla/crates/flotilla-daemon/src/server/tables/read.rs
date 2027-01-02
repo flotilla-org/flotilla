@@ -104,7 +104,7 @@ impl Reading {
             Rows::Computed(rows) => each(&Named { row: &rows[at], shape }),
             Rows::Derived(set, table) => each(&Named { row: &set.rows[*table][at], shape }),
             Rows::Documents(documents, subject) => each(&Document { document: &documents[at], subject: subject.as_ref(), shape }),
-            Rows::Logged(read) => each(&Logged { row: &read.rows[at], shape }),
+            Rows::Logged(read) => each(&Logged { row: read.rows.row(at), shape }),
             Rows::Unreadable(records) => each(&Unread { record: &records[at], shape }),
         }
     }
