@@ -268,6 +268,13 @@ Address).
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
 
+## From ABI 29
+
+ABI 30 adds a View's places to the [tool strip](tool-strip.md#a-views-places):
+`WheelhouseStripView` has `places` and `place_count`, an entry that opens one is
+`WHEELHOUSE_STRIP_OPENS_PLACE` with its key in `place`, and `WheelhouseStrip`
+says the `place_slots` it lists. `WheelhouseSettingsTab` has an `icon`.
+
 ## From ABI 28
 
 ABI 29 makes the [tool strip](tool-strip.md) one list. `wheelhouse_strip_get`

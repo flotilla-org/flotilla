@@ -67,7 +67,8 @@ measurements.
 | Part | Call | What it is |
 |---|---|---|
 | Page | `uishell_page` | A centred reading column with margin on all four sides, and an optional area docked at its foot |
-| Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
+| Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, with a scroll bar while they are, and takes the keyboard through them |
+| Scrolling box | `uishell_scroll_box`, `uishell_scroll_box_end` | The part of a page that scrolls by itself, with the same bar. The bar is the one lists and tables have (`ui_scroll_region.h`), in the chosen style; it lies over the box's edge, so nothing moves when it comes, and a thin one stays up at rest |
 | Card | `uishell_card` | Filled, rounded and padded, with a subtle edge; no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
 | Text field | `uishell_text_field_keys`, `uishell_text_field_build` | The text box to come, over `rigging-text-field`: the same to look at, and the system's text input writes in it on macOS (input methods, dictation, held accents, the emoji panel), with undo and up to 256 KB. The picker's message uses it; the other boxes move next, and then the text box goes |

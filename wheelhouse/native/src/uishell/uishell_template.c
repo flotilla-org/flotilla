@@ -50,6 +50,19 @@ uishell_template_open(CFG_Node *window, String8 kind, String8 id, String8 name, 
   scratch_end(scratch);
 }
 
+// Shows the workspace of template `kind`, which is on no subject, with its
+// slot `slot` in front, and returns that View.
+internal RD_ViewAddress
+uishell_template_show(String8 kind, String8 slot)
+{
+  CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
+  if(window == &cfg_nil_node) { window = cfg_node_from_id(rd_state->last_focused_window); }
+  uishell_template_open(window, kind, str8_zero(), str8_zero(), str8_zero());
+  RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
+  if(ws == &rd_nil_window_state) { return rd_nil_view_address; }
+  return uishell_store_bring_slot(ws->cfg_id, cfg_node_from_id(ws->root_controlled_split_selected_workspace_id), slot);
+}
+
 // Opens the inbox of `entity`, labelled `label` in the sidebar.
 internal void
 uishell_template_open_inbox_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label)

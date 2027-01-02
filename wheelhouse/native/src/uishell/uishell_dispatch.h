@@ -83,12 +83,9 @@ uishell_dispatch_config_command(String8 name)
 {
   B32 result = 1;
   
-  if(str8_match(name, str8_lit("user_settings"), 0)) { uishell_page_tab_open(str8_lit("user_settings")); }
+  if(str8_match(name, str8_lit("user_settings"), 0)) { uishell_template_show(str8_lit("settings"), str8_lit("t:settings")); }
   else if(str8_match(name, str8_lit("project_settings"), 0))
-  {
-    uishell_settings_page_wanted = str8_lit("project");
-    uishell_page_tab_open(str8_lit("user_settings"));
-  }
+  { uishell_view_place_go(uishell_template_show(str8_lit("settings"), str8_lit("t:settings")), str8_lit("project")); }
   else if(str8_match(name, str8_lit("find_setting"), 0))
   {
     UIShell_RegsScope(.expr = str8_lit("query:user_settings"), .do_big_rows = 1, .do_lister = 1)
@@ -108,7 +105,7 @@ uishell_dispatch_config_command(String8 name)
   }
   else if(str8_match(name, str8_lit("connect"), 0))
   {
-    uishell_page_tab_open(str8_lit("connect"));
+    uishell_template_show(str8_lit("connect"), str8_lit("t:connect"));
   }
   else if(str8_match(name, str8_lit("install_command_line_tools"), 0))
   {
