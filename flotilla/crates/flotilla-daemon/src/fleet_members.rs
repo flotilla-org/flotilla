@@ -25,7 +25,7 @@ use flotilla_resources::{
     ResourceObject, FLEET_DESIGNATION_NAME,
 };
 use futures::{stream::BoxStream, StreamExt};
-use tender_types::Fingerprint;
+use tender_types::{hub::HubAddress, Fingerprint};
 
 /// This host's reading of its fleet's members, at each call.
 #[derive(Clone)]
@@ -132,6 +132,14 @@ impl FleetMembers {
         let listed = designation.instances().map(str::to_owned);
         let people = designation.roster.iter().flat_map(|_| self.muster().instances());
         listed.chain(people).map(Fingerprint).collect()
+    }
+
+    /// The fleet's place on its hub for `own`, this host's instance: none for a fleet that has no
+    /// hub, or a host that isn't one of its homes. An error says neither.
+    pub async fn hub(&self, own: &Fingerprint) -> Result<Option<HubAddress>, String> {
+        let designation = self.designation().await?.map_err(|none| none.to_string())?;
+        let hub = designation.hub.filter(|_| designation.homes.contains(&own.0));
+        hub.map(|hub| hub.parse().map_err(|error| format!("the FleetDesignation's `hub`: {error}"))).transpose()
     }
 
     fn muster(&self) -> &People {

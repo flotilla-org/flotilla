@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
+use tender_types::hub::HubAddress;
 
 use crate::{ApiPaths, InputMeta, NoStatusPatch, Project, ReplicationClass, Resource, ResourceError};
 
@@ -27,6 +28,7 @@ impl Resource for FleetDesignation {
             cache.validate().map_err(ResourceError::invalid)?;
         }
         spec.validate_roster().map_err(ResourceError::invalid)?;
+        spec.validate_hub().map_err(ResourceError::invalid)?;
         spec.validate_members().map_err(ResourceError::invalid)
     }
 
@@ -84,6 +86,11 @@ pub struct FleetDesignationSpec {
     /// with that person's Muster id. Written once, as `roster` replaces `people`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names_before: BTreeMap<String, String>,
+    /// The fleet's place on a hub, for machines that can only dial out: every home's Tender keeps
+    /// connected to it (rigging#123). It is the line that `tender hub address` prints on the
+    /// fleet's first home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
 }
 
 /// One person of the fleet: a principal with a name, independent of machines, and the Tender
@@ -135,6 +142,11 @@ impl FleetDesignationSpec {
             }
         }
         Ok(())
+    }
+
+    fn validate_hub(&self) -> Result<(), String> {
+        let Some(hub) = &self.hub else { return Ok(()) };
+        hub.parse::<HubAddress>().map(|_| ()).map_err(|error| format!("FleetDesignation `hub`: {error}, as `tender hub address` prints it"))
     }
 
     /// The fleet's people are in its charter or in Muster, never both, and each id is one.
@@ -245,6 +257,16 @@ mod tests {
         };
         let error = validated(&refused.0).expect_err("refused");
         assert!(error.contains(&format!("`{}`", refused.1)), "{error}");
+    }
+
+    #[test]
+    fn a_hub_is_a_fleets_place_on_one() {
+        let (home, place) = ("a".repeat(64), "5".repeat(64));
+        let on = |hub: String| validated(&FleetDesignationSpec { hub: Some(hub), ..spec(&[&home], &[]) });
+        assert_eq!(on(format!("https://hub.example/{place}")), Ok(()));
+        for bad in ["https://hub.example".to_owned(), format!("http://hub.example/{place}"), String::new()] {
+            assert!(on(bad).expect_err("no place").contains("is not a place on a hub"));
+        }
     }
 
     // A fleet's people are in its charter or in the roster it names, so one with both is refused.

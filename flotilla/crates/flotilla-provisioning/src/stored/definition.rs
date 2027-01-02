@@ -79,6 +79,8 @@ pub struct FleetDesignationDefinition {
     /// Whom the names in records from before the roster meant: each name's Muster id.
     #[store(child)]
     pub names_before: BTreeMap<Text, Text>,
+    /// The fleet's place on a hub, as an address whose path is that place (rigging#123).
+    pub hub: Option<Text>,
 }
 
 impl FleetDesignationDefinition {
@@ -114,6 +116,7 @@ impl FleetDesignationDefinition {
                 .collect(),
             roster: spec.roster.as_deref().map(Text::from),
             names_before: spec.names_before.iter().map(|(name, id)| (Text::from(name), Text::from(id))).collect(),
+            hub: spec.hub.as_deref().map(Text::from),
         }
     }
 
@@ -133,6 +136,7 @@ impl FleetDesignationDefinition {
                 .collect(),
             roster: self.roster.as_deref().map(String::from),
             names_before: self.names_before.iter().map(|(name, id)| (name.to_string(), id.to_string())).collect(),
+            hub: self.hub.as_deref().map(String::from),
         }
     }
 }

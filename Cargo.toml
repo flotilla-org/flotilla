@@ -546,6 +546,10 @@ tar = {version = "0.4", default-features = false}
 tempfile = "3"
 tender = {path = "rigging/crates/tender"}
 tender-client = {path = "rigging/crates/tender-client"}
+tender-hub = {path = "rigging/crates/tender-hub"}
+tender-hub-server = {path = "rigging/crates/tender-hub-server"}
+tender-hub-store = {path = "rigging/crates/tender-hub-store"}
+tender-hub-testkit = {path = "rigging/crates/tender-hub-testkit"}
 tender-protocol = {path = "rigging/crates/tender-protocol"}
 tender-types = {path = "rigging/crates/tender-types"}
 terminal-screen = {path = "cleat/crates/terminal-screen"}

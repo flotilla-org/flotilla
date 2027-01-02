@@ -529,6 +529,30 @@ records. The daemon logs that it did so. This is for one roll
 
 Cleat needs no layout from Tender: `cleat attach --socket "$(tender path vessel/<id> cleat/default)"`.
 
+### Through a hub
+
+Two machines that can only dial out reach each other through a hub, which both dial: a small server
+(`tender-hub --listen <address> --state <directory> --first-home <fingerprint>`) that joins their
+connections. **It can read what it carries** until the two ends encrypt it
+([rigging#124](https://github.com/flotilla-org/rigging/issues/124)), so it is for test fleets alone,
+and every protection that Tender shows says so.
+
+```sh
+tender hub address https://hub.example   # on the fleet's first home: prints the fleet's place there
+tender hub status                        # on a home: where it is connected
+tender hub add-home <fingerprint>        # on a home that is connected: lets another home be one
+tender trust add <key> --hub <address>   # anywhere: reach that member through the hub
+```
+
+A home stays connected to the hub. What sets it there is `POST /v1/hub` with the place's `address`,
+which flotillad does for a fleet whose designation has a `hub` line; `POST /v1/hub/leave` ends it.
+The home tells the hub the fingerprints in its Trusted Group, and again at each change. The hub lets
+a key through to that home only while it is among them, and closes what it has open there as soon as
+it isn't. No home speaks for another, and the hub forgets a home's list when its connection ends.
+
+So whoever asks for a home that is connected and doesn't trust them is told that it hasn't approved
+their key. Whoever asks for one that is off is told only that it isn't connected.
+
 ## The protocol
 
 What one instance says to another is in `tender-protocol`: how each proves its

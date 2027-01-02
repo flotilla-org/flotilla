@@ -4123,6 +4123,8 @@ dependencies = [
  "tempfile",
  "tender",
  "tender-client",
+ "tender-hub",
+ "tender-hub-server",
  "tender-types",
  "tokio",
  "tokio-rustls",
@@ -5556,6 +5558,7 @@ dependencies = [
  "serde_yml",
  "sha2",
  "tempfile",
+ "tender-types",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -11515,6 +11518,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tender-client",
+ "tender-hub",
  "tender-protocol",
  "tender-types",
  "tokio",
@@ -11528,6 +11532,9 @@ name = "tender-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-channel",
+ "futures-util",
+ "getrandom 0.3.4",
  "http",
  "js-sys",
  "reqwest 0.13.5",
@@ -11535,15 +11542,93 @@ dependencies = [
  "rigging-process",
  "rigging-stream",
  "rigging-watch",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "tender-hub",
  "tender-protocol",
  "tender-types",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "tender-hub"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tender-protocol",
+ "tender-types",
+]
+
+[[package]]
+name = "tender-hub-server"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures-util",
+ "getrandom 0.3.4",
+ "rigging-sqlite",
+ "tempfile",
+ "tender-hub",
+ "tender-hub-store",
+ "tender-hub-testkit",
+ "tender-types",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "tender-hub-store"
+version = "0.1.0"
+dependencies = [
+ "rigging-sqlite",
+ "tender-hub",
+ "tender-types",
+]
+
+[[package]]
+name = "tender-hub-testkit"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rigging-process",
+ "rigging-stream",
+ "tempfile",
+ "tender",
+ "tender-client",
+ "tender-hub",
+ "tender-protocol",
+ "tender-types",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "tender-hub-worker"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "rigging-sqlite",
+ "serde",
+ "tender-hub",
+ "tender-hub-store",
+ "tender-types",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "worker",
 ]
 
 [[package]]

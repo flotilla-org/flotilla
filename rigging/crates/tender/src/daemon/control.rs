@@ -13,12 +13,12 @@ use axum::{
 use rigging_http_wire::{Encoding, Wire};
 use serde::Serialize;
 
-use super::{Inner, NotSigned, TrustError, events, joining::JoinError};
+use super::{Inner, NotAdded, NotSigned, TrustError, events, joining::JoinError};
 use crate::{
     Error, PublicationId,
     api::{
-        self, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience, SignDevice,
-        TrustedInstance, Untrust,
+        self, AddHubHome, ApproveReply, ConfirmInvite, Diagnostics, MakeInvite, OpenInvite, PublishEndpoint, ReadReply, SetAudience,
+        SetHub, SignDevice, TrustedInstance, Untrust,
     },
 };
 
@@ -39,6 +39,9 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::CONFIRM_INVITE, post(confirm_invite))
         .route(api::READ_REPLY, post(read_reply))
         .route(api::APPROVE_REPLY, post(approve_reply))
+        .route(api::HUB, get(hub).post(set_hub))
+        .route(api::LEAVE_HUB, post(leave_hub))
+        .route(api::HUB_HOMES, post(add_hub_home))
         .route(api::DIAGNOSTICS, get(diagnostics))
         .route(api::BINDINGS, get(bindings))
         // The socket is the rest of the path, which may be empty.
@@ -106,6 +109,36 @@ async fn untrust(State(inner): Daemon, encoding: Encoding, Wire(untrust): Wire<U
     match inner.remove(&untrust.fingerprint).await {
         Ok(()) => encoding.ok(()).into_response(),
         Err(error) => trust_refusal(encoding, error),
+    }
+}
+
+async fn hub(State(inner): Daemon, encoding: Encoding) -> Response {
+    encoding.ok(inner.hub.status()).into_response()
+}
+
+async fn set_hub(State(inner): Daemon, encoding: Encoding, Wire(set): Wire<SetHub>) -> Response {
+    match inner.hub.set(set.address) {
+        Ok(()) => encoding.ok(()).into_response(),
+        Err(error) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
+    }
+}
+
+async fn leave_hub(State(inner): Daemon, encoding: Encoding) -> Response {
+    match inner.hub.leave() {
+        Ok(()) => encoding.ok(()).into_response(),
+        Err(error) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
+    }
+}
+
+async fn add_hub_home(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<AddHubHome>) -> Response {
+    match inner.hub.add_home(request.home).await {
+        Ok(()) => encoding.ok(()).into_response(),
+        Err(NotAdded::NoHub) => {
+            encoding.error_code(StatusCode::CONFLICT, "no_hub", "this instance is a home on no hub, so run this on one that is")
+        }
+        Err(NotAdded::Hub(cause)) => {
+            encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "no_hub_connection", format!("the hub wasn't told: {cause}. Try again"))
+        }
     }
 }
 

@@ -22,27 +22,51 @@ local = [
     "dep:tracing",
     "tokio/sync",
 ]
+# The ready-made platforms for `hub`: over Tokio's sockets, and in a browser's page.
+tokio-hub = [
+    "dep:getrandom",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:tokio-rustls",
+    "dep:tokio-tungstenite",
+    "tokio/net",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+]
+browser = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 
 [dependencies]
 async-trait = {workspace = true}
+futures-channel = {workspace = true, features = ["sink"]}
+futures-util = {workspace = true, features = ["sink", "std"]}
+getrandom = {workspace = true, optional = true}
 http = {workspace = true, optional = true}
+js-sys = {workspace = true, optional = true}
 reqwest = {workspace = true, optional = true}
 rigging-http-client = {workspace = true, optional = true}
 rigging-process = {workspace = true, optional = true}
 rigging-stream = {workspace = true}
 rigging-watch = {workspace = true, optional = true}
+rustls = {workspace = true, features = ["ring", "std", "tls12"], optional = true}
+rustls-platform-verifier = {workspace = true, optional = true}
 serde = {workspace = true, features = ["derive"], optional = true}
 serde_json = {workspace = true, optional = true}
+tender-hub = {workspace = true}
 tender-protocol = {workspace = true}
 tender-types = {workspace = true}
 # The stream traits: no runtime of its is needed.
 tokio = {workspace = true, features = ["io-util"]}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"], optional = true}
+tokio-tungstenite = {workspace = true, features = ["handshake"], optional = true}
 tracing = {workspace = true, optional = true}
+wasm-bindgen = {workspace = true, optional = true}
+wasm-bindgen-futures = {workspace = true, optional = true}
 
 [dev-dependencies]
 js-sys = {workspace = true}
 serde_json = {workspace = true}
-tokio = {workspace = true, features = ["full"]}
+tokio = {workspace = true, features = ["full", "test-util"]}
 wasm-bindgen = {workspace = true}
 wasm-bindgen-futures = {workspace = true}
 wasm-bindgen-test = {workspace = true}

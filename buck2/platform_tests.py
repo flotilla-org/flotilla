@@ -51,14 +51,17 @@ PLATFORMS = {
             "rigging-watch", "xtask",
         ],
         "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios",
-                  # Tender's client, and the protocol it and the daemon speak.
-                  "//rigging:tender-client", "//rigging:tender-protocol"],
+                  # Tender's client, and the protocol it and the daemon speak; the hub.
+                  "//rigging:tender-client", "//rigging:tender-protocol",
+                  "//rigging:tender-hub-ios", "//rigging:tender-hub-server"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
             "binnacle-described-http",
             ("//binnacle:binnacle-ratatui-unittest", []),
             ("//binnacle:binnacle-ffi-test-c_smoke", []),
+            # Real Tenders through the hub.
+            ("//rigging:tender-hub-server-test-cases", []),
             "fearnought", "fearnought-client", "drydock-agent",
             # jackstay with its macOS backend; Linux tests it without one.
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
@@ -128,8 +131,8 @@ PLATFORMS = {
         "build": [
             # The binaries Windows users run.
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
-            # Tender's client, and the protocol it and the daemon speak.
-            "//rigging:tender-client", "//rigging:tender-protocol",
+            # Tender's client, and the protocol it and the daemon speak; the hub.
+            "//rigging:tender-client", "//rigging:tender-protocol", "//rigging:tender-hub-server",
         ],
         "test": [
             "cleat", "cleat-client", "cleat-protocol",
@@ -158,6 +161,8 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Real Tenders through the hub.
+            ("//rigging:tender-hub-server-test-cases", []),
             # Tender names no callers there, so refuses a service that needs them.
             ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",

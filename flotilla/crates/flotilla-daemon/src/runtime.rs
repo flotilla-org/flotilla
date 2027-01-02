@@ -28,6 +28,7 @@ mod environments;
 mod fearnought;
 mod feeder_activity;
 mod feeder_runs;
+mod fleet_hub;
 pub mod front_door_call;
 mod front_door_publication;
 mod given_turns;
@@ -872,6 +873,9 @@ impl StartupRestoration {
             let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
             let trust = people_trust::PeopleTrust::new(tender, members, Arc::clone(state.daemon.fleet_people()));
             controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_people_trust(trust)));
+            let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
+            let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+            controller_tasks.push(AbortOnDropHandle::new(fleet_hub::spawn_fleet_hub(tender, members)));
         }
         if let (Some(Ok(runtime)), Some(replication)) = (&options.tender_runtime, &self.replication) {
             let doors = state.door_changes.clone();

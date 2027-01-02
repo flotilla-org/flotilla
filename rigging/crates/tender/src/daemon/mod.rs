@@ -3,6 +3,7 @@ mod callers;
 mod config;
 mod control;
 mod events;
+mod hub;
 mod joining;
 
 use std::{
@@ -48,6 +49,7 @@ use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
     callers::{Callers, Entry, can_name},
     events::Snapshot,
+    hub::{Attendance, Hubs, NotAdded},
 };
 #[cfg(target_os = "linux")]
 use crate::runtime::BootClock;
@@ -62,7 +64,7 @@ use crate::{
     },
     memory::MemoryTender,
     paths,
-    protection::Protection,
+    protection::{Carried, Protection},
     runtime::Clock,
     ssh::{Identity, Server, check_route},
     until,
@@ -181,6 +183,9 @@ pub(crate) struct Inner {
     joining: Mutex<()>,
     endpoints: Endpoints,
     bindings: Bindings,
+    hub: Attendance,
+    /// Whom this instance trusts, as the hub is told.
+    accepts: watch::Sender<BTreeSet<Fingerprint>>,
     callers: Callers,
     /// Told when a publication is reserved because its endpoint did not
     /// answer, so maintenance starts probing it.
@@ -193,6 +198,12 @@ struct State {
     trusted: Vec<TrustedInstance>,
     grants: Vec<ConfiguredGrant>,
     local: BTreeMap<PublicationId, Local>,
+}
+
+impl State {
+    fn members(&self) -> BTreeSet<Fingerprint> {
+        self.trusted.iter().filter_map(|member| member.key.fingerprint()).collect()
+    }
 }
 
 /// A publication of this instance's own, from a local socket. One reserved
@@ -248,15 +259,9 @@ impl Daemon {
         let endpoints = Endpoints::default();
         let own = server.policy.watch(&session).await.map_err(io::Error::other)?;
         let grace = config.binding_grace_seconds.map_or(BINDING_GRACE, Duration::from_secs);
-        let bindings = Bindings::start(
-            &paths.runtime,
-            identity.clone(),
-            server.policy.clone(),
-            server.links().clone(),
-            endpoints.clone(),
-            own,
-            grace,
-        )?;
+        let hubs = Hubs::new(identity.clone());
+        let bindings =
+            Bindings::start(&paths.runtime, server.policy.clone(), server.links().clone(), endpoints.clone(), own, grace, hubs.clone())?;
         bindings.trust(state.trusted.clone());
         let callers = Callers::start(&paths.runtime)?;
         let mut epoch = [0; 16];
@@ -266,6 +271,9 @@ impl Daemon {
         let leases = server.policy.lease_changes();
         let (reserving, reserved) = watch::channel(());
         let (stopping, stopped) = watch::channel(());
+        let (take, mut taken) = mpsc::unbounded_channel();
+        let (accepts, accepted) = watch::channel(state.members());
+        let hub = Attendance::start(&paths.state, hubs, accepted, take);
         let inner = Arc::new(Inner {
             paths,
             epoch: epoch.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -277,6 +285,8 @@ impl Daemon {
             joining: Mutex::new(()),
             endpoints,
             bindings,
+            hub,
+            accepts,
             callers,
             reserved: reserving,
             stopped,
@@ -304,6 +314,14 @@ impl Daemon {
         let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Unix, stopped));
         #[cfg(windows)]
         let control = spawn(control.serve(router, rigging_http_serve::Caller::<()>::Custom(()), stopped));
+        let serving = Arc::downgrade(&inner);
+        // Ends with the hub's side of it, which goes with the daemon.
+        spawn(async move {
+            while let Some(stream) = taken.recv().await {
+                let Some(inner) = serving.upgrade() else { return };
+                inner.server.serve(stream, Carried::hub());
+            }
+        });
         let maintenance = spawn(maintain(Arc::downgrade(&inner), leases, reserved));
         Ok(Self { inner, stopping: Some(stopping), stop_control: Some(stop_control), control, maintenance })
     }
@@ -356,7 +374,7 @@ fn clock() -> io::Result<Arc<dyn Clock>> {
 /// Configured grants admit their grantees for the same group; grants no
 /// longer configured are revoked.
 fn apply_trust(policy: &MemoryTender, own: &Fingerprint, state: &State) -> Result<(), Error> {
-    let members: BTreeSet<Fingerprint> = state.trusted.iter().filter_map(|member| member.key.fingerprint()).collect();
+    let members = state.members();
     policy.set_intermediaries(members.clone())?;
     let mut group = members;
     group.insert(own.clone());
@@ -381,8 +399,9 @@ fn apply_trust(policy: &MemoryTender, own: &Fingerprint, state: &State) -> Resul
 impl Inner {
     fn apply_trust(&self, state: &State) -> Result<(), Error> {
         apply_trust(self.policy(), self.fingerprint(), state)?;
-        let members: BTreeSet<_> = state.trusted.iter().filter_map(|member| member.key.fingerprint()).collect();
+        let members = state.members();
         self.server.links().retain(|peer| members.contains(peer));
+        self.accepts.send_replace(members);
         self.bindings.trust(state.trusted.clone());
         Ok(())
     }

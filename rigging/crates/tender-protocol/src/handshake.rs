@@ -17,7 +17,9 @@ use crate::{
 /// What the signed bytes start with. The protocol has nothing to do with SSH:
 /// the name is from when only SSH carried it. It stays, because an older
 /// daemon checks signatures over these bytes and would refuse any other.
-const LABEL: &[u8] = b"tender-ssh-v1";
+const MACHINE: &[u8] = b"tender-ssh-v1";
+/// The same to a hub, so that a proof made to one never stands for the other.
+const HUB: &[u8] = b"tender-hub-v1";
 const CALLER: &[u8] = b"caller";
 
 /// An end's key and its signature. Another kind of key would be a field beside these.
@@ -28,8 +30,8 @@ struct Proof {
     signature: Vec<u8>,
 }
 
-fn transcript(caller_nonce: &[u8; 32], host_nonce: &[u8; 32], host_key: &[u8; 32]) -> Vec<u8> {
-    [LABEL, caller_nonce, host_nonce, host_key].concat()
+fn transcript(label: &[u8], caller_nonce: &[u8; 32], host_nonce: &[u8; 32], host_key: &[u8; 32]) -> Vec<u8> {
+    [label, caller_nonce, host_nonce, host_key].concat()
 }
 
 /// Why the far end's key is not proven.
@@ -64,13 +66,23 @@ impl From<NotAFrame> for NotProven {
 
 /// The caller's half, once its greeting is made.
 pub struct Greeting {
+    label: &'static [u8],
     nonce: [u8; 32],
 }
 
 impl Greeting {
     /// The frame to send first. `nonce` is random, and never used again.
     pub fn new(nonce: [u8; 32]) -> (Vec<u8>, Self) {
-        (encode(&nonce).expect("32 numbers fit in a frame"), Self { nonce })
+        Self::labelled(MACHINE, nonce)
+    }
+
+    /// As [`Greeting::new`], to a hub.
+    pub fn to_hub(nonce: [u8; 32]) -> (Vec<u8>, Self) {
+        Self::labelled(HUB, nonce)
+    }
+
+    fn labelled(label: &'static [u8], nonce: [u8; 32]) -> (Vec<u8>, Self) {
+        (encode(&nonce).expect("32 numbers fit in a frame"), Self { label, nonce })
     }
 
     /// Checks the host's answer, and gives what the caller's own key must sign.
@@ -81,7 +93,7 @@ impl Greeting {
         if &answered != host {
             return Err(NotProven::WrongKey { answered });
         }
-        let transcript = transcript(&self.nonce, &challenge.nonce, &challenge.key);
+        let transcript = transcript(self.label, &self.nonce, &challenge.nonce, &challenge.key);
         if !signed(&challenge.key, &transcript, &challenge.signature) {
             return Err(NotProven::NotSigned);
         }
@@ -123,7 +135,16 @@ impl Challenge {
     /// Answers a caller's greeting with the frame that proves `key`. `nonce` is
     /// random, and never used again.
     pub fn new(key: &Key, nonce: [u8; 32], greeting: &[u8]) -> Result<(Vec<u8>, Self), NotAFrame> {
-        let transcript = transcript(&decode(greeting)?, &nonce, &key.public_bytes());
+        Self::labelled(MACHINE, key, nonce, greeting)
+    }
+
+    /// As [`Challenge::new`], by a hub.
+    pub fn by_hub(key: &Key, nonce: [u8; 32], greeting: &[u8]) -> Result<(Vec<u8>, Self), NotAFrame> {
+        Self::labelled(HUB, key, nonce, greeting)
+    }
+
+    fn labelled(label: &[u8], key: &Key, nonce: [u8; 32], greeting: &[u8]) -> Result<(Vec<u8>, Self), NotAFrame> {
+        let transcript = transcript(label, &decode(greeting)?, &nonce, &key.public_bytes());
         let proof = Proof { key: key.public_bytes(), nonce, signature: key.sign(&transcript).to_vec() };
         Ok((encode(&proof)?, Self { transcript }))
     }

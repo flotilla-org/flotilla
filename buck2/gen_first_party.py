@@ -153,7 +153,9 @@ VARIANTS = {
     # test, as it never does in a Buck build, where `tls` is always on.
     "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
     # As a browser or a phone builds it (//rigging:tender-client-wasm32 and -ios).
-    "tender-client": {"no-local": {"remove": ["default", "local"], "deps": {"tender-protocol": "no-local", "tender-types": "no-local"}}},
+    "tender-client": {"no-local": {"remove": ["default", "local", "tokio-hub"], "add": ["browser"],
+                                   "deps": {"tender-hub": "no-local", "tender-protocol": "no-local", "tender-types": "no-local"}}},
+    "tender-hub": {"no-local": {"deps": {"tender-protocol": "no-local", "tender-types": "no-local"}, "tests": []}},
     "tender-protocol": {"no-local": {"deps": {"tender-types": "no-local"}, "tests": []}},
     "tender-types": {"no-local": {"remove": ["default", "local"], "tests": []}},
     # The real-SSH Cleat proof (rigging-tender-ssh-cleat.yml before #5004).
@@ -435,7 +437,7 @@ PLATFORMS = {
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
 # The members built for wasm32 whose dependencies there are not Linux's.
-WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
+WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-hub-store", "tender-hub-worker", "tender-types"}
 # And for wasm32-wasip3, as drydock's provider files are.
 WASIP3 = {"drydock-part", "drydock-provider", "rigging-part", "rigging-part-echo", "rigging-part-wasm"}
 WASM_PLATFORMS = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none"), "wasip3": ("wasm32-wasip3", "prelude//os:wasi")}

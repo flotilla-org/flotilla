@@ -6,7 +6,7 @@
 // that act for them, read back through the generated tables' codec as they were written: the same
 // homes, the same people with the same instances, in the tables' order. The generator spans no people and
 // several, a person with no instance and with several, one home or several, and a fleet whose people
-// moved to a Muster roster, with the names they had (#5370).
+// moved to a Muster roster, with the names they had (#5370). It may have a place on a hub.
 #[hegel::test(test_cases = 20)]
 fn a_designations_homes_and_people_read_back_as_applied(tc: hegel::TestCase) {
     use flotilla_provisioning::stored::definition::FleetDesignationDefinition;
@@ -28,8 +28,17 @@ fn a_designations_homes_and_people_read_back_as_applied(tc: hegel::TestCase) {
     let moved = tc.draw(gs::booleans());
     let before = people.iter().map(|person| (person.name.clone(), fingerprint())).collect();
     let (people, roster, names_before) = if moved { (Vec::new(), Some(fingerprint()), before) } else { (people, None, Default::default()) };
-    let spec =
-        FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people, roster, names_before };
+    let hub = tc.draw(gs::booleans()).then(|| format!("https://hub.example/{}", fingerprint()));
+    let spec = FleetDesignationSpec {
+        fleet: Some("lab".into()),
+        project: "fleet".into(),
+        image_cache: None,
+        homes,
+        people,
+        roster,
+        names_before,
+        hub,
+    };
     let stored = FleetDesignationDefinition::new(&spec);
     let read = Decoder::decode::<FleetDesignationDefinition>(Encoder::encode(&stored).expect("encode")).expect("decode").spec();
     // The generated fingerprints and names ascend, as the tables hold them.

@@ -1,0 +1,23 @@
+# How the hub runs on Cloudflare. Whoever deploys it copies this, adds FIRST_HOMES, and gives
+# HUB_SECRET with `wrangler secret put HUB_SECRET`. Nothing in this repository deploys it.
+name = "tender-hub"
+main = "entry.mjs"
+compatibility_date = "2026-09-26"
+workers_dev = false
+
+[vars]
+FIRST_HOMES = ""
+
+[[durable_objects.bindings]]
+name = "PLACE"
+class_name = "Place"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Place"]
+
+# The hub's own lines are kept for the plan's time, seven days at most. Cloudflare's line for each
+# request would have its headers, and so network addresses.
+[observability.logs]
+enabled = true
+invocation_logs = false

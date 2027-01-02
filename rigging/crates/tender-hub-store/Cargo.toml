@@ -1,0 +1,17 @@
+[package]
+name = "tender-hub-store"
+version = "0.1.0"
+publish = false
+
+# What the hub keeps of a fleet, the same in the ordinary server's file and in a Durable Object.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+rigging-sqlite = {workspace = true}
+tender-hub = {workspace = true}
+tender-types = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -24,6 +24,8 @@ spec:
                 project:
                   type: string
                   minLength: 1
+                hub:
+                  type: string
                 homes:
                   type: array
                   items:

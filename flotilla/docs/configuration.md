@@ -130,6 +130,32 @@ not. A Tender from before `/v1/audience` cannot change an audience in place: the
 each start of flotillad, publishes them again, and everyone's open terminals and conversations
 reconnect.
 
+`hub` is the fleet's place on a hub: a small server that joins the connections of two machines that
+can only dial out, such as a laptop and an iPad. It carries only test fleets so far, as it can still
+read what goes through it, and every protection Tender shows says so.
+
+```yaml
+spec:
+  hub: https://<the hub>/<64 hex digits>
+```
+
+1. **Upgrade every home first, then add the line.** A home from before it can't keep the line.
+2. Whoever runs the hub adds the fingerprint of the fleet's first home to it.
+3. On that home `tender hub address https://<the hub>` prints the line. Once the line is in the
+   charter, that home connects.
+4. For each other home, run `tender hub add-home <its fingerprint>` on a home that is connected.
+   Until then the hub refuses it, and `tender hub status` on it says so.
+
+Each home tells the hub whom that home accepts, which is whom its own Tender trusts
+(`tender trust list`), and again at each change. It speaks for itself alone: the hub lets a device
+through to a home only while that home accepts it, and closes what the device has open there as soon
+as the home stops. The hub forgets this when the home's connection ends.
+
+A home that was off when a device was taken out still accepts it until it hears of that from another
+home. It is the same without a hub.
+
+A device goes through the hub to a home with `tender trust add <home's key> --hub <address>`.
+
 On the main socket a home is a host caller, and a person's instance is that person. Their
 commands run with the full control of the fleet every listed person has, and each change they
 ask for records them: tables show `person:james` as `made_by` on what they made, and as `by` in

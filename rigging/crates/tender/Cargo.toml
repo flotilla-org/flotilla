@@ -9,6 +9,8 @@ repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
 muster = {workspace = true}
 rigging-stream = {workspace = true}
+tender-client = {workspace = true, features = ["tokio-hub"]}
+tender-hub = {workspace = true}
 tender-protocol = {workspace = true}
 tender-types = {workspace = true}
 flotilla-cbor = {workspace = true}

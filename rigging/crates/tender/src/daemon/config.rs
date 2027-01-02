@@ -85,19 +85,23 @@ impl TrustedFile {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let text = to_string(self).map_err(io::Error::other)?;
-        let parent = path.parent().ok_or_else(|| io::Error::other("trusted group file needs a parent directory"))?;
-        let mut temporary = NamedTempFile::new_in(parent)?;
-        #[cfg(unix)]
-        temporary.as_file().set_permissions(Permissions::from_mode(0o600))?;
-        temporary.write_all(text.as_bytes())?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(path).map_err(|error| error.error)?;
-        // Windows cannot open a directory to sync it.
-        #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
-        Ok(())
+        save(path, &to_string(self).map_err(io::Error::other)?)
     }
+}
+
+/// Writes a file of this account's alone, whole or not at all.
+pub(super) fn save(path: &Path, text: &str) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(|| io::Error::other("the file needs a parent directory"))?;
+    let mut temporary = NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    temporary.as_file().set_permissions(Permissions::from_mode(0o600))?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    // Windows cannot open a directory to sync it.
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
