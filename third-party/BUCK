@@ -36732,7 +36732,6 @@ third_party.rust_library(
     },
     features = [
         "default",
-        "serde",
         "std",
     ],
     platform = {
@@ -36748,8 +36747,6 @@ third_party.rust_library(
         ":form_urlencoded-1",
         ":idna-1",
         ":percent-encoding-2",
-        ":serde-1",
-        ":serde_derive-1",
     ],
 )
 

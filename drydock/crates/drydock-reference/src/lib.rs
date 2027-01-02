@@ -160,7 +160,7 @@ struct ReferenceSettings {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileVendor {
-    url: url::Url,
+    url: String,
     /// It takes frames the module makes, each a request here, and not a file as one request's body.
     #[serde(default)]
     frames: bool,
@@ -544,7 +544,7 @@ impl GuestFiles for Reference {
     async fn put(&self, id: &str, file: GuestFile, content: Content, _: &Credentials) -> Result<()> {
         self.find(id)?;
         let vendor = self.settings.files.as_ref().ok_or_else(|| refused("no files port"))?;
-        let mut url = vendor.url.clone();
+        let mut url = url::Url::parse(&vendor.url).map_err(|error| refused(format!("the vendor's URL: {error}")))?;
         url.query_pairs_mut().append_pair("path", &file.path).append_pair("mode", &file.mode.to_string());
         if !vendor.frames {
             return self.send(&url, content).await;
