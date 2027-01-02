@@ -159,25 +159,20 @@ impl Watch {
 #[cfg(not(target_os = "linux"))]
 struct Watch {
     told: Arc<tokio::sync::Notify>,
-    _watcher: notify::RecommendedWatcher,
+    _watcher: rigging_watch::Watcher,
 }
 
 #[cfg(not(target_os = "linux"))]
 impl Watch {
     /// Blocking.
-    fn of(path: &Path) -> notify::Result<Self> {
-        use notify::{RecursiveMode, Watcher};
+    fn of(path: &Path) -> io::Result<Self> {
         let told = Arc::new(tokio::sync::Notify::new());
         let tell = Arc::clone(&told);
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if !event.is_ok_and(|event| event.kind.is_access()) {
-                tell.notify_one();
-            }
-        })?;
-        watcher.watch(path, RecursiveMode::NonRecursive)?;
+        let mut watcher = rigging_watch::Watcher::new(move |_| tell.notify_one())?;
+        watcher.watch(path)?;
         // For the path naming another file.
         if let Some(directory) = path.parent() {
-            watcher.watch(directory, RecursiveMode::NonRecursive)?;
+            watcher.watch(directory)?;
         }
         Ok(Self { told, _watcher: watcher })
     }

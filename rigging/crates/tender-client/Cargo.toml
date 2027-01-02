@@ -13,10 +13,10 @@ repository = "https://github.com/flotilla-org/rigging"
 default = ["local"]
 local = [
     "dep:http",
-    "dep:notify",
     "dep:reqwest",
     "dep:rigging-http-client",
     "dep:rigging-process",
+    "dep:rigging-watch",
     "dep:serde",
     "dep:serde_json",
     "dep:tracing",
@@ -26,11 +26,11 @@ local = [
 [dependencies]
 async-trait = {workspace = true}
 http = {workspace = true, optional = true}
-notify = {workspace = true, features = ["macos_kqueue"], optional = true}
 reqwest = {workspace = true, optional = true}
 rigging-http-client = {workspace = true, optional = true}
 rigging-process = {workspace = true, optional = true}
 rigging-stream = {workspace = true}
+rigging-watch = {workspace = true, optional = true}
 serde = {workspace = true, features = ["derive"], optional = true}
 serde_json = {workspace = true, optional = true}
 tender-protocol = {workspace = true}

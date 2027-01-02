@@ -68,6 +68,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-sqlite` | A SQLite store written once, on a local file (private, write-ahead log, copied before an upgrade) or in a Cloudflare Durable Object: opening and versions, typed values, transactions, durability, one writer thread sharing a commit between waiting writes with readers beside it, and a look at or a copy of any store's file. Its interface builds for wasm32 |
 | `rigging-sqlite-testkit` | Dev-only: what every `rigging-sqlite` driver does, as one suite, and the Worker that runs it in a Durable Object |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
+| `rigging-watch` | Tells of changes to the files and directories it is asked to watch, and holds open nothing else: inotify, `ReadDirectoryChangesW` and, on macOS, kqueue for one file or the names in a directory and FSEvents for everything below one |
 | `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
 
 ## Tender.app
