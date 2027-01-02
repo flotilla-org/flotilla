@@ -81,12 +81,7 @@ impl Crew {
     /// session only the convoy's record is known.
     pub fn address(&self) -> String {
         let convoy = if self.convoy.is_empty() { &self.record } else { &self.convoy };
-        [&self.project, convoy, &self.vessel, &self.role]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("/")
+        [&self.project, convoy, &self.vessel, &self.role].into_iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("/")
     }
 
     /// Whether `reference` names it, or something it is part of: an address
