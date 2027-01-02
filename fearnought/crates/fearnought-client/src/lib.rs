@@ -4,6 +4,7 @@
 mod completion;
 mod output;
 mod search;
+mod session;
 mod standing;
 mod tail;
 
@@ -71,6 +72,48 @@ pub enum Route {
     Publication { tender: PathBuf, publication: PublicationId },
 }
 
+/// A conversation at a producer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Subject {
+    /// A thread of an Agent View server's own.
+    Thread(String),
+    /// An agent session by its address, as flotillad serves it while it runs and
+    /// once it has ended (`flotilla/docs/conversations.md`). It is there to read:
+    /// nothing is posted to it.
+    Session(String),
+}
+
+impl From<&str> for Subject {
+    fn from(thread: &str) -> Subject {
+        Subject::Thread(thread.to_owned())
+    }
+}
+
+impl From<&Subject> for Subject {
+    fn from(subject: &Subject) -> Subject {
+        subject.clone()
+    }
+}
+
+impl Subject {
+    fn is_session(&self) -> bool {
+        matches!(self, Subject::Session(_))
+    }
+
+    /// Its stream, and with `before` its pages.
+    fn url(&self, query: &str) -> Url {
+        let mut url = base();
+        let path = match self {
+            Subject::Thread(thread) => vec!["threads", thread, "events"],
+            // An address has `/` and `%` of its own, which the path encodes again.
+            Subject::Session(session) => vec!["v1", "conversations", session, "events"],
+        };
+        url.path_segments_mut().expect("the base URL has a path").extend(path);
+        url.set_query((!query.is_empty()).then_some(query));
+        url
+    }
+}
+
 /// One producer: its client, and the thread its requests run on. Clones share
 /// them; the thread ends with the last.
 #[derive(Clone)]
@@ -133,30 +176,31 @@ impl Endpoint {
         Ok(Endpoint(Arc::new(Shared { client: Arc::new(client), runtime: handle, stop: Some(stop), thread: Some(thread) })))
     }
 
-    /// Follows `thread` from its newest page; `wake` is called whenever
+    /// Follows `subject` from its newest page; `wake` is called whenever
     /// updates wait in the watch.
-    pub fn watch(&self, thread: &str, wake: Wake) -> Watch {
-        self.watch_from(thread, None, wake)
+    pub fn watch(&self, subject: impl Into<Subject>, wake: Wake) -> Watch {
+        self.watch_from(subject.into(), None, wake)
     }
 
-    /// Follows `thread` from just after the event `after`, or from a snapshot
+    /// Follows `subject` from just after the event `after`, or from a snapshot
     /// if the producer no longer keeps what follows it.
-    pub fn watch_after(&self, thread: &str, after: u64, wake: Wake) -> Watch {
-        self.watch_from(thread, Some(after), wake)
+    pub fn watch_after(&self, subject: impl Into<Subject>, after: u64, wake: Wake) -> Watch {
+        self.watch_from(subject.into(), Some(after), wake)
     }
 
-    fn watch_from(&self, thread: &str, after: Option<u64>, wake: Wake) -> Watch {
+    fn watch_from(&self, subject: Subject, after: Option<u64>, wake: Wake) -> Watch {
         let (sender, updates) = mpsc::channel();
         let sink = Sink { sender, woken: Arc::new(AtomicBool::new(false)), wake, pending: Arc::default(), taken: Arc::default() };
         let (stop, stopped) = oneshot::channel();
-        let follow = follow(self.0.client.clone(), thread.to_owned(), after, sink.clone());
+        let again = Arc::new(Again::default());
+        let follow = follow(self.0.client.clone(), subject.clone(), after, sink.clone(), again.clone());
         self.0.runtime.spawn(async move {
             tokio::select! {
                 _ = stopped => {}
                 _ = follow => {}
             }
         });
-        Watch { endpoint: self.clone(), thread: thread.to_owned(), updates, sink, _stop: stop }
+        Watch { endpoint: self.clone(), subject, updates, sink, again, _stop: stop }
     }
 
     /// Whether both share one client and thread.
@@ -225,16 +269,21 @@ impl Endpoint {
     pub fn threads(&self) -> Result<Vec<Thread>, String> {
         let mut url = base();
         url.set_path("/threads");
-        self.blocking(|client| async move { decoded(&client, url).await })
+        self.blocking(|client| async move { decoded(&client, url).await.map_err(|refused| refused.why) })
     }
 
-    /// Up to `limit` completed items of `thread` before `before`, or its
+    /// Up to `limit` completed items of `subject` before `before`, or its
     /// newest, from the start of their turn. A page of the newest goes up to
-    /// the last event, so an open item comes with its content so far.
-    pub fn page(&self, thread: &str, before: Option<u64>, limit: u32) -> Result<Page, String> {
+    /// the last event, so an open item comes with its content so far. A session's
+    /// newest can be asked for only once it has ended.
+    pub fn page(&self, subject: impl Into<Subject>, before: Option<u64>, limit: u32) -> Result<Page, String> {
+        let subject = subject.into();
+        if before.is_none() && subject.is_session() {
+            return self.ended(subject, limit);
+        }
         // The largest `seq` JSON's numbers carry whole.
-        let url = thread_url(thread, &format!("before={}&limit={limit}", before.unwrap_or((1 << 53) - 1)));
-        self.blocking(|client| async move { page(&client, url).await })
+        let url = subject.url(&format!("before={}&limit={limit}", before.unwrap_or((1 << 53) - 1)));
+        self.blocking(|client| async move { page(&client, url).await.map_err(|refused| refused.why) })
     }
 
     /// Runs `ask` on the endpoint's thread and waits for it here.
@@ -343,14 +392,20 @@ pub enum Connection {
     },
     /// Refused for good, as for a thread the producer never had.
     Failed(String),
+    /// The session has ended and all that was kept of it has come. With
+    /// `cut_short`, its end wasn't kept.
+    Finished {
+        cut_short: bool,
+    },
 }
 
-/// A thread's watch stream. Dropping it ends the stream.
+/// A conversation's watch stream. Dropping it ends the stream.
 pub struct Watch {
     endpoint: Endpoint,
-    thread: String,
+    subject: Subject,
     updates: mpsc::Receiver<Update>,
     sink: Sink,
+    again: Arc<Again>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -384,12 +439,40 @@ impl Watch {
     /// Asks, after `delay`, for up to `limit` completed items before `seq`;
     /// the answer comes as an [`Update::Page`].
     pub fn older(&self, before: u64, limit: u32, delay: Duration) {
-        let (client, sink) = (self.endpoint.0.client.clone(), self.sink.clone());
-        let url = thread_url(&self.thread, &format!("before={before}&limit={limit}"));
+        let (client, sink, again) = (self.endpoint.0.client.clone(), self.sink.clone(), self.again.clone());
+        let url = self.subject.url(&format!("before={before}&limit={limit}"));
         self.endpoint.0.runtime.spawn(async move {
             sleep(delay).await;
-            sink.send(Update::Page(page(&client, url).await));
+            let page = page(&client, url).await;
+            if page.as_ref().is_err_and(|refused| refused.code.as_deref() == Some(RENUMBERED)) {
+                again.ask();
+            }
+            sink.send(Update::Page(page.map_err(|refused| refused.why)));
         });
+    }
+}
+
+/// A Fearnought crew's events are numbered otherwise once it has ended, so what
+/// was read while it ran has no older pages.
+const RENUMBERED: &str = "renumbered";
+
+/// Whether a watch is to start over from a snapshot once its stream has ended.
+#[derive(Default)]
+struct Again {
+    asked: AtomicBool,
+    changed: Notify,
+}
+
+impl Again {
+    fn ask(&self) {
+        self.asked.store(true, Ordering::Release);
+        self.changed.notify_one();
+    }
+
+    async fn asked(&self) {
+        while !self.asked.load(Ordering::Acquire) {
+            self.changed.notified().await;
+        }
     }
 }
 
@@ -428,16 +511,23 @@ impl Sink {
 }
 
 /// The stream, connected again after each drop: `?after=` the last `seq`
-/// read, so nothing repeats unless the producer re-snapshots.
-async fn follow(client: Arc<ReqwestHttpClient>, thread: String, after: Option<u64>, sink: Sink) {
+/// read, so nothing repeats unless the producer re-snapshots. Only a session's
+/// has an end.
+async fn follow(client: Arc<ReqwestHttpClient>, subject: Subject, after: Option<u64>, sink: Sink, again: Arc<Again>) {
     let mut last = after;
     let (mut attempt, mut read) = (0, false);
     loop {
         let mut opened = None;
-        let ended = stream(&client, &thread, &mut last, &mut opened, &sink).await;
+        let ended = stream(&client, &subject, &mut last, &mut opened, &sink, &again).await;
         read |= opened.is_some();
         let why = match ended {
-            Ok(()) => "the stream ended".to_owned(),
+            Ok(cut_short) if subject.is_session() => {
+                sink.send(Update::Connection(Connection::Finished { cut_short }));
+                again.asked().await;
+                (last, attempt) = (None, 0);
+                continue;
+            }
+            Ok(_) => "the stream ended".to_owned(),
             Err(Refusal::Retry(why)) => why,
             Err(Refusal::Behind) => {
                 // What waits still reads in order; the snapshot restates the rest.
@@ -472,15 +562,17 @@ enum Refusal {
     Behind,
 }
 
+/// Ends with whether the last of it says that its end wasn't kept.
 async fn stream(
     client: &ReqwestHttpClient,
-    thread: &str,
+    subject: &Subject,
     last: &mut Option<u64>,
     opened: &mut Option<Instant>,
     sink: &Sink,
-) -> Result<(), Refusal> {
+    again: &Again,
+) -> Result<bool, Refusal> {
     let query = last.map(|seq| format!("after={seq}")).unwrap_or_default();
-    let mut request = Request::new(Method::GET, thread_url(thread, &query));
+    let mut request = Request::new(Method::GET, subject.url(&query));
     let accept = format!("{}, {};q=0.5", Encoding::Cbor.sequence_type(), Encoding::Json.sequence_type());
     request.headers_mut().insert(ACCEPT, accept.parse().unwrap());
     let label = http_channel_label("GET", request.url().as_str());
@@ -492,8 +584,14 @@ async fn stream(
     let encoding = response.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(Encoding::of_sequence);
     let mut body = response.into_body();
     if !status.is_success() {
-        let why = body.chunk().await.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let why = if why.is_empty() { status.to_string() } else { why };
+        let mut bytes = vec![];
+        while let Some(chunk) = body.chunk().await.ok().flatten().filter(|_| bytes.len() < MOST_REASON) {
+            bytes.extend_from_slice(&chunk);
+        }
+        let Refused { code, why } = Refused::new(status, &bytes);
+        if subject.is_session() {
+            return Err(if session::may_pass(status, code.as_deref()) { Refusal::Retry(why) } else { Refusal::Fatal(why) });
+        }
         if status.as_u16() == 404 {
             return Err(Refusal::Missing(why));
         }
@@ -506,6 +604,7 @@ async fn stream(
     // In a stream that resumes, an event at or before `last` is a repeat; a
     // snapshot restates open items at their own, earlier `seq`.
     let mut resumed = None;
+    let mut cut_short = false;
     while let Some(chunk) = body.chunk().await.map_err(Refusal::Retry)? {
         items.push(&chunk);
         while let Some(value) = items.take::<Value>().map_err(Refusal::Retry)? {
@@ -521,11 +620,15 @@ async fn stream(
                 Event::Hello(hello) => {
                     resumed = Some(hello.snapshot.is_none() && last.is_some());
                     *opened = Some(Instant::now());
+                    if hello.snapshot.is_some() {
+                        again.asked.store(false, Ordering::Release);
+                    }
                     sink.send(Update::Hello(hello));
                     sink.send(Update::Connection(Connection::Open));
                 }
                 event if resumed.is_none() => return Err(Refusal::Fatal(format!("{} before the hello", type_of(&event)))),
                 event => {
+                    cut_short = session::not_closed(&event);
                     let seq = event.seq();
                     if resumed == Some(true) && seq > 0 && last.is_some_and(|last| seq <= last) {
                         continue;
@@ -542,7 +645,7 @@ async fn stream(
         }
     }
     if items.is_empty() {
-        Ok(())
+        Ok(cut_short)
     } else {
         Err(Refusal::Retry("the stream ended mid-event".into()))
     }
@@ -552,33 +655,66 @@ fn type_of(event: &Event) -> String {
     serde_json::to_value(event).ok().and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default()
 }
 
-async fn page(client: &ReqwestHttpClient, url: Url) -> Result<Page, String> {
+async fn page(client: &ReqwestHttpClient, url: Url) -> Result<Page, Refused> {
     decoded(client, url).await
 }
 
+/// The most read of an error body.
+const MOST_REASON: usize = 64 * 1024;
+
+/// Why a producer gave nothing, for the person asking.
+struct Refused {
+    /// flotillad's name for it.
+    code: Option<String>,
+    why: String,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { code: None, why }
+    }
+}
+
+impl Refused {
+    /// flotillad's errors are `{code, message}`, in either encoding; any other
+    /// body is given as it came.
+    fn new(status: StatusCode, body: &[u8]) -> Refused {
+        #[derive(Deserialize)]
+        struct Said {
+            code: String,
+            message: String,
+        }
+        let said = serde_json::from_slice::<Said>(body).ok().or_else(|| flotilla_cbor::from_slice(body, &LIMITS).ok());
+        match said {
+            Some(Said { code, message }) => Refused { code: Some(code), why: message },
+            None => failure(status, body).into(),
+        }
+    }
+}
+
 /// GETs `url` and reads its CBOR or JSON body.
-async fn decoded<T: DeserializeOwned>(client: &ReqwestHttpClient, url: Url) -> Result<T, String> {
-    let body = get(client, url, "application/cbor, application/json;q=0.5").await.map_err(|(_, why)| why)?;
+async fn decoded<T: DeserializeOwned>(client: &ReqwestHttpClient, url: Url) -> Result<T, Refused> {
+    let body = get(client, url, "application/cbor, application/json;q=0.5").await.map_err(|(_, refused)| refused)?;
     if body.cbor {
-        flotilla_cbor::from_slice(&body.bytes, &LIMITS).map_err(|error| error.to_string())
+        flotilla_cbor::from_slice(&body.bytes, &LIMITS).map_err(|error| error.to_string().into())
     } else {
-        serde_json::from_slice(&body.bytes).map_err(|error| error.to_string())
+        serde_json::from_slice(&body.bytes).map_err(|error| error.to_string().into())
     }
 }
 
 /// GETs `url`; a failure says whether the producer refused it (Some
 /// status) or it never got an answer.
-async fn get(client: &ReqwestHttpClient, url: Url, accept: &'static str) -> Result<Body, (Option<StatusCode>, String)> {
+async fn get(client: &ReqwestHttpClient, url: Url, accept: &'static str) -> Result<Body, (Option<StatusCode>, Refused)> {
     let mut request = Request::new(Method::GET, url);
     request.headers_mut().insert(ACCEPT, accept.parse().unwrap());
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
     let label = http_channel_label("GET", request.url().as_str());
     let response = match client.execute(request, &label).await {
         Ok(response) => response,
-        Err(error) => return Err((None, error)),
+        Err(error) => return Err((None, error.into())),
     };
     if !response.status().is_success() {
-        return Err((Some(response.status()), failure(response.status(), response.body())));
+        return Err((Some(response.status()), Refused::new(response.status(), response.body())));
     }
     let cbor = response.headers().get(CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"application/cbor"));
     Ok(Body { cbor, bytes: response.into_body().to_vec() })
@@ -630,11 +766,4 @@ fn on_endpoint(reference: &str) -> Result<Url, String> {
         return Err(format!("{reference:?} is not on the producer's endpoint"));
     }
     Ok(url)
-}
-
-fn thread_url(thread: &str, query: &str) -> Url {
-    let mut url = base();
-    url.path_segments_mut().unwrap().extend(["threads", thread, "events"]);
-    url.set_query((!query.is_empty()).then_some(query));
-    url
 }

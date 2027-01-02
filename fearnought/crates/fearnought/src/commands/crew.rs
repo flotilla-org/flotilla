@@ -1,11 +1,12 @@
 //! A crew by its address: the local flotillad's tables say which Tender
-//! publication serves its conversation, and as which thread.
+//! publication serves its conversation, and as which thread. One that has ended
+//! is read from flotillad itself.
 use std::collections::HashMap;
 use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use fearnought_client::Route;
+use fearnought_client::{Route, Subject};
 use reqwest::header::ACCEPT;
 use reqwest::{Method, Request, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
@@ -19,7 +20,7 @@ type Row = Map<String, Value>;
 /// The most rows flotillad puts on one page.
 const ROWS: &str = "10000";
 
-/// A crew member whose conversation runs now.
+/// A crew member with a conversation, running or ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Crew {
     pub project: String,
@@ -37,6 +38,8 @@ pub struct Crew {
     pub publication: Option<PublicationId>,
     /// Unset until its feeder has declared one.
     pub thread: Option<String>,
+    /// Its session's address, once that has ended.
+    pub ended: Option<String>,
 }
 
 impl Crew {
@@ -60,6 +63,20 @@ impl Crew {
             thread: Some(text(process, "thread")).filter(|thread| !thread.is_empty()).map(str::to_owned),
             record,
             name: String::new(),
+            ended: None,
+        }
+    }
+
+    /// Which launch of its role its session is: `<name>#<launch>`.
+    fn launch(&self) -> u64 {
+        self.session.rsplit_once('#').and_then(|(_, launch)| launch.parse().ok()).unwrap_or(0)
+    }
+
+    /// What of it is read at [`Crew::route`], once there is something.
+    pub fn subject(&self) -> Option<Subject> {
+        match &self.ended {
+            Some(session) => Some(Subject::Session(session.clone())),
+            None => self.thread.clone().map(Subject::Thread),
         }
     }
 
@@ -114,8 +131,11 @@ impl Crew {
     }
 
     /// Its vessel's server, whichever host the vessel is on: the publication it is
-    /// served as.
+    /// served as. flotillad once it has ended.
     pub fn route(&self) -> Result<Route, String> {
+        if self.ended.is_some() {
+            return Ok(Route::Local(socket()?));
+        }
         let publication = self.publication.clone().ok_or_else(|| format!("{} names no publication", self.address()))?;
         let tender = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
         Ok(Route::Publication { tender, publication })
@@ -160,8 +180,7 @@ fn text<'a>(row: &'a Row, column: &str) -> &'a str {
 /// The fleet's crews with a conversation running, as the local flotillad's
 /// tables have them, other homes' included.
 pub fn running() -> Result<Vec<Crew>, String> {
-    let socket =
-        daemon_socket(|name| var_os(name).filter(|value| !value.is_empty())).ok_or("no home directory to find flotillad's socket in")?;
+    let socket = socket()?;
     let processes = rows(&socket, "process", "holder,scope,name,thread", Some(r#"state == "Realised""#))?;
     if processes.is_empty() {
         return Ok(vec![]);
@@ -170,7 +189,39 @@ pub fn running() -> Result<Vec<Crew>, String> {
     // A feeder's process is named and homed as its session.
     let sessions: HashMap<_, Row> =
         rows(&socket, "agent_session", "address,inbox", None)?.into_iter().map(|session| (key(&session), session)).collect();
-    let names: HashMap<_, _> = rows(&socket, "convoys", "metadata.name,spec.project_ref,spec.role", None)?
+    named(&socket, processes.iter().filter_map(|process| Some(Crew::read(process, sessions.get(&key(process))?))).collect())
+}
+
+/// The crews `reference` names whose sessions have all ended, each as its last
+/// session.
+pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
+    let socket = socket()?;
+    // A session flotilla didn't start has no convoy, and no conversation kept.
+    let sessions = rows(&socket, "agent_session", "address,inbox,state,vessel", Some("has(convoy)"))?;
+    let read = |session: &Row| {
+        let process = Row::from_iter([("holder".to_owned(), Value::from(format!("vessel:{}", text(session, "vessel"))))]);
+        let over = ENDED.contains(&text(session, "state"));
+        Crew { ended: over.then(|| text(session, "address").to_owned()), ..Crew::read(&process, session) }
+    };
+    let crews = named(&socket, sessions.iter().map(read).collect())?;
+    let mut last: HashMap<String, Crew> = HashMap::new();
+    for crew in crews.into_iter().filter(|crew| crew.is_named(reference)) {
+        // One that runs has no conversation to open, or it would have been found running.
+        let current = |crew: &Crew| (crew.ended.is_none(), crew.launch());
+        match last.get(&crew.address()) {
+            Some(newer) if current(newer) >= current(&crew) => {}
+            _ => drop(last.insert(crew.address(), crew)),
+        }
+    }
+    Ok(last.into_values().filter(|crew| crew.ended.is_some()).collect())
+}
+
+/// The states of a session that runs no more.
+const ENDED: [&str; 2] = ["Ended", "Retired"];
+
+/// `crews`, each with the name its convoy was started with.
+fn named(socket: &Path, crews: Vec<Crew>) -> Result<Vec<Crew>, String> {
+    let names: HashMap<_, _> = rows(socket, "convoys", "metadata.name,spec.project_ref,spec.role", None)?
         .iter()
         .map(|convoy| {
             let column = |name| text(convoy, name).to_owned();
@@ -178,7 +229,12 @@ pub fn running() -> Result<Vec<Crew>, String> {
         })
         .collect();
     let named = |crew: Crew| Crew { name: names.get(&(crew.project.clone(), crew.record.clone())).cloned().unwrap_or_default(), ..crew };
-    Ok(processes.iter().filter_map(|process| Some(named(Crew::read(process, sessions.get(&key(process))?)))).collect())
+    Ok(crews.into_iter().map(named).collect())
+}
+
+fn socket() -> Result<PathBuf, String> {
+    let env = |name: &str| var_os(name).filter(|value| !value.is_empty());
+    Ok(daemon_socket(env).ok_or("no home directory to find flotillad's socket in")?)
 }
 
 /// As the `flotilla` command finds it.

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use conversation_events::{Event, Interrupt, StateSnapshot, ToolKind, STATUS, STATUS_IDLE, TASKS};
 use fearnought_client::{
-    retry_after, Completion, Connection, Edit, Endpoint, Moment, Post, Search, Standing, Thread, Update, Wake, Watch, FILE_LIMIT,
+    retry_after, Completion, Connection, Edit, Endpoint, Moment, Post, Search, Standing, Subject, Thread, Update, Wake, Watch, FILE_LIMIT,
 };
 use ratatui::layout::Rect;
 use rich_text::{
@@ -149,7 +149,10 @@ pub struct Control {
 
 pub struct Talk {
     pub endpoint: Endpoint,
+    /// What it goes by here: a session's is its address.
     pub thread: String,
+    /// An agent session's from flotillad, which has nothing else of its.
+    pub saved: bool,
     settling: Settling,
     watch: Watch,
     pub connection: Option<Connection>,
@@ -189,13 +192,18 @@ pub struct Talk {
 }
 
 impl Talk {
-    pub fn open(endpoint: Endpoint, thread: String, settling: Settling) -> Talk {
-        let watch = endpoint.watch(&thread, settling.wake.clone());
+    pub fn open(endpoint: Endpoint, subject: Subject, settling: Settling) -> Talk {
+        let watch = endpoint.watch(&subject, settling.wake.clone());
+        let (thread, saved) = match subject {
+            Subject::Thread(thread) => (thread, false),
+            Subject::Session(session) => (session, true),
+        };
         let mut read = Read::new();
         read.view().1.scroll_to_end();
         Talk {
             endpoint,
             thread,
+            saved,
             settling,
             watch,
             connection: None,
@@ -222,7 +230,7 @@ impl Talk {
             to_control: false,
             field: None,
             find: None,
-            threads_stale: true,
+            threads_stale: !saved,
             notice: None,
         }
     }
@@ -245,6 +253,16 @@ impl Talk {
 
     fn shown(&self) -> &View {
         self.read.rich.view(self.read.view).expect("the View is this one's own")
+    }
+
+    /// Whether its server's threads are to be asked for.
+    pub fn wants_threads(&self) -> bool {
+        self.threads_stale && !self.saved && self.connection == Some(Connection::Open)
+    }
+
+    /// Whether its session has ended: what was kept of it can still be read.
+    pub fn finished(&self) -> bool {
+        matches!(self.connection, Some(Connection::Finished { .. }))
     }
 
     /// Reads what has come. Costs what came.
@@ -506,7 +524,7 @@ impl Talk {
     /// Asks for older items where the reader is near the start of what there
     /// is, or a snapshot has yet to reach the reader's place.
     pub fn page_back(&mut self) {
-        if self.connection != Some(Connection::Open) {
+        if self.connection != Some(Connection::Open) && !self.finished() {
             return;
         }
         let newest = self.next.as_ref().unwrap_or(&self.read);

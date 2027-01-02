@@ -64,7 +64,7 @@ impl Search {
             let matches = decoded::<Vec<FileMatch>>(&client, url).await;
             let mut answer = shared.answer.lock().unwrap();
             if latest() {
-                *answer = Some(SearchAnswer { query, matches });
+                *answer = Some(SearchAnswer { query, matches: matches.map_err(|refused| refused.why) });
                 drop(answer);
                 (shared.wake)();
             }

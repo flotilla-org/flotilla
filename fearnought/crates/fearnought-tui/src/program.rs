@@ -15,7 +15,7 @@ use crossterm::event::{
 use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
-use fearnought_client::Endpoint;
+use fearnought_client::{Endpoint, Subject};
 use ratatui::backend::CrosstermBackend;
 use ratatui::widgets::{Block, Widget};
 use ratatui::Terminal;
@@ -32,7 +32,7 @@ use crate::style::{CHOSEN, DIM, PLAIN};
 
 pub struct Opened {
     pub endpoint: Endpoint,
-    pub thread: String,
+    pub subject: Subject,
     /// What to call it; empty for its own title.
     pub name: String,
 }
@@ -150,7 +150,7 @@ pub fn run(source: Source) -> Result<(), String> {
         },
     };
     let wake = Arc::new(move || drop(sender.send(Came::Woken)));
-    let screen = Screen::open(opened.endpoint, &opened.thread, &opened.name, wake);
+    let screen = Screen::open(opened.endpoint, opened.subject, &opened.name, wake);
     converse(&mut terminal, &came, screen).map_err(failed)
 }
 

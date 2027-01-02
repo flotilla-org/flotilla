@@ -242,8 +242,8 @@ async fn fetch(client: &ReqwestHttpClient, url: Url, shared: &Shared) {
             }
             // A running task's output may not be served until it has some.
             Err((Some(StatusCode::NOT_FOUND), _)) if !finished => {}
-            Err((Some(status), why)) if status.is_client_error() => return shared.end(Err(why)),
-            Err((_, why)) if finished => return shared.end(Err(why)),
+            Err((Some(status), why)) if status.is_client_error() => return shared.end(Err(why.why)),
+            Err((_, why)) if finished => return shared.end(Err(why.why)),
             // A producer that is down, or a publication that closed, is
             // asked again less and less often.
             Err(_) => failures += 1,

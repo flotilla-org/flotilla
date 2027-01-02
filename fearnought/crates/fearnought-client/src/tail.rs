@@ -3,13 +3,13 @@ use std::time::Instant;
 
 use conversation_events::{Capabilities, Event, Page};
 
-use crate::{Connection, Endpoint, Standing, Update, Watch};
+use crate::{Connection, Endpoint, Standing, Subject, Update, Watch};
 
 /// A thread from its newest page on, for a host that waits on it: each event
 /// once, in order, and where the thread stands after it.
 pub struct Tail {
     watch: Watch,
-    thread: String,
+    subject: Subject,
     page: Page,
     standing: Standing,
     /// The newest event taken.
@@ -20,6 +20,7 @@ pub struct Tail {
     /// `until` is still to be asked for.
     restating: bool,
     capabilities: Option<Capabilities>,
+    finished: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,19 +30,26 @@ pub enum Step {
     Opened,
     /// Dropped or refused for now, and why; it connects again by itself.
     Lost(String),
+    /// The session has ended, and nothing more comes. With `cut_short`, its end
+    /// wasn't kept.
+    Finished {
+        cut_short: bool,
+    },
     /// The deadline passed.
     TimedOut,
 }
 
 impl Tail {
-    /// Reads `thread`'s newest page, of up to `limit` items, and follows it.
-    pub fn open(endpoint: &Endpoint, thread: &str, limit: u32) -> Result<Tail, String> {
-        let page = endpoint.page(thread, None, limit)?;
+    /// Reads `subject`'s newest page, of up to `limit` items, and follows it. A
+    /// session is one that has ended, as [`Endpoint::page`] says.
+    pub fn open(endpoint: &Endpoint, subject: impl Into<Subject>, limit: u32) -> Result<Tail, String> {
+        let subject = subject.into();
+        let page = endpoint.page(&subject, None, limit)?;
         let seen = newest(&page);
         let mut standing = Standing::default();
         page.events.iter().for_each(|event| standing.push(event));
-        let watch = endpoint.watch_after(thread, seen, Arc::new(|| {}));
-        Ok(Tail { watch, thread: thread.to_owned(), page, standing, seen, until: seen, restating: false, capabilities: None })
+        let watch = endpoint.watch_after(&subject, seen, Arc::new(|| {}));
+        Ok(Tail { watch, subject, page, standing, seen, until: seen, restating: false, capabilities: None, finished: false })
     }
 
     /// The page it started from.
@@ -57,6 +65,11 @@ impl Tail {
     /// What the thread takes, once a [`Step::Opened`] has come.
     pub fn capabilities(&self) -> Option<&Capabilities> {
         self.capabilities.as_ref()
+    }
+
+    /// Whether [`Step::Finished`] has come.
+    pub fn finished(&self) -> bool {
+        self.finished
     }
 
     /// The next step, waited for until `deadline`, if there is one; an error
@@ -90,6 +103,10 @@ impl Tail {
                 Some(Update::Connection(Connection::Open)) => return Ok(Step::Opened),
                 Some(Update::Connection(Connection::Retrying { why, .. })) => return Ok(Step::Lost(why)),
                 Some(Update::Connection(Connection::Failed(why))) => return Err(why),
+                Some(Update::Connection(Connection::Finished { cut_short })) => {
+                    self.finished = true;
+                    return Ok(Step::Finished { cut_short });
+                }
                 Some(Update::Page(_)) => {}
             }
         }
@@ -98,7 +115,7 @@ impl Tail {
     /// Finds how far the producer has got. A producer lost again meanwhile
     /// says so on the watch, and the next event asks again.
     fn look_ahead(&mut self) {
-        if let Ok(page) = self.watch.endpoint().page(&self.thread, None, 1) {
+        if let Ok(page) = self.watch.endpoint().page(&self.subject, None, 1) {
             self.until = self.until.max(newest(&page));
             self.restating = false;
         }
