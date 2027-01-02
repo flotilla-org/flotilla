@@ -13,7 +13,7 @@ use std::{
 use super::*;
 use ::drydock::{
     agent::stand_in::Gateway,
-    daemon::{AgentBuilds, Daemon, HostOption, Seams},
+    daemon::{Daemon, HostOption, Seams},
 };
 use flotilla_discovery_api::{HostDetector, NoAnswer, ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::{
@@ -2437,15 +2437,6 @@ impl ProviderApi for NoPlatform {
     }
 }
 
-/// Drydock's agent build seam, given the provider's own build.
-struct Build;
-#[async_trait]
-impl AgentBuilds for Build {
-    async fn build(&self, _: &drydock_protocol::Platform) -> Result<Vec<u8>, String> {
-        Ok(BUILD.to_vec())
-    }
-}
-
 /// Prepare already names digests.
 struct Digests;
 #[async_trait]
@@ -2576,7 +2567,7 @@ async fn stand_in_built(
             .expect("gateway");
     let seams = Seams {
         dialer: gateway.clone(),
-        builds: Arc::new(Build),
+        builds: Arc::new(::drydock::agent::stand_in::Build::of(BUILD)),
         guest: ::drydock::exposures::GuestLayout {
             hosts: root.join("hosts"),
             sockets: root.join("guest"),

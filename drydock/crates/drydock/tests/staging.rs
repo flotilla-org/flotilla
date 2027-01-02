@@ -137,7 +137,7 @@ fn respond(s: &mut Oci, request: &Request) -> http::Response<Bytes> {
     if !granted.is_some_and(|(h, push)| *h == host && (*push || !writes)) {
         return reply(401, &[("www-authenticate", format!(r#"Bearer realm="https://{host}/token",service="{host}""#))], Bytes::new());
     }
-    let body = request.body().cloned().unwrap_or_default();
+    let body = request.body().map(|body| body.bytes().unwrap().clone()).unwrap_or_default();
     let rest = path.strip_prefix("/v2/").unwrap_or_default().to_owned();
     if let Some((repository, reference)) = rest.rsplit_once("/manifests/") {
         if method == "PUT" {

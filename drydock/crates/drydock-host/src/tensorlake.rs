@@ -390,7 +390,7 @@ impl Tensorlake {
             let url = Url::parse(&upload.url).ok().filter(|u| u.scheme() == "https").ok_or_else(|| TENSORLAKE.bad_response())?;
             let seal = Seal { digest: format!("{:x}", Sha256::digest(&context)) };
             // The presigned URL carries its own authorization.
-            let response = self.api.send(Method::PUT, url, Body::Bytes(context.into(), "application/octet-stream"), c, false, &[]).await?;
+            let response = self.api.send(Method::PUT, url, Body::file(context), c, false, &[]).await?;
             self.api.answer::<IgnoredAny>("PUT build context", &response)?;
             let url = self.api.url(&["images", "v4", "builds", &id, "context", "seal"])?;
             self.api.call::<IgnoredAny>(Method::POST, url, Body::json(&seal)?, c).await?;
@@ -936,12 +936,12 @@ impl Exec for Tensorlake {
 // staged and installed as root: https://docs.tensorlake.ai/api-reference/openapi.yaml (PUT /api/v1/files)
 #[async_trait]
 impl GuestFiles for Tensorlake {
-    async fn put(&self, id: &str, file: GuestFile, bytes: Bytes, c: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()> {
         let staging = format!("/tmp/drydock-upload-{}", &kit::digest(&file.path)[..16]);
         let mut url = self.guest(id, &["files"])?;
         url.query_pairs_mut().append_pair("path", &staging);
         let deadline = Duration::from_secs(self.settings.upload_seconds);
-        self.api.call_within::<IgnoredAny>(Method::PUT, url, Body::Bytes(bytes, "application/octet-stream"), c, deadline).await?;
+        self.api.call_within::<IgnoredAny>(Method::PUT, url, Body::file(content), c, deadline).await?;
         let install =
             kit::shell_command(&["install".into(), "-D".into(), "-m".into(), format!("{:04o}", file.mode), staging.clone(), file.path]);
         let remove = kit::shell_command(&["rm".into(), "-f".into(), staging]);

@@ -8,7 +8,7 @@ use crate::module::{ByteStream, Network, Request, Result, refused};
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::header::{CONNECTION, CONTENT_LENGTH, HOST, HeaderValue, UPGRADE};
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::{body::Incoming, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
@@ -116,11 +116,7 @@ impl Endpoint {
         }
         let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
         builder = builder.header(HOST, authority);
-        let body = match request.body() {
-            None => Bytes::new(),
-            Some(body) => body.clone(),
-        };
-        let request = builder.body(Full::new(body)).map_err(|e| e.to_string())?;
+        let request = builder.body(request.body().cloned().unwrap_or_default().body()).map_err(|e| e.to_string())?;
         let stream = self.connect().await.map_err(|e| e.to_string())?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
         // The connection ends when the server closes it or `sender` is dropped.

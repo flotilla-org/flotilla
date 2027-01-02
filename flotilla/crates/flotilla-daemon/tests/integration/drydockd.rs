@@ -363,14 +363,6 @@ impl drydock::launch::ImageResolver for Digests {
 /// What a stand-in vessel agent's executable holds.
 const AGENT_BUILD: &[u8] = b"a vessel agent";
 
-struct Builds;
-#[async_trait::async_trait]
-impl drydock::daemon::AgentBuilds for Builds {
-    async fn build(&self, _: &drydock_protocol::Platform) -> Result<Vec<u8>, String> {
-        Ok(AGENT_BUILD.to_vec())
-    }
-}
-
 /// A drydockd in `dir` configured by `config`, over a host of `registry`'s modules.
 async fn drydockd_over(dir: &Path, registry: module::Registry, config: &str) -> Arc<drydock::daemon::Daemon> {
     host_over(dir, registry).await;
@@ -398,7 +390,10 @@ async fn drydockd_of(dir: &Path, config: &str) -> Arc<drydock::daemon::Daemon> {
         &run,
         run.join("keys"),
         vec![option],
-        drydock::daemon::Seams { builds: Arc::new(Builds), ..drydock::daemon::Seams::new(Arc::new(Digests)) },
+        drydock::daemon::Seams {
+            builds: Arc::new(drydock::agent::stand_in::Build::of(AGENT_BUILD)),
+            ..drydock::daemon::Seams::new(Arc::new(Digests))
+        },
     );
     daemon.await.expect("drydockd")
 }

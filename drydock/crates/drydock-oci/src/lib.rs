@@ -334,7 +334,7 @@ impl Registry {
             }
             if let Some(body) = &body {
                 request.headers_mut().insert(header::CONTENT_LENGTH, body.len().into());
-                *request.body_mut() = Some(body.clone());
+                *request.body_mut() = Some(body.clone().into());
             }
             let same_origin = self.same_origin(&url);
             if same_origin && let Some(authorization) = self.authorizations.lock().unwrap().get(scope) {

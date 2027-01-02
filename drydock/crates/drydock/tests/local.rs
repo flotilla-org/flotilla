@@ -26,8 +26,8 @@ impl drydock::launch::ImageResolver for Digests {
 struct Build;
 #[async_trait::async_trait]
 impl drydock::daemon::AgentBuilds for Build {
-    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
-        std::fs::read(agent::agent_binary()).map_err(|e| e.to_string())
+    async fn build(&self, _: &Platform) -> Result<rigging_pinned_file::PinnedFile, String> {
+        Ok(rigging_pinned_file::PinnedFile::new(agent::agent_binary()))
     }
 }
 

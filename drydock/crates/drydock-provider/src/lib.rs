@@ -1,11 +1,13 @@
 //! The Rust provider interface, for a provider compiled into `drydock-host` and for one it loads from
 //! a file, so it builds for WASM too. Shared methods permit independent concurrent calls.
 mod chunks;
+mod content;
 pub mod egress;
 mod network;
 use async_trait::async_trait;
 pub use bytes::Bytes;
 pub use chunks::chunks;
+pub use content::*;
 use drydock_protocol::*;
 pub use network::*;
 pub use rigging_stream::ByteStream;
@@ -303,10 +305,11 @@ pub trait Exec: Send + Sync {
 /// and starts it through [`Exec`]; such a module starts no agent itself.
 #[async_trait]
 pub trait GuestFiles: Send + Sync {
-    /// Write `bytes` at `file.path` with `file.mode`, making its parents and
+    /// Write `content` at `file.path` with `file.mode`, making its parents and
     /// replacing what is there. The file is complete, and has its mode, only
-    /// when this returns: callers rely on neither before.
-    async fn put(&self, id: &str, file: GuestFile, bytes: bytes::Bytes, c: &Credentials) -> Result<()>;
+    /// when this returns: callers rely on neither before. Give `content` to a
+    /// request as its body, or read it in pieces: never hold all of it.
+    async fn put(&self, id: &str, file: GuestFile, content: Content, c: &Credentials) -> Result<()>;
 }
 /// Mints push access to the provider's own registry, where drydockd copies
 /// an image for the [`ImageRoute::ProviderPush`] route.

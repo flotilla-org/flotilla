@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 trait RecoverLock<T> {
     fn recover(&self) -> std::sync::MutexGuard<'_, T>;
 }
@@ -24,13 +24,13 @@ impl Module for ReferenceModule {
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, network: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: ReferenceSettings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map"))
             .map_err(|_| refused("invalid reference settings"))?;
         if settings.unavailable_to_configure {
             return Err(ProtocolError::unavailable("the reference vendor is down", None));
         }
-        Ok(Arc::new(Reference { name: name.to_owned(), state: Mutex::new(Memory::default()), settings }))
+        Ok(Arc::new(Reference { name: name.to_owned(), state: Mutex::new(Memory::default()), settings, network }))
     }
 }
 /// The reference module with a recipe, so a carry can be shown without a vendor.
@@ -153,6 +153,17 @@ struct ReferenceSettings {
     /// The modelled vendor states no environment's size.
     #[serde(default)]
     unsized_environments: bool,
+    /// Offer the files port, and send what is put to this vendor.
+    #[serde(default)]
+    files: Option<FileVendor>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileVendor {
+    url: String,
+    /// It takes frames the module makes, each a request here, and not a file as one request's body.
+    #[serde(default)]
+    frames: bool,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -170,6 +181,7 @@ struct Reference {
     name: String,
     state: Mutex<Memory>,
     settings: ReferenceSettings,
+    network: Arc<dyn Network>,
 }
 #[derive(Default)]
 struct Memory {
@@ -289,7 +301,7 @@ impl Provider for Reference {
             export: Some(self),
             usage: Some(self),
             quota: Some(self),
-            files: None,
+            files: self.settings.files.is_some().then_some(self),
             push_access: None,
             feed: self.settings.feed.then_some(self),
             events: self.settings.feed.then_some(self),
@@ -523,6 +535,38 @@ impl VendorEvents for Reference {
         let line = serde_json::from_value(delivery.body)
             .map_err(|_| ProtocolError::Internal { reason: "incomplete reference feed line".into(), provider_error: String::new() })?;
         Ok(vec![line])
+    }
+}
+/// The most of a file that one of the modelled vendor's frames holds.
+const FRAME: u64 = 64 << 10;
+#[async_trait]
+impl GuestFiles for Reference {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, _: &Credentials) -> Result<()> {
+        self.find(id)?;
+        let vendor = self.settings.files.as_ref().ok_or_else(|| refused("no files port"))?;
+        let mut url = url::Url::parse(&vendor.url).map_err(|error| refused(format!("the vendor's URL: {error}")))?;
+        url.query_pairs_mut().append_pair("path", &file.path).append_pair("mode", &file.mode.to_string());
+        if !vendor.frames {
+            return self.send(&url, content).await;
+        }
+        let mut reader = content.reader();
+        loop {
+            let mut frame = vec![];
+            let read = (&mut reader).take(FRAME).read_to_end(&mut frame).await;
+            read.map_err(|error| ProtocolError::unavailable(format!("the file could not be read: {error}"), None))?;
+            if frame.is_empty() {
+                return Ok(());
+            }
+            self.send(&url, frame.into()).await?;
+        }
+    }
+}
+impl Reference {
+    async fn send(&self, url: &url::Url, content: Content) -> Result<()> {
+        let mut request = Request::new(http::Method::PUT, url.clone());
+        *request.body_mut() = Some(content);
+        let answer = self.network.fetch(request).await.map_err(|error| ProtocolError::unavailable(error, None))?;
+        if answer.status().is_success() { Ok(()) } else { Err(refused(format!("HTTP {}", answer.status()))) }
     }
 }
 #[async_trait::async_trait]

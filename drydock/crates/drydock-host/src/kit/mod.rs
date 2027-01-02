@@ -1,12 +1,13 @@
 //! The kit every provider shares ([`drydock_kit`]), and what only a module compiled into this
 //! host needs: an endpoint drydock dials itself ([`endpoint`]), destinations and addresses
 //! ([`egress`]), what a machine's journal says of a killed unit ([`journal`]), credentials
-//! exchanged for short-lived tokens ([`exchange`]), host-direct vessels ([`vessels`]), and
+//! exchanged for short-lived tokens ([`exchange`]), a file framed as a tar ([`tar`]), host-direct vessels ([`vessels`]), and
 //! waits (here).
 pub mod egress;
 pub mod endpoint;
 pub mod exchange;
 pub mod journal;
+pub mod tar;
 pub mod vessels;
 
 use crate::module::Result;

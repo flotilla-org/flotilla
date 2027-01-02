@@ -4,7 +4,9 @@
 //! writes in place with its mode set first, and ends even when its caller has
 //! gone, as a vendor's may.
 use crate::drydockd::BUILD;
-use drydock_host::module::{ByteStream, Credentials, Exec, GuestFiles, Module, Network, Operations, Provider, ProvisionResult, Result};
+use drydock_host::module::{
+    ByteStream, Content, Credentials, Exec, GuestFiles, Module, Network, Operations, Provider, ProvisionResult, Result,
+};
 use drydock_protocol::*;
 use std::{
     io::Write,
@@ -77,13 +79,14 @@ impl Module for Uploads {
 }
 #[async_trait::async_trait]
 impl GuestFiles for Uploading {
-    async fn put(&self, id: &str, file: GuestFile, bytes: bytes::Bytes, _: &Credentials) -> Result<()> {
+    async fn put(&self, id: &str, file: GuestFile, content: Content, _: &Credentials) -> Result<()> {
         let uploads = self.uploads.clone();
         let path = uploads.here(id, &file.path);
         let writer = tokio::spawn(async move {
             let mut open = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(file.mode).open(path).unwrap();
             let inode = open.metadata().unwrap().ino();
             uploads.writing.lock().unwrap().push(inode);
+            let bytes = content.whole().await.unwrap();
             let (half, rest) = bytes.split_at(bytes.len() / 2);
             open.write_all(half).unwrap();
             if !uploads.stalled.swap(true, Ordering::SeqCst) {

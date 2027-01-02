@@ -3,6 +3,7 @@
 pub mod agent_build;
 pub mod api;
 pub mod rest;
+mod spool;
 use drydock_protocol::*;
 use futures::{StreamExt, stream::BoxStream};
 pub use reqwest::Method;

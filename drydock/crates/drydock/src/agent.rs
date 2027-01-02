@@ -4,6 +4,7 @@
 //! interprets either. The daemon's launch and embedding clients both use this.
 use crate::{api::ProviderApi, client::Error};
 use async_trait::async_trait;
+use drydock_agent::Executable;
 use drydock_protocol::{DiagnosticMasker, Platform, ProtocolError, Reach};
 #[cfg(unix)]
 use drydock_transport::ssh::SshConfig;
@@ -76,7 +77,7 @@ pub struct Vessel<'a> {
     /// The prepared platform, which the agent must report.
     pub platform: &'a Platform,
     /// The agent build for `platform`, pushed to an older agent.
-    pub build: &'a [u8],
+    pub build: Executable<'a>,
 }
 
 /// What drydock chose for one vessel's agent connection, reported to clients
@@ -369,7 +370,7 @@ pub(crate) fn ssh_config(endpoint: &str, user: &str, host_key: String, identity:
 pub(crate) async fn wait_for_agent<F, Fut>(
     mut open: F,
     platform: &Platform,
-    executable: &[u8],
+    executable: Executable<'_>,
     timeout: Duration,
     mask: impl Fn(&str) -> String,
 ) -> io::Result<drydock_agent::Client>
