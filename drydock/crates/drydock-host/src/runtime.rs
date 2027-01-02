@@ -900,7 +900,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_is_sent_as_chunks_of_a_tar() {
         let begun = r#"{"uploadId":"u1","chunkBytes":1000}"#;
-        let (runtime, script) = runtime(Ownership::Owned, [(200, begun)].into_iter().chain([(200, "{}"); 5]).collect()).await;
+        let (runtime, script) = runtime(Ownership::default(), [(200, begun)].into_iter().chain([(200, "{}"); 5]).collect()).await;
         let file = GuestFile { path: "/opt/tool".into(), mode: 0o755 };
         let files = runtime.operations().files.unwrap();
         files.put(ID, file, vec![7; 1500].into(), &key()).await.unwrap();
