@@ -35,7 +35,6 @@ pub mod clone;
 pub mod definition;
 pub mod environment;
 pub mod forge_observation;
-pub mod hibernation;
 pub mod host;
 pub mod image_build;
 pub mod launch_facts;
@@ -102,7 +101,7 @@ const SAME_RECORD: &[(&str, &str)] = &[("resource.home", "resource.home"), ("res
 /// Registers the kinds declared here into `registry`, each under the code it
 /// holds for good: Environment `ev`, ImageBuild `ib`, Clone `cl`, Checkout
 /// `ck`, TerminalSession `ts` and its launch facts `tf`, and Process `pc` and its launch facts
-/// `pf`, and Hibernation `hb`.
+/// `pf`.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     register_provisioning(registry)?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
@@ -111,8 +110,6 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<Resource<process::Process>>()?;
     registry.register::<process_facts::ProcessLaunchFacts>()?;
     registry.describe_kind::<process_facts::ProcessLaunchFacts>(process_facts::ProcessLaunchFacts::DESCRIBED);
-    registry.register::<hibernation::Hibernation>()?;
-    registry.describe_kind::<hibernation::Hibernation>(hibernation::Hibernation::DESCRIBED);
     account::register(registry)?;
     manifest_root::register(registry)?;
     definition::register(registry)?;
@@ -181,7 +178,7 @@ pub fn registry() -> Result<KindRegistry, RegistryError> {
 }
 
 /// The crew kinds (Track B): Vessel, declared by the engine, TerminalSession with its launch
-/// facts, Process with its launch facts, and Hibernation, for their DDL snapshot.
+/// facts, and Process with its launch facts, for their DDL snapshot.
 pub fn crew_registry() -> Result<KindRegistry, RegistryError> {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<Vessel>>()?;
@@ -189,7 +186,6 @@ pub fn crew_registry() -> Result<KindRegistry, RegistryError> {
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
     registry.register::<Resource<process::Process>>()?;
     registry.register::<process_facts::ProcessLaunchFacts>()?;
-    registry.register::<hibernation::Hibernation>()?;
     Ok(registry)
 }
 

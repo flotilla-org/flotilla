@@ -310,6 +310,7 @@ impl World {
             priority: Priority(0),
             host: Host::new(HOME),
             realisation: None,
+            hibernated: false,
         };
         self.vessels.request(name, lease, now()).expect("lease").name().to_owned()
     }

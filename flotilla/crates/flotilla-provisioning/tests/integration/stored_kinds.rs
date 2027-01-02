@@ -56,8 +56,7 @@ fn provisioning_kind_codes_are_pinned() {
         assert!(registry.retired().contains(&KindCode::new(retired)), "{retired}");
     }
     assert_eq!(held("EnvironmentPower"), Some(KindCode::new("ep")));
-    assert_eq!(held("Hibernation"), Some(KindCode::new("hb")));
-    assert_eq!(registry.iter().count(), flotilla_state_machines::kinds().expect("engine kinds").iter().count() + 36);
+    assert_eq!(registry.iter().count(), flotilla_state_machines::kinds().expect("engine kinds").iter().count() + 35);
     // The definition kinds (#3824 layer 2b), in the decided store with their writers (2b-ii).
     for (kind, code) in [
         ("Forge", "fo"),

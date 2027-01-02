@@ -74,6 +74,7 @@ fn a_vessel(n: usize) -> Resource<Vessel> {
         priority: Priority(1),
         host: Host::new("feta"),
         realisation: Some(Realisation::Drydock),
+        hibernated: false,
     };
     Resource::<Vessel>::stored("vessel", spec, State::new(LifecycleState::requested(), Timestamp(n as i64)), Default::default())
 }

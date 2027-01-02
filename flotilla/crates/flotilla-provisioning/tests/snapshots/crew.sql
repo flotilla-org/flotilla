@@ -56,25 +56,6 @@ CREATE TABLE snapshot_cause (
 CREATE TABLE codes (
   kind TEXT NOT NULL, field TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
   PRIMARY KEY (kind, field, code)) STRICT, WITHOUT ROWID;
-CREATE TABLE "hibernation" (
-  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
-  "version" INTEGER NOT NULL,
-  "convoy" INTEGER NOT NULL REFERENCES "resource_identity" ("id"),
-  "launch_of" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "environment" TEXT NOT NULL,
-  "since" INTEGER NOT NULL,
-  "woken" INTEGER
-) STRICT;
-CREATE INDEX "hibernation_by_work" ON "hibernation" ("convoy", "launch_of");
-CREATE VIEW "hibernation_view" AS SELECT
-  "hibernation"."id",
-  "hibernation"."version",
-  "hibernation"."convoy",
-  (SELECT "s" FROM "strings" WHERE "id" = "hibernation"."launch_of") AS "launch_of",
-  "hibernation"."environment",
-  "hibernation"."since",
-  "hibernation"."woken"
-FROM "hibernation";
 CREATE TABLE "process" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
@@ -495,6 +476,7 @@ CREATE TABLE "vessel" (
   "priority" INTEGER NOT NULL,
   "host" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "realisation" TEXT,
+  "hibernated" INTEGER NOT NULL CHECK ("hibernated" IN (0, 1)) DEFAULT 0,
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
@@ -633,6 +615,7 @@ CREATE VIEW "vessel_view" AS SELECT
   "vessel"."priority",
   (SELECT "s" FROM "strings" WHERE "id" = "vessel"."host") AS "host",
   (SELECT "name" FROM "codes" WHERE "kind" = 've' AND "field" = 'realisation' AND "code" = "vessel"."realisation") AS "realisation",
+  "vessel"."hibernated",
   (SELECT "name" FROM "codes" WHERE "kind" = 've' AND "field" = 'state' AND "code" = "vessel"."state") AS "state",
   "vessel"."state_since",
   "vessel"."failures",

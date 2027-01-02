@@ -495,7 +495,7 @@ The per-crew-member statement of why they are here — a durable file in the
 vessel workspace (also delivered agent-natively). A brief starts a **new**
 conversation for a role: the first start, or the fresh-agent rung of the
 **Delivery Ladder**. Reviving an **AgentSession** does not re-brief it; material
-changes made while it was parked arrive as superseding `system:` Messages
+changes made while it was hibernated arrive as superseding `system:` Messages
 (ADR 0059). Accumulated briefs on a revisited vessel are the script as
 executed, per character. A brief is the question: it may declare the
 valid **Dispositions** as its answers (ADR 0027).
@@ -573,7 +573,7 @@ attachable, pane.
 **AgentSession**:
 One durable agent conversation: harness and model, the harness's thread or
 conversation id, its transcript and agent home, its grants, and its **Park
-Depth** (`live`, `parked`, `archived`). It outlives any single **Process**;
+Depth** (`live`, `hibernated`, `archived`). It outlives any single **Process**;
 reviving it resumes the same conversation on a new process. It fills roles
 through **Role Bindings** (ADR 0059). Today each launch of a crew is an
 AgentSession of its own, named as the launch; a relaunch continues the harness
@@ -1165,7 +1165,7 @@ _Avoid_: Checkpoint, sync.
 **Delivery Ladder**:
 The degradation ladder ensure-flavored turn delivery walks to restore agent
 context (ADR 0028, amended by ADR 0059): revive the role's bound
-**AgentSession**, either already live or parked and resumed on a new process
+**AgentSession**, either already live or hibernated and resumed on a new process
 with its **AgentChannels** re-registered; otherwise start a new AgentSession
 for the role with a reconstructed **Brief**, the never-fails floor. Only the
 floor starts a new conversation. Every delivery records its rung; rung selection is
@@ -1234,14 +1234,14 @@ The resource that owns reconciliation of one declared manifest root, such as pro
 _Avoid_: Manifest annotations as state; refusal flag.
 
 **Park Depth**:
-How deeply something is parked. A vessel sits on the vessel-is-a-cache
+How far something is from running. A vessel sits on the vessel-is-a-cache
 spectrum: warm process → suspended vessel → no vessel, logs archived
 (ADR 0028). An **AgentSession** is `live` (a process runs its harness),
-`parked` (no process; the conversation can resume from its transcript and
+`hibernated` (no process; the conversation can resume from its transcript and
 agent home) or `archived` (transcript and agent home kept in durable storage
 away from any vessel) (ADR 0059). Depth changes delivery latency and
 re-provisioning work, never what `Landing` means.
-_Avoid_: Hibernation tier, vessel state (the vessel has its own lifecycle).
+_Avoid_: Parked (for a crew or session without a process), vessel state (the vessel has its own lifecycle).
 
 **Image Layer**:
 One versioned definition in a crew image: a Dockerfile fragment with pinned
