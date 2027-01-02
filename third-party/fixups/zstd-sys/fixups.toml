@@ -1,0 +1,23 @@
+# The bundled reference zstd, compiled by Buck as a cxx_library instead of by the build
+# script's `cc` call, so each platform's C toolchain builds it, musl's included. The defines
+# are zstd-sys 2.2.1's for its crate without features; its one assembly file is left out
+# everywhere, as the build script does off x86_64 and on Windows.
+buildscript.run = false
+
+[[cxx_library]]
+name = "zstd"
+srcs = ["zstd/lib/common/*.c", "zstd/lib/compress/*.c", "zstd/lib/decompress/*.c"]
+# The headers inline it (XXH_PRIVATE_API).
+exclude = ["zstd/lib/common/xxhash.c"]
+headers = ["zstd/lib/**/*.h"]
+include_paths = ["zstd/lib", "zstd/lib/common"]
+preferred_linkage = "static"
+# Cargo builds it at the dev profile's opt-level 3 for zstd-sys (root Cargo.toml).
+compiler_flags = ["-w", "-O3"]
+preprocessor_flags = [
+    "-DXXH_PRIVATE_API=",
+    "-DZSTDLIB_VISIBILITY=",
+    "-DZSTDERRORLIB_VISIBILITY=",
+    "-DZSTD_DISABLE_ASM=",
+    "-DZSTD_LIB_DEPRECATED=0",
+]

@@ -17,8 +17,8 @@ pub struct Generation {
     pub start: u64,
     /// The file's bytes `[start, start + bytes.len())`.
     pub bytes: Vec<u8>,
-    /// The last chunk's chain hash.
-    pub chain: String,
+    /// The last chunk's chain hash; none where the generation is not stored in chunks.
+    pub chain: Option<String>,
     pub closed: bool,
 }
 
@@ -73,9 +73,9 @@ impl From<object_store::Error> for ReadError {
     }
 }
 
-/// Every generation of `key`'s stream, in order, each checked: generations and sequences
-/// numbered from 0 without a gap, chunks that follow on in the file and in the chain, each cut
-/// at a line end, and nothing after a close marker. It is [`read_page`] from `0.0` without a
+/// Every generation of `key`'s stream, in order, each checked: generations numbered from 0 without a gap,
+/// chunks or blocks that follow on in the file, each as its hash says and cut at a line end, and nothing
+/// after a close. It is [`read_page`] from `0.0` without a
 /// limit; a stream the store holds nothing of has no generations.
 pub async fn read(store: &dyn ObjectStore, key: &StreamKey) -> Result<Vec<Generation>, ReadError> {
     let page = match read_page(store, key, Cursor::default(), usize::MAX).await {

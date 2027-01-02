@@ -844,7 +844,7 @@ pub struct SessionLogUnsaved {
 pub struct SessionLogPage {
     pub harness: String,
     pub thread: String,
-    /// The cursor this page starts at, `<generation>.<seq>`.
+    /// The cursor this page starts at, `<generation>.<seq>` or `<generation>@<byte>`.
     pub from: String,
     /// The cursor the next page starts at.
     pub next: String,
@@ -1589,8 +1589,8 @@ pub enum CommandAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         convoy: Option<String>,
     },
-    /// A page of thread `thread`'s shipped session log, from cursor `from` (`<generation>.<seq>`;
-    /// its start when absent). With `convoy`, a thread of that convoy's sessions only: a crew's is
+    /// A page of thread `thread`'s shipped session log, from cursor `from` (`<generation>.<seq>` or
+    /// `<generation>@<byte>`; its start when absent). With `convoy`, a thread of that convoy's sessions only: a crew's is
     /// its own convoy's.
     QuerySessionLog {
         harness: String,

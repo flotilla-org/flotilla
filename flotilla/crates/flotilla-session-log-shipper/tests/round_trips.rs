@@ -16,9 +16,10 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_agent_connector::ThreadId;
+use flotilla_append_log::{roll_up, Writer};
 use flotilla_session_log_shipper::{
-    list, newest_memory, read, read_page, ByteSource, Cursor, Followed, Listed, ListedKind, Memory, MemoryKey, Page, ReadError, Shipped,
-    SourceFile, Stream, StreamKey, VesselFiles,
+    list, newest_memory, read, read_page, ByteSource, Cursor, Followed, Listed, ListedKind, Memory, MemoryKey, Page, Place, ReadError,
+    Shipped, SourceFile, Stream, StreamKey, VesselFiles,
 };
 use futures::{stream::BoxStream, FutureExt, StreamExt};
 use object_store::{
@@ -54,7 +55,8 @@ struct Distant {
 
 impl Distant {
     fn fail(&self, chunk: Cursor, how: Fails, after: Duration) {
-        let location = key().chunk(chunk.generation, chunk.seq);
+        let Place::Chunk(seq) = chunk.place else { panic!("a chunk") };
+        let location = key().chunk(chunk.generation, seq);
         self.fails.lock().unwrap().insert(location, (how, after));
     }
 
@@ -171,6 +173,11 @@ async fn three_launches() -> Arc<Distant> {
     store
 }
 
+fn seq_of(cursor: Cursor) -> u64 {
+    let Place::Chunk(seq) = cursor.place else { panic!("a chunk: {cursor}") };
+    seq
+}
+
 fn bytes(page: &Page) -> Vec<u8> {
     page.parts.iter().flat_map(|part| part.bytes.clone()).collect()
 }
@@ -199,7 +206,7 @@ async fn a_page_fetches_little_but_the_chunks_it_holds() {
     let mut chunks = Vec::new();
     for generation in 0..3_u64 {
         let of = |seq: u64| if seq == 10 { String::new() } else { line((generation * 10 + seq) as usize) };
-        chunks.extend((0..=10).map(|seq| (Cursor { generation, seq }, of(seq))));
+        chunks.extend((0..=10).map(|seq| (Cursor { generation, place: Place::Chunk(seq) }, of(seq))));
     }
     for (index, (from, _)) in chunks.iter().enumerate() {
         for max_bytes in [0, 1, 100, 300, 1_000, usize::MAX] {
@@ -215,8 +222,8 @@ async fn a_page_fetches_little_but_the_chunks_it_holds() {
             assert_eq!(String::from_utf8(bytes(&page)).unwrap(), expected, "{max_bytes} bytes from {from}");
             assert_eq!(page.more, index + count < chunks.len());
             let last = chunks[index + count - 1].0;
-            assert_eq!(page.next, Cursor { seq: last.seq + 1, ..last });
-            let needed = count + usize::from(from.seq > 0);
+            assert_eq!(page.next, Cursor { place: Place::Chunk(seq_of(last) + 1), ..last });
+            let needed = count + usize::from(seq_of(*from) > 0);
             assert!((needed..=needed + 1).contains(&gets), "{gets} chunks fetched of {needed}, {max_bytes} bytes from {from}");
         }
     }
@@ -227,7 +234,7 @@ async fn a_page_fetches_little_but_the_chunks_it_holds() {
 // from one that lost a chunk. The failure of a chunk after the page's end is none of the page's.
 #[tokio::test(start_paused = true)]
 async fn the_first_chunk_that_fails_says_how_a_read_fails() {
-    let chunk = |seq| Cursor { generation: 0, seq };
+    let chunk = |seq| Cursor { generation: 0, place: Place::Chunk(seq) };
     for (first, second) in [(Fails::Silent, Fails::Gone), (Fails::Gone, Fails::Silent)] {
         let store = three_launches().await;
         store.fail(chunk(3), first, TRIP * 3);
@@ -252,7 +259,7 @@ async fn a_broken_chunk_is_told_before_a_later_one_that_was_not_answered() {
     let store = three_launches().await;
     let broken = Key::parse(key().chunk(0, 3)).unwrap();
     store.held.put(&broken, PutPayload::from_static(b"no header")).await.unwrap();
-    store.fail(Cursor { generation: 0, seq: 4 }, Fails::Silent, TRIP / 2);
+    store.fail(Cursor { generation: 0, place: Place::Chunk(4) }, Fails::Silent, TRIP / 2);
     let error = read(store.as_ref(), &key()).await.expect_err("a broken stream");
     assert!(matches!(&error, ReadError::Malformed { key: at, .. } if *at == broken.to_string()), "{error}");
 }
@@ -300,6 +307,87 @@ async fn a_shipped_transcript_is_read_in_a_few_round_trips() {
     let (found, trips, gets) = store.trips(Shipped::open(objects, &key(), "coder#30")).await;
     assert!(found.unwrap().is_some());
     assert_eq!((trips, gets), (2, 1), "the newest launch's log is found at once, and no other looked at");
+}
+
+/// Launch `launch` leaves `lines` past byte `start` as `generation` of the thread, in files of the
+/// append-only log format of a line each, and ends. Written as [`ship`] writes.
+async fn leave_files(store: &Arc<Distant>, generation: u64, launch: &str, start: usize, lines: &[String]) {
+    let held = Arc::clone(&store.held) as Arc<dyn ObjectStore>;
+    let about = BTreeMap::from([("launch".to_owned(), launch.to_owned()), ("file".to_owned(), FILE.to_owned())]);
+    let mut writer = Writer::new(held, "sessions/claude-code/thread", generation, start as u64, about);
+    for line in lines {
+        writer.write(&[line.as_bytes()]).await.unwrap();
+    }
+    writer.close().await.unwrap();
+}
+
+// Files of the append-only log format are read as chunks are: several at a time, by every reader, also
+// where each launch left one, and a store that does not answer is told from one that lost a file.
+#[tokio::test(start_paused = true)]
+async fn files_are_read_in_a_few_round_trips_too() {
+    let store = Arc::new(Distant::default());
+    let all: Vec<String> = (0..30).map(line).collect();
+    leave_files(&store, 0, "coder#1", 0, &all).await;
+    let (page, trips, gets) = store.trips(read_page(store.as_ref(), &key(), Cursor::default(), 1 << 20)).await;
+    let page = page.unwrap();
+    assert_eq!((bytes(&page), page.more, page.parts[0].closed), (lines(30).into_bytes(), false, true));
+    assert_eq!((trips, gets), (3, 31), "two listings at once, and 30 files and a close in two goes");
+    let objects = Arc::clone(&store) as Arc<dyn ObjectStore>;
+    let opened = async {
+        let shipped = Shipped::open(objects, &key(), "coder#1").await.unwrap().expect("its log");
+        let file = shipped.file().clone();
+        shipped.read(&file, 0, usize::MAX).await.unwrap()
+    };
+    let (whole, trips, _) = store.trips(opened).await;
+    assert_eq!((whole, trips), (lines(30).into_bytes(), 4), "the listings, its end, and 30 files in two goes");
+
+    let file = |start: usize| format!("streams/sessions/claude-code/thread/live/{:020}/{start:020}", 0);
+    let third = file(lines(3).len());
+    for (how, unanswered) in [(Fails::Silent, true), (Fails::Gone, false)] {
+        store.fails.lock().unwrap().insert(third.clone(), (how, TRIP * 3));
+        store.fails.lock().unwrap().insert(file(lines(5).len()), (Fails::Silent, TRIP / 2));
+        let error = read(store.as_ref(), &key()).await.expect_err("two fail");
+        assert_eq!((error.is_unanswered(), error.to_string().contains(&third)), (unanswered, !unanswered), "{error}");
+        let page = read_page(store.as_ref(), &key(), Cursor::default(), lines(3).len()).await.expect("a page that ends before them");
+        assert_eq!(bytes(&page), lines(3).into_bytes());
+    }
+
+    let store = Arc::new(Distant::default());
+    for launch in 0..30 {
+        leave_files(&store, launch as u64, &format!("coder#{launch}"), lines(launch).len(), &all[launch..=launch]).await;
+    }
+    let (whole, trips, _) = store.trips(read(store.as_ref(), &key())).await;
+    assert_eq!(whole.unwrap().into_iter().flat_map(|generation| generation.bytes).collect::<Vec<_>>(), lines(30).into_bytes());
+    assert!(trips <= 5, "{trips} round trips for 30 launches' files");
+    let objects = Arc::clone(&store) as Arc<dyn ObjectStore>;
+    let (found, trips, _) = store.trips(Shipped::open(Arc::clone(&objects), &key(), "coder#0")).await;
+    assert_eq!(found.unwrap().expect("its log").file().len, lines(1).len() as u64);
+    assert!(trips <= 7, "{trips} round trips past 29 later launches");
+    let (found, trips, gets) = store.trips(Shipped::open(objects, &key(), "coder#29")).await;
+    let shipped = found.unwrap().expect("its log");
+    assert_eq!((trips, gets), (2, 1));
+    let file = shipped.file().clone();
+    let (whole, trips, _) = store.trips(shipped.read(&file, 0, usize::MAX)).await;
+    assert_eq!(whole.unwrap(), lines(30).into_bytes());
+    assert!(trips <= 9, "{trips} round trips to where 29 launches' files are and for their bytes");
+}
+
+// A conversation rolled up is opened at its end, and its last lines read, by the listings and one fetch.
+#[tokio::test(start_paused = true)]
+async fn a_rolled_up_transcript_opens_at_its_end_in_one_fetch() {
+    let store = Arc::new(Distant::default());
+    let all: Vec<String> = (0..300).map(line).collect();
+    leave_files(&store, 0, "coder#1", 0, &all).await;
+    let held = Arc::clone(&store.held) as Arc<dyn ObjectStore>;
+    roll_up(held, "sessions/claude-code/thread", 0).await.unwrap().delete_live().await.unwrap();
+    let opened = async {
+        let shipped = Shipped::open(Arc::clone(&store) as Arc<dyn ObjectStore>, &key(), "coder#1").await.unwrap().expect("its log");
+        let file = shipped.file().clone();
+        (shipped.closed(), shipped.read(&file, file.len - 5_000, 5_000).await.unwrap())
+    };
+    let ((closed, end), trips, gets) = store.trips(opened).await;
+    assert_eq!((closed, end.as_slice()), (true, &lines(300).as_bytes()[lines(300).len() - 5_000..]));
+    assert_eq!((trips, gets), (2, 1));
 }
 
 /// A harness home holding 30 memory files.

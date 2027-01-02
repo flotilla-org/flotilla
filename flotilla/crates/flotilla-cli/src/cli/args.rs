@@ -595,7 +595,7 @@ pub enum SessionLogSubCommand {
     Read {
         /// The thread, as `list` names it: `<harness>:<thread>`
         thread: String,
-        /// Start at this cursor, `<generation>.<seq>`, as the last read named it
+        /// Start at this cursor, `<generation>.<seq>` or `<generation>@<byte>`, as the last read named it
         #[arg(long)]
         from: Option<String>,
     },

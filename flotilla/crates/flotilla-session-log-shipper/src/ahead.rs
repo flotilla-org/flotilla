@@ -6,7 +6,7 @@ use object_store::ObjectStore;
 
 use crate::{
     chunk::Header,
-    page::{fetch, Cursor},
+    chunks::{fetch, ChunkAt},
     read::ReadError,
 };
 
@@ -15,7 +15,7 @@ pub(crate) const AT_ONCE: usize = 16;
 
 /// A chunk to fetch.
 pub(crate) struct Wanted {
-    pub at: Cursor,
+    pub at: ChunkAt,
     pub location: String,
     /// How many bytes the object holds, its header included, or 1 where its bytes are not
     /// what the reader wants.
@@ -23,7 +23,7 @@ pub(crate) struct Wanted {
 }
 
 pub(crate) struct Fetched {
-    pub at: Cursor,
+    pub at: ChunkAt,
     pub location: String,
     /// The chunk, or why it was not read: the reader comes to an error only after every chunk before it.
     pub chunk: Result<(Header, Vec<u8>), ReadError>,
