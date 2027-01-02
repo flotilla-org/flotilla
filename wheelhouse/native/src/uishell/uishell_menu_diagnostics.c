@@ -419,6 +419,58 @@ uishell_menu_diag_title(UIShell_MenuDiagnostic *d)
   uishell_menu_diag_resize(d, (S32)dim_2f32(before).x, (S32)dim_2f32(before).y);
 }
 
+// How much brighter or darker the window is at `a` than at `b`, 0 to 1, or
+// negative with nothing read.
+internal F32
+uishell_menu_diag_contrast(UIShell_MenuDiagnostic *d, Vec2F32 a, Vec2F32 b)
+{
+  Temp scratch = scratch_begin(&d->arena, 1);
+  Vec2F32 dim = dim_2f32(wm_window_facts(d->ws->os)->client_rect), at[] = {a, b};
+  Vec2S32 size = v2s32((S32)dim.x, (S32)dim.y);
+  R_Readback rb = r_pass_list_readback(scratch.arena, size, &d->ws->draw_bucket->passes);
+  F32 bright[ArrayCount(at)] = {0};
+  B32 read = rb.format == R_Tex2DFormat_BGRA8 && rb.data.size >= (U64)size.x*size.y*4;
+  for(U64 i = 0; read && i < ArrayCount(at); i += 1)
+  {
+    U8 *p = rb.data.str + ((U64)at[i].y*size.x + (U64)at[i].x)*4;
+    bright[i] = srgb_from_linear(v3f32((0.2126f*p[2] + 0.7152f*p[1] + 0.0722f*p[0])/255.f, 0, 0)).x;
+  }
+  scratch_end(scratch);
+  return read ? abs_f32(bright[0]-bright[1]) : -1.f;
+}
+
+// The entry a menu was opened from stands out from the others, with the
+// pointer on it and in its menu, in every theme.
+internal void
+uishell_menu_diag_marks(UIShell_MenuDiagnostic *d)
+{
+  UI_Menu *menus = d->ws->ui->menus;
+  String8 theme = push_str8_copy(d->arena, rd_user_setting(str8_lit("theme")));
+  String8Array themes = uishell_theme_names(d->arena);
+  String8List faults = {0};
+  for EachIndex(i, themes.count)
+  {
+    rd_cfg_setting_write(rd_user_cfg(), str8_lit("theme"), themes.v[i]);
+    uishell_menu_diag_click(d, center_2f32(uishell_menu_diag_named(d->ws->ui->root, "###menu_button")->rect));
+    UI_Box *file = uishell_menu_diag_item(d, 0, "File"), *help = uishell_menu_diag_item(d, 0, "Help");
+    // Between the name and the arrow.
+    Vec2F32 on_file = v2f32(mix_1f32(file->rect.x0, file->rect.x1, 0.7f), center_2f32(file->rect).y);
+    Vec2F32 on_help = v2f32(on_file.x, center_2f32(help->rect).y);
+    uishell_menu_diag_point(d, center_2f32(file->rect), 4);
+    F32 pointed = uishell_menu_diag_contrast(d, on_file, on_help);
+    uishell_menu_diag_point(d, center_2f32(uishell_menu_diag_item(d, 1, "Settings")->rect), 4);
+    F32 inside = uishell_menu_diag_contrast(d, on_file, on_help);
+    B32 open = menus[1].open && ui_key_match(menus[1].anchor_key, file->key);
+    if(!open || pointed < 0.01f || abs_f32(pointed-inside) > 0.01f)
+    { str8_list_pushf(d->arena, &faults, " %S%s: %.3f, then %.3f;", themes.v[i], open ? "" : " (closed)", pointed, inside); }
+    uishell_menu_diag_close(d);
+  }
+  rd_cfg_setting_write(rd_user_cfg(), str8_lit("theme"), theme);
+  uishell_menu_diag_frames(d, 3);
+  MenuCheck(themes.count != 0 && faults.node_count == 0, "an entry stands out as much with the pointer in its menu as on it, in each of %llu themes%.*s",
+            (unsigned long long)themes.count, str8_varg(str8_list_join(d->arena, &faults, 0)));
+}
+
 internal B32
 uishell_menu_diagnostics(void)
 {
@@ -461,6 +513,7 @@ uishell_menu_diagnostics(void)
   }
 
   uishell_menu_diag_close(d);
+  uishell_menu_diag_marks(d);
   struct { char *theme, *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
   for EachElement(t, themes)
   {
