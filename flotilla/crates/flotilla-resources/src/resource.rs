@@ -12,7 +12,7 @@ use crate::{
 };
 
 macro_rules! define_resource {
-    ($name:ident, $plural:literal, $spec:ty, $status:ty, $patch:ty, replication = $replication:expr $(, initial_status = $initializer:path)? $(, canonicalize_spec = $canonicalizer:path)?, queryable = $fields:expr $(, indexed_values = $indexer:path)?) => {
+    ($name:ident, $plural:literal, $spec:ty, $status:ty, $patch:ty, replication = $replication:expr $(, initial_status = $initializer:path)? $(, canonicalize_spec = $canonicalizer:path)?, queryable = $fields:expr $(, indexed_values = $indexer:path)? $(, validate_spec = $spec_validator:path)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name;
 
@@ -36,6 +36,10 @@ macro_rules! define_resource {
 
             $(fn indexed_values(spec: &Self::Spec, path: &str) -> Option<Vec<String>> {
                 $indexer(spec, path)
+            })?
+
+            $(fn validate_spec(_meta: &$crate::InputMeta, spec: &Self::Spec) -> Result<(), $crate::ResourceError> {
+                $spec_validator(spec)
             })?
         }
     };

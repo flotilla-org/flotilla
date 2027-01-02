@@ -32,6 +32,14 @@ pub fn message_controller_failure(status: &ResourceHostStatus) -> Option<&flotil
     })
 }
 
+/// The controllers of the daemon `status` describes that have given up, each with its last error.
+pub fn stopped_controllers(status: &ResourceHostStatus) -> Vec<String> {
+    let stopped = |condition: &&flotilla_resources::HostCondition| {
+        condition.reason == flotilla_resources::RESTART_BUDGET_EXHAUSTED && condition.value == flotilla_resources::ConditionValue::False
+    };
+    status.conditions.iter().filter(stopped).map(|condition| condition.message.clone()).collect()
+}
+
 pub fn replica_sync_is_fresh(last_sync: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     now.signed_duration_since(last_sync).num_seconds() <= FLEET_REPLICA_FRESH_SECS
 }

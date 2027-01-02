@@ -10,6 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use flotilla_address::RoleAddress;
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_charter::ops_entry::DECLARATION_STALE_AFTER;
 use flotilla_config::ConfigStore;
@@ -60,7 +61,8 @@ use crate::resource_explain::{checkout_provenance, explain_judgement, explained_
 use crate::{
     fleet::{
         fleet_observation_agreement, format_resource_replication_failures, host_credential_attention, join_replica_errors,
-        message_controller_failure, replica_sync_is_fresh, replicated_host_reports, FleetService, ResourceReplicationFailure,
+        message_controller_failure, replica_sync_is_fresh, replicated_host_reports, stopped_controllers, FleetService,
+        ResourceReplicationFailure,
     },
     host_registry::HostCounts,
 };
@@ -649,8 +651,24 @@ impl ReadProjections<'_> {
         Ok(StallListing { observed_at: now, full, listed, homed })
     }
 
-    pub async fn list_hosts(&self, counts: &HashMap<EnvironmentId, HostCounts>) -> Result<HostListResponse, String> {
-        Ok(self.host_registry.list_hosts(counts).await)
+    /// The hosts presented, with the controllers that `records`, every Host record, say have given
+    /// up: of the homes naming one host, the one heard from last says.
+    pub async fn list_hosts(
+        &self,
+        counts: &HashMap<EnvironmentId, HostCounts>,
+        records: &[ReadResourceObject<ResourceHost>],
+    ) -> HostListResponse {
+        let mut list = self.host_registry.list_hosts(counts).await;
+        for entry in &mut list.hosts {
+            let Some(id) = entry.environment_id.as_ref().and_then(EnvironmentId::host_id) else { continue };
+            let named = records
+                .iter()
+                .map(|record| &record.object)
+                .filter(|host| host.metadata.name == id.as_str() && host.metadata.deletion_timestamp.is_none());
+            let status = named.filter_map(|host| host.status.as_ref()).max_by_key(|status| status.heartbeat_at);
+            entry.stopped_controllers = status.map(stopped_controllers).unwrap_or_default();
+        }
+        list
     }
 
     pub async fn fulfilment_list(&self, namespace: &str) -> Result<FulfilmentListResponse, String> {
@@ -909,6 +927,7 @@ impl ReadProjections<'_> {
                         .staleness(staleness)
                         .observation_agreement(observation_agreement)
                         .degraded_conditions(degraded_conditions)
+                        .stopped_controllers(status.map(stopped_controllers).unwrap_or_default())
                         .charter_refusals(charter_refusals)
                         .charters_not_fetched(charters_not_fetched)
                         .credential_attention(credential_attention)
@@ -2318,12 +2337,11 @@ pub async fn message_views(
             Err(error) => (None, Some(error)),
         };
         let current_receiver = holder.and_then(|holder| {
-            let project = message.spec.receiver.split('/').next()?;
-            Some(flotilla_resources::crew_role_address(project, holder.convoy()?, holder.work()?, holder.role()))
+            let named = message.spec.receiver.parse::<RoleAddress>().ok()?;
+            Some(flotilla_resources::crew_role_address(&named.project, holder.convoy()?, holder.work()?, holder.role()))
         });
         if let Some(convoy) = convoy {
-            let names_convoy =
-                |address: &str| flotilla_resources::parse_crew_role_address(address).is_some_and(|(_, name, _, _)| name == convoy.name());
+            let names_convoy = |address: &str| flotilla_resources::names_convoy(address, convoy.name());
             // A standing role's alias names this convoy while it is the role's current generation,
             // which is how `aliases` was chosen; no terminal holds it.
             let is_direct = names_convoy(&message.spec.receiver) || aliases.contains(&message.spec.receiver);

@@ -245,8 +245,12 @@ async fn a_message_waiting_at_a_crews_address_is_shown_as_that_crews() {
         let CommandValue::ConvoyExplanation(explained) = daemon.execute(explain).await else { panic!("{way}: an explanation") };
         let ours = |message: &&CrewMessageView| message.name.ends_with("told");
         let told = explained.messages.iter().find(ours).unwrap_or_else(|| panic!("{way}: {:?}", explained.messages));
-        let reaches = told.current_receiver.as_deref().and_then(flotilla_resources::parse_crew_role_address);
-        assert_eq!(reaches.map(|(_, convoy, _, role)| (convoy, role)), Some((seat.convoy.clone(), "worker")), "{way}: {told:?}");
+        let reaches = told.current_receiver.as_deref().and_then(|receiver| receiver.parse::<flotilla_address::RoleAddress>().ok());
+        assert_eq!(
+            reaches.map(|named| (named.convoy, named.role)),
+            Some((Some(seat.convoy.clone()), "worker".to_owned())),
+            "{way}: {told:?}"
+        );
         hidden.restore();
     }
 }

@@ -867,3 +867,57 @@ fn an_artifact_about_an_artifact_has_one_name() {
         assert_eq!(held_subject(same), None, "{same}");
     }
 }
+
+// Every project, convoy and role there can be reads back from the canonical spelling, and every
+// convoy from the older one, whatever its name holds: a standing launch's holds its own address.
+#[hegel::test]
+fn a_role_reads_back_from_either_spelling(tc: hegel::TestCase) {
+    let (project, role) = (value(&tc, 1), value(&tc, 1));
+    let named = |convoy: Option<String>, vessel: Option<&str>| (convoy, vessel.map(str::to_owned));
+    let of_project = Address::project(&project).expect("a project");
+    let convoy = value(&tc, 1);
+    for convoy in [None, Some(convoy)] {
+        let parent = convoy.as_ref().map_or_else(|| of_project.clone(), |convoy| of_project.child(Kind::Convoy, convoy).expect("a convoy"));
+        let text = parent.child(Kind::Role, &role).expect("a role").to_string();
+        let read: RoleAddress = text.parse().unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!((&read.project, &read.role), (&project, &role), "{text}");
+        assert_eq!((read.convoy, read.vessel), named(convoy, None), "{text}");
+    }
+    let convoy = tc.draw(gs::text().alphabet("aZ0-#%:/2F5").min_size(1).max_size(12));
+    let text = format!("fleet/{}/work/worker", convoy_segment(&convoy));
+    let parts: Vec<_> = text.split('/').collect();
+    assert_eq!(parts.len(), 4, "{text}");
+    let read = text.parse::<RoleAddress>();
+    let expected = RoleAddress { project: "fleet".into(), convoy: Some(convoy), vessel: Some("work".into()), role: "worker".into() };
+    assert_eq!(read.as_ref(), Ok(&expected), "{text}");
+}
+
+#[test]
+fn what_is_no_role_address_is_refused_by_name() {
+    let governor = RoleAddress { project: "fleet".into(), convoy: None, vessel: None, role: "governor".into() };
+    assert_eq!("fleet/governor".parse().as_ref(), Ok(&governor));
+    for text in [
+        "",
+        "fleet",
+        "fleet/",
+        "fleet/../worker",
+        "fleet/first/worker",
+        "fleet//work/worker",
+        "fleet/first/work/worker/more",
+        "fleet/a role",
+        "project:fleet",
+        "project:fleet/worker",
+        "project:fleet/role:",
+        "project:fleet/convoy:first",
+        "project:fleet/vessel:work/role:worker",
+        "project:fleet/convoy:first/role:worker/session:s1",
+        "convoy:first/role:worker",
+        "host:feta/role:worker",
+        "person:ada",
+        "system:checks",
+        "topic:fleet/supervision",
+    ] {
+        let refused = text.parse::<RoleAddress>().expect_err(text).to_string();
+        assert!(refused.starts_with(&format!("`{text}` is not a role address: ")), "{refused}");
+    }
+}

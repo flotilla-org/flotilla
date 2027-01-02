@@ -464,7 +464,8 @@ fn hold_state_and_single_supervisor_message(tc: hegel::TestCase) {
         assert!(notice.spec.body.contains("`checks-settled` turns for you are held") && notice.spec.body.contains("episode limit"));
         let message = messages.iter().find(|message| message.spec.receiver != coder).expect("supervisor signal");
         let expected = if address_supervisor {
-            "project:flotilla/role:attended".to_owned()
+            // The same role as the slashed spelling names.
+            "flotilla/attended".to_owned()
         } else if local_supervisor {
             held.receiver("work", "bosun")
         } else {
@@ -1024,15 +1025,15 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
     assert_ruling_unlinked(&records.into_iter().map(|record| record.object).collect::<Vec<_>>(), &held);
 }
 
-// Glue: resolution errors retain their command-error channel rather than claiming
-// a receiver is absent. The shared resolver validates this address before admission.
+// #6200: a rung whose address does not read is passed by, not an error that fails the command: with no
+// rung after it, whoever escalates keeps the stall.
 #[tokio::test(start_paused = true)]
-async fn escalation_resolution_error_is_not_a_receiver_refusal() {
+async fn escalation_passes_by_a_rung_whose_address_does_not_read() {
     let (crew, surface, _, held) =
         shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "invalid-address")).await;
     seed_escalation_stall(&held, true, false).await;
     let before = held.convoy();
-    let error = crew
+    let admission = crew
         .leaf_subscriptions
         .escalate_stall(
             "flotilla",
@@ -1043,9 +1044,8 @@ async fn escalation_resolution_error_is_not_a_receiver_refusal() {
             "coder",
         )
         .await
-        .err()
-        .expect("lookup error must not become a typed refusal");
-    assert!(error.contains("invalid"), "{error}");
+        .expect("an unreadable rung is no lookup error");
+    assert!(matches!(admission, crate::leaf_engine::EscalationAdmission::Refused(_)));
     assert_eq!(held.convoy(), before);
     assert!(surface.listed::<Message>().local("flotilla").await.expect("messages").is_empty());
 }
