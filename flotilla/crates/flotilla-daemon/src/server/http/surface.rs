@@ -93,7 +93,7 @@ pub(super) async fn upgrade(
     let upgrading = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         let Ok(upgraded) = upgrading.await else { return };
-        let socket = Socket::new(hyper_util::rt::TokioIo::new(upgraded)).await;
+        let socket = Socket::new(upgraded).await;
         // Pinned where it is: awaited by value, its task would have room for two of it.
         let connection = std::pin::pin!(Connection::new(state, caller, encoding).run(socket));
         let _held = claim(size_of_val(&*connection), 1);

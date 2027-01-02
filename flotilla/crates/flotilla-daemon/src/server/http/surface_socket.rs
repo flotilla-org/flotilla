@@ -11,7 +11,7 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use rigging_alloc::held::{Claim, Figure};
 use rigging_http_wire::Encoding;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::{
     tungstenite::{
         protocol::{
@@ -40,17 +40,17 @@ pub(super) fn claim(bytes: usize, connections: usize) -> Claim {
     FIGURE.claim(bytes, connections)
 }
 
-pub(super) struct Socket<S = TokioIo<Upgraded>> {
-    socket: WebSocketStream<S>,
+pub(super) struct Socket {
+    socket: WebSocketStream<TokioIo<Upgraded>>,
     /// The read buffer, which stays as large as the largest client message had it grow.
     held: Claim,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
-    pub(super) async fn new(stream: S) -> Self {
+impl Socket {
+    pub(super) async fn new(upgraded: Upgraded) -> Self {
         let config =
             WebSocketConfig::default().read_buffer_size(READ).max_frame_size(Some(FRAME_LIMIT)).max_message_size(Some(FRAME_LIMIT));
-        let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
+        let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await;
         Self { socket, held: claim(READ, 0) }
     }
 
@@ -76,7 +76,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     }
 }
 
-async fn write<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, encoding: Encoding, bytes: &[u8]) -> Result<(), Error> {
+async fn write(socket: &mut WebSocketStream<TokioIo<Upgraded>>, encoding: Encoding, bytes: &[u8]) -> Result<(), Error> {
     let data = match encoding {
         Encoding::Cbor => Data::Binary,
         Encoding::Json => Data::Text,
