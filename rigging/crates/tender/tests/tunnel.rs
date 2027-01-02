@@ -130,10 +130,10 @@ impl Hub {
         let ((near_read, near_write), (far_read, far_write)) = (split(hub_near), split(far));
         let hub = self.clone();
         self.0.carrying.lock().expect("lock").push(spawn(async move {
-            let mut ways = JoinSet::new();
-            ways.spawn(hub.clone().carry(true, near_read, far_write));
-            ways.spawn(hub.carry(false, far_read, near_write));
-            while ways.join_next().await.is_some() {}
+            let mut outward = JoinSet::new();
+            outward.spawn(hub.clone().carry(true, near_read, far_write));
+            // Until the machine closes it; the caller may not be looking.
+            hub.carry(false, far_read, near_write).await;
         }));
         Ok(Box::new(near))
     }
@@ -433,6 +433,43 @@ async fn an_app_tells_the_reasons_apart() {
     assert_eq!(refusal(&hub.device_to(DEVICE, [9; 32])).await, Reason::WrongMachine { answered: Some(fingerprint(HOST)) });
     let nowhere = Hub::new(To::Nowhere, None);
     assert_eq!(refusal(&nowhere.device(DEVICE)).await, Reason::NoStream { cause: NoStream::NotConnected });
+}
+
+// A key that nobody here knows, which says nothing at all: as many of it as the
+// machine serves at once keep a device out for no longer than the limit.
+#[tokio::test(start_paused = true)]
+async fn a_key_that_is_not_trusted_holds_little_and_not_for_long() {
+    let host = start(HOST, &[DEVICE]);
+    let hub = Hub::new(To::Tunnel(host.clone()), None);
+    let mut held = Vec::new();
+    for _ in 0..256 {
+        let stranger = Identity::from_secret([7; 32]);
+        held.push(Tunnel::new(&stranger, fingerprint(HOST), Arc::new(hub.clone()), self::hub()));
+    }
+    let mut quiet = soon(held[0].dial(&fingerprint(HOST))).await.expect("its key is proven");
+    let machine = fingerprint(HOST);
+    let sent = timeout(Duration::from_secs(1), quiet.write_all(&[7; 256 * 1024])).await;
+    assert!(!matches!(sent, Ok(Ok(()))), "no more than a little is taken");
+    let others = held[1..].iter().map(|tunnel| tunnel.dial(&machine));
+    let others = soon(futures_util::future::join_all(others)).await;
+    assert!(others.iter().filter(|stream| stream.is_ok()).count() > 100, "the machine is full of them");
+
+    sleep(Duration::from_secs(11)).await;
+    assert!(hub.0.carrying.lock().expect("lock").iter().all(JoinHandle::is_finished));
+    assert_eq!(hub.device(DEVICE).list().await, Ok(vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_device_taken_out_is_told_and_its_connection_goes() {
+    let host = start(HOST, &[DEVICE]);
+    let hub = Hub::new(To::Tunnel(host.clone()), None);
+    let mut watch = hub.device(DEVICE).watch();
+    assert_eq!(soon(watch.next()).await, Some(Ok(vec![])));
+    timeout(LONG, watch.next()).await.expect_err("a trusted one stays");
+    host.policy.set_access([fingerprint(HOST)].into()).expect("access");
+    assert_eq!(soon(watch.next()).await, Some(Err(Unanswered::NotTrusted)));
+    sleep(Duration::from_secs(11)).await;
+    assert!(hub.0.carrying.lock().expect("lock").iter().all(JoinHandle::is_finished));
 }
 
 #[tokio::test(start_paused = true)]

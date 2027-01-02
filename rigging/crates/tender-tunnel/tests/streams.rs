@@ -52,16 +52,21 @@ impl Wire {
 
 struct Way {
     caller: Caller<usize>,
+    trusted: bool,
     dials: AtomicUsize,
     wires: mpsc::UnboundedSender<Wire>,
     streams: mpsc::UnboundedSender<ByteStream>,
 }
 
 fn way() -> (Arc<Way>, mpsc::UnboundedReceiver<Wire>, mpsc::UnboundedReceiver<ByteStream>) {
+    way_of(true)
+}
+
+fn way_of(trusted: bool) -> (Arc<Way>, mpsc::UnboundedReceiver<Wire>, mpsc::UnboundedReceiver<ByteStream>) {
     let caller = Caller::new(Key::from_secret(DEVICE), Key::from_secret(HOST).fingerprint(), clock());
     let (wires, laid) = mpsc::unbounded_channel();
     let (streams, opened) = mpsc::unbounded_channel();
-    (Arc::new(Way { caller, dials: AtomicUsize::new(0), wires, streams }), laid, opened)
+    (Arc::new(Way { caller, trusted, dials: AtomicUsize::new(0), wires, streams }), laid, opened)
 }
 
 impl Way {
@@ -77,9 +82,12 @@ impl Way {
                 }
             });
             self.wires.send(Wire { carrying, hush }).expect("the test is there");
-            let streams = self.streams.clone();
+            let (streams, trusted) = (self.streams.clone(), self.trusted);
             spawn(async move {
                 let mut host = Host::accept(&Key::from_secret(HOST), Box::new(far), clock()).await?;
+                if trusted {
+                    host.trust();
+                }
                 while let Some(stream) = host.next().await? {
                     let _ = streams.send(stream);
                 }
@@ -119,6 +127,35 @@ async fn streams_nobody_reads_hold_up_no_other() {
     let mut near = way.open().await.expect("opened");
     echo(&mut near, &mut streams.recv().await.expect("arrived")).await;
     assert_eq!(way.dials(), 1, "all on one connection");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_not_trusted_yet_has_little_in_flight_on_all_its_streams() {
+    let (way, _wires, mut streams) = way_of(false);
+    let mut sent = 0;
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let mut near = way.open().await.expect("opened");
+        held.push(streams.recv().await.expect("arrived"));
+        while let Ok(count) = timeout(Duration::from_secs(1), near.write(&[7; 16 * 1024])).await {
+            sent += count.expect("written");
+        }
+        held.push(near);
+    }
+    assert!(sent < 128 * 1024, "{sent} bytes");
+}
+
+// What the way takes at once is far less than what is written here.
+#[tokio::test(start_paused = true)]
+async fn what_is_flushed_has_gone_though_the_stream_is_not_used_again() {
+    let (way, _wires, mut streams) = way();
+    let mut near = way.open().await.expect("opened");
+    let mut far = streams.recv().await.expect("arrived");
+    let sent = vec![7; 256 * 1024];
+    near.write_all(&sent).await.expect("written");
+    near.flush().await.expect("gone");
+    let mut came = vec![0; sent.len()];
+    timeout(LONG, far.read_exact(&mut came)).await.expect("in time").expect("whole");
 }
 
 #[tokio::test(start_paused = true)]

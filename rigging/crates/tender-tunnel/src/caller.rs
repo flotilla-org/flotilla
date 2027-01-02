@@ -26,8 +26,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_rustls::TlsStream;
 
 use crate::{
-    CONNECTION_WINDOW, MAX_STREAMS, NotProven, SEND_BUFFER, STREAM_WINDOW, Sleep,
-    pulse::{Heard, Patience, Pulse},
+    CONNECTION_WINDOW, HEADERS, MAX_STREAMS, NotProven, SEND_BUFFER, STREAM_WINDOW, Sleep,
+    pulse::{Noting, Patience, Pulse, Seen},
     stream::{Drive, Lost, Stream},
     tls,
 };
@@ -137,7 +137,7 @@ impl Wake for Waiting {
 }
 
 struct Line {
-    connection: Connection<Heard<TlsStream<ByteStream>>, Bytes>,
+    connection: Connection<Noting<TlsStream<ByteStream>>, Bytes>,
     pulse: Pulse,
 }
 
@@ -158,6 +158,7 @@ struct Shared {
     waiting: Arc<Waiting>,
     turns: AtomicU64,
     lost: Lost,
+    seen: Seen,
 }
 
 impl Shared {
@@ -166,25 +167,27 @@ impl Shared {
             Some(not_proven) => NotOpened::WrongKey(not_proven),
             None => NotOpened::Ended(error),
         })?;
-        let (stream, heard) = Heard::new(stream);
+        let (stream, seen) = Noting::new(stream);
         let (requests, mut connection) = client::Builder::new()
             .enable_push(false)
             .max_concurrent_streams(MAX_STREAMS)
             .initial_max_send_streams(MAX_STREAMS as usize)
             .initial_window_size(STREAM_WINDOW)
             .initial_connection_window_size(CONNECTION_WINDOW)
+            .max_header_list_size(HEADERS)
             .max_send_buffer_size(SEND_BUFFER)
             .handshake(stream)
             .await
             .map_err(|error| NotOpened::Ended(io::Error::other(error)))?;
         let ping = connection.ping_pong().ok_or_else(|| NotOpened::Ended(io::Error::other("no pings")))?;
-        let pulse = Pulse::new(ping, heard, sleep, PATIENCE);
+        let pulse = Pulse::new(ping, seen.clone(), sleep, PATIENCE);
         Ok(Arc::new(Self {
             requests,
             line: Mutex::new(Some(Line { connection, pulse })),
             waiting: Arc::default(),
             turns: AtomicU64::new(0),
             lost: Lost::default(),
+            seen,
         }))
     }
 
@@ -271,6 +274,10 @@ impl Drive for Using {
 
     fn writing(&self, context: &Context<'_>) {
         self.writing.take(context);
+    }
+
+    fn sent(&self) -> bool {
+        !self.writing.shared.seen.holding()
     }
 
     fn turn(&self) {

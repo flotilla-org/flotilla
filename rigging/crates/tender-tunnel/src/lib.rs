@@ -8,6 +8,8 @@
 //!
 //! [`Caller`] is the calling end and [`Host`] the machine's. Neither starts a
 //! task or keeps time: whoever uses them drives the futures and lends a [`Sleep`].
+//! A caller's streams keep their connection moving while any is read, written or
+//! flushed, so what must go is flushed before waiting for something else.
 //!
 //! Tender's own greeting still runs in each stream. A machine must check that
 //! the key proven there is [`Host::caller`]'s, or that end could be passing on
@@ -34,5 +36,7 @@ const MAX_STREAMS: u32 = 256;
 /// all of them together, so those that nobody reads leave room for the rest.
 const STREAM_WINDOW: u32 = 512 * 1024;
 const CONNECTION_WINDOW: u32 = STREAM_WINDOW * MAX_STREAMS;
+/// A stream opens with a few short ones.
+const HEADERS: u32 = 4 * 1024;
 /// What a stream holds that the connection has not taken yet.
 const SEND_BUFFER: usize = 64 * 1024;

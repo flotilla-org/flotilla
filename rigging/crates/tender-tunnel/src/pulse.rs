@@ -16,37 +16,55 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::Sleep;
 
-/// A stream that notes whenever anything arrives on it.
-pub(crate) struct Heard<S> {
-    stream: S,
+/// What an end notes of the stream below it.
+#[derive(Clone, Default)]
+pub(crate) struct Seen {
+    /// Something arrived since this was last cleared.
     heard: Arc<AtomicBool>,
+    /// What was written has not all gone.
+    holding: Arc<AtomicBool>,
 }
 
-impl<S> Heard<S> {
-    pub(crate) fn new(stream: S) -> (Self, Arc<AtomicBool>) {
-        let heard = Arc::<AtomicBool>::default();
-        (Self { stream, heard: heard.clone() }, heard)
+impl Seen {
+    pub(crate) fn holding(&self) -> bool {
+        self.holding.load(Relaxed)
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Heard<S> {
+/// A stream that notes what passes on it.
+pub(crate) struct Noting<S> {
+    stream: S,
+    seen: Seen,
+}
+
+impl<S> Noting<S> {
+    pub(crate) fn new(stream: S) -> (Self, Seen) {
+        let seen = Seen::default();
+        (Self { stream, seen: seen.clone() }, seen)
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Noting<S> {
     fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
         ready!(Pin::new(&mut self.stream).poll_read(context, buffer))?;
         if buffer.filled().len() > before {
-            self.heard.store(true, Relaxed);
+            self.seen.heard.store(true, Relaxed);
         }
         Poll::Ready(Ok(()))
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Heard<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Noting<S> {
     fn poll_write(mut self: Pin<&mut Self>, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.seen.holding.store(true, Relaxed);
         Pin::new(&mut self.stream).poll_write(context, bytes)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(context)
+        let flushed = Pin::new(&mut self.stream).poll_flush(context);
+        self.seen.holding.store(flushed.is_pending(), Relaxed);
+        flushed
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -64,7 +82,7 @@ pub(crate) struct Patience {
 
 pub(crate) struct Pulse {
     ping: PingPong,
-    heard: Arc<AtomicBool>,
+    seen: Seen,
     sleep: Sleep,
     patience: Patience,
     asked: bool,
@@ -72,16 +90,16 @@ pub(crate) struct Pulse {
 }
 
 impl Pulse {
-    pub(crate) fn new(ping: PingPong, heard: Arc<AtomicBool>, sleep: Sleep, patience: Patience) -> Self {
+    pub(crate) fn new(ping: PingPong, seen: Seen, sleep: Sleep, patience: Patience) -> Self {
         let wait = sleep(patience.quiet);
-        Self { ping, heard, sleep, patience, asked: false, wait }
+        Self { ping, seen, sleep, patience, asked: false, wait }
     }
 
     /// Asks now, if it has not.
     pub(crate) fn ask(&mut self) {
         if !self.asked {
             self.asked = true;
-            self.heard.store(false, Relaxed);
+            self.seen.heard.store(false, Relaxed);
             // One already on its way asks as well.
             let _ = self.ping.send_ping(Ping::opaque());
             self.wait = (self.sleep)(self.patience.answer);
@@ -94,7 +112,7 @@ impl Pulse {
         let _ = self.ping.poll_pong(context);
         loop {
             ready!(self.wait.as_mut().poll(context));
-            if self.heard.swap(false, Relaxed) {
+            if self.seen.heard.swap(false, Relaxed) {
                 self.asked = false;
                 self.wait = (self.sleep)(self.patience.quiet);
             } else if self.asked {

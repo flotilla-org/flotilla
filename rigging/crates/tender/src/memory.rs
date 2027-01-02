@@ -220,6 +220,13 @@ impl MemoryTender {
         Ok(())
     }
 
+    /// Whether `caller` may ask anything here at all; what, each request says.
+    pub(crate) fn knows(&self, caller: &Fingerprint) -> bool {
+        let state = self.inner.lock().expect("state lock");
+        let listed = [&state.browse, &state.connect, &state.intermediaries];
+        listed.iter().any(|known| known.contains(caller)) || state.grants.values().any(|grant| &grant.grantee == caller)
+    }
+
     /// Admission for an instance that delivers a relayed caller here. Only a
     /// directly authenticated, trusted intermediary may stand in the path.
     pub(crate) fn check_intermediary(&self, session: &Session) -> Result<(), Error> {

@@ -41,6 +41,9 @@ impl Lost {
 pub(crate) trait Drive: Send + Unpin {
     fn reading(&self, context: &Context<'_>);
     fn writing(&self, context: &Context<'_>);
+    /// Whether all that was written has gone; whoever was writing is woken to
+    /// ask again. A task of its own sends it in any case.
+    fn sent(&self) -> bool;
     /// With nobody left to wake for it.
     fn turn(&self);
 }
@@ -50,6 +53,9 @@ pub(crate) struct Driven;
 impl Drive for Driven {
     fn reading(&self, _: &Context<'_>) {}
     fn writing(&self, _: &Context<'_>) {}
+    fn sent(&self) -> bool {
+        true
+    }
     fn turn(&self) {}
 }
 
@@ -128,13 +134,14 @@ impl<D: Drive> AsyncWrite for Stream<D> {
         Poll::Ready(Ok(count))
     }
 
-    /// As far as the connection takes it: what is left goes when it is next driven.
+    /// Nothing else may ever drive the connection, so this is done only once
+    /// it has passed everything on.
     fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.drive.writing(context);
         if self.lost.is_set() {
             return Poll::Ready(Err(self.lost.error("")));
         }
-        Poll::Ready(Ok(()))
+        if self.drive.sent() { Poll::Ready(Ok(())) } else { Poll::Pending }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -144,8 +151,7 @@ impl<D: Drive> AsyncWrite for Stream<D> {
             this.ended = true;
             send.send_data(Bytes::new(), true).map_err(|error| this.lost.error(says(&error)))?;
         }
-        this.drive.writing(context);
-        Poll::Ready(Ok(()))
+        self.poll_flush(context)
     }
 }
 

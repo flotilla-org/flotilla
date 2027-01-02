@@ -35,7 +35,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
     task::JoinHandle,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 #[cfg(unix)]
@@ -53,6 +53,9 @@ use crate::{
 };
 
 const MAX_CHANNELS: usize = 256;
+/// What a key that the authority does not know may open on one encrypted
+/// connection, which ends after [`OPEN_TIMEOUT`]: enough to be told so.
+const STREAMS_OF_A_STRANGER: usize = 16;
 /// How the far side's shell runs Tender when a route does not say. A command
 /// over SSH does not get a login shell's PATH, so this adds where
 /// `fleet-install` puts `tender`.
@@ -332,10 +335,10 @@ impl Server {
                     tunnel = tunnelled.recv() => {
                         let Some((stream, carried)) = tunnel else { break };
                         let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
-                        let (identity, arrivals) = (identity.clone(), arrivals.clone());
+                        let (identity, policy, arrivals) = (identity.clone(), authority.clone(), arrivals.clone());
                         connections.spawn(async move {
                             let _permit = permit;
-                            if let Err(error) = serve_tunnel(stream, carried, &identity, arrivals).await {
+                            if let Err(error) = serve_tunnel(stream, carried, &identity, &policy, arrivals).await {
                                 tracing::debug!(%error, "encrypted connection ended");
                             }
                         });
@@ -460,19 +463,41 @@ impl Drop for Server {
     }
 }
 
-/// Each stream of an encrypted connection arrives as a listener's do.
+/// Each stream of an encrypted connection arrives as a listener's do, and the
+/// authority answers it. A key it does not know, or no longer does, is held to
+/// little and not for long.
 async fn serve_tunnel(
     stream: ByteStream,
     carried: Carried,
     identity: &Identity,
+    policy: &MemoryTender,
     arrivals: mpsc::UnboundedSender<Arrival>,
 ) -> io::Result<()> {
     let mut host = timeout(OPEN_TIMEOUT, Host::accept(identity.key(), stream, tunnel::clock())).await.map_err(io::Error::other)??;
-    while let Some(stream) = host.next().await? {
-        let arrival = Arrival { encrypted_with: Some(host.caller().clone()), ..Arrival::new(stream, Some(carried.clone())) };
+    let caller = host.caller().clone();
+    let mut changes = policy.changes();
+    let mut stranger: Option<(Instant, usize)> = None;
+    loop {
+        changes.borrow_and_update();
+        if policy.knows(&caller) {
+            stranger = None;
+            host.trust();
+        } else if stranger.is_none() {
+            stranger = Some((Instant::now() + OPEN_TIMEOUT, STREAMS_OF_A_STRANGER));
+        }
+        let stream = tokio::select! {
+            stream = host.next() => stream?,
+            _ = changes.changed() => continue,
+            () = until(stranger.map(|(end, _)| end)) => return Err(io::Error::other("its key is not trusted")),
+        };
+        let Some(stream) = stream else { return Ok(()) };
+        if let Some((_, left)) = &mut stranger {
+            let Some(fewer) = left.checked_sub(1) else { continue };
+            *left = fewer;
+        }
+        let arrival = Arrival { encrypted_with: Some(caller.clone()), ..Arrival::new(stream, Some(carried.clone())) };
         arrivals.send(arrival).map_err(|_| io::Error::from(io::ErrorKind::ConnectionAborted))?;
     }
-    Ok(())
 }
 
 async fn serve(

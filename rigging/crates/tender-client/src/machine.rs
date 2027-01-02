@@ -93,7 +93,8 @@ impl Machine {
     /// with these same keys. There is no falling back to anything less.
     ///
     /// Every list, watch and connection shares one stream of `dialer`'s, which
-    /// any of them keeps moving while it is read or written. Losing it ends them
+    /// any of them keeps moving while it is read, written or flushed: flush what
+    /// must go before waiting for something else. Losing it ends them
     /// all at once, and the next thing asked dials again. Its random numbers
     /// come from the operating system, besides those that `platform` lends.
     #[cfg(not(target_arch = "wasm32"))]

@@ -11,8 +11,8 @@ use tender_types::Fingerprint;
 use tokio_rustls::TlsStream;
 
 use crate::{
-    CONNECTION_WINDOW, MAX_STREAMS, SEND_BUFFER, STREAM_WINDOW, Sleep,
-    pulse::{Heard, Patience, Pulse},
+    CONNECTION_WINDOW, HEADERS, MAX_STREAMS, SEND_BUFFER, STREAM_WINDOW, Sleep,
+    pulse::{Noting, Patience, Pulse},
     stream::{Driven, Lost, Stream},
     tls,
 };
@@ -24,7 +24,7 @@ const PATIENCE: Patience = Patience { quiet: Duration::from_secs(30), answer: Du
 /// One caller's connection. Dropping it ends every stream on it.
 pub struct Host {
     /// `None` once it has ended, which its streams are then told.
-    connection: Option<(Connection<Heard<TlsStream<ByteStream>>, Bytes>, Pulse)>,
+    connection: Option<(Connection<Noting<TlsStream<ByteStream>>, Bytes>, Pulse)>,
     caller: Fingerprint,
     lost: Lost,
 }
@@ -34,11 +34,11 @@ impl Host {
     /// the far end does, so a limit is the program's to set.
     pub async fn accept(key: &Key, stream: ByteStream, sleep: Sleep) -> io::Result<Self> {
         let (stream, caller) = tls::accept(key, stream).await?;
-        let (stream, heard) = Heard::new(stream);
+        let (stream, seen) = Noting::new(stream);
         let mut connection = server::Builder::new()
             .max_concurrent_streams(MAX_STREAMS)
             .initial_window_size(STREAM_WINDOW)
-            .initial_connection_window_size(CONNECTION_WINDOW)
+            .max_header_list_size(HEADERS)
             .max_send_buffer_size(SEND_BUFFER)
             // A program may drop all its streams at once.
             .max_pending_accept_reset_streams(MAX_STREAMS as usize)
@@ -46,13 +46,21 @@ impl Host {
             .await
             .map_err(io::Error::other)?;
         let ping = connection.ping_pong().ok_or_else(|| io::Error::other("no pings"))?;
-        let pulse = Pulse::new(ping, heard, sleep, PATIENCE);
+        let pulse = Pulse::new(ping, seen, sleep, PATIENCE);
         Ok(Self { connection: Some((connection, pulse)), caller, lost: Lost::default() })
     }
 
-    /// The key that the far end proved.
+    /// The key that the far end proved. It may be anyone's.
     pub fn caller(&self) -> &Fingerprint {
         &self.caller
+    }
+
+    /// Lets the caller have as much in flight as its streams allow. Until then
+    /// it is HTTP/2's least, 64 KiB, for all of them together.
+    pub fn trust(&mut self) {
+        if let Some((connection, _)) = &mut self.connection {
+            connection.set_target_window_size(CONNECTION_WINDOW);
+        }
     }
 
     /// The next stream the caller opens. It must be waited on for as long as any

@@ -553,6 +553,7 @@ service asked for included, and whoever runs it can neither read nor change it.
   calls. Its key must be the one that encrypts the connection: otherwise that
   one could be reading another's stream as it passes it on. Whether the key is
   trusted stays the authority's to say, and refusals read as they do elsewhere.
+  Until it is, a connection has 64 KiB in flight, 16 streams and 10 seconds.
 - **Many streams share the connection,** as HTTP/2 `CONNECT`s with a window
   each. Losing it ends them all at once, with the reason, and the next dial
   makes another.
