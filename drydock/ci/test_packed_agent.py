@@ -93,19 +93,20 @@ def main():
             check_runs(container, agent, becomes)
             print("runs: a minimal image, launched by upload")
 
-        owned = "/owned/drydock-agent"
-        for case, options in [
-            ("a user that is not root, and a small /tmp nothing can be run from", ["--user", "1000", "--tmpfs", "/tmp:size=64k,noexec"]),
-            ("a read-only root, with a volume for the agent", ["--read-only", "--volume", "/owned"]),
+        # The agent serves only from a directory of its own user's.
+        owned, rooted = "/owned/drydock-agent", "/rooted/drydock-agent"
+        for case, options, agent in [
+            ("a user that is not root, and a small /tmp nothing can be run from", ["--user", "1000", "--tmpfs", "/tmp:size=64k,noexec"], owned),
+            ("a read-only root, with a volume for the agent", ["--read-only", "--volume", "/rooted"], rooted),
         ]:
             with Container(image, options) as container:
-                check_runs(container, owned, becomes)
+                check_runs(container, agent, becomes)
                 print(f"runs: {case}")
 
         copied = "/small/drydock-agent"
         for case, options, agent, why in [
             ("a read-only root", ["--read-only"], owned, "Read-only file system"),
-            ("a user that is not root, in root's directory", ["--user", "1000"], "/rooted/drydock-agent", "Permission denied"),
+            ("a user that is not root, in root's directory", ["--user", "1000"], rooted, "Permission denied"),
             ("no room for the agent", ["--tmpfs", f"/small:exec,size={len(packed) + (1 << 20)}"], copied, "No space left on device"),
             ("a mount nothing can be run from", ["--tmpfs", "/small:noexec"], copied, "permission denied"),
         ]:

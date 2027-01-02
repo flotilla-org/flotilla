@@ -102,9 +102,6 @@ jobs:
           python3 ci/tools_image.py --revision "$GITHUB_SHA" --registry "$DRYDOCK_TOOLS_REGISTRY" --publish --platform "linux/${{ matrix.arch }}"
       - name: The agent as it is sent, in minimal containers on ${{ matrix.arch }}
         run: python3 ci/test_packed_agent.py "target/tools-image/drydock-agent-linux-${{ matrix.arch }}"
-      - name: TEMPORARY each step's figures
-        if: always()
-        run: bash ci/measure_steps.sh
       - name: Stock Ubuntu runtime acceptance on ${{ matrix.arch }}
         if: env.PUBLISH == 'true'
         run: python3 ci/test_tools_runtime.py --arch "${{ matrix.arch }}" "$(cat target/tools-image/platform-${{ matrix.arch }}.txt)"
