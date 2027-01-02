@@ -1,6 +1,9 @@
 use cleat_protocol::{
     limit::{Refusal, Rights},
-    packet::{ActivitySession, ActivitySnapshot, ChannelExit, ClipboardLoss, ControlError, ImageChunk, ProgramStatusSession, SizeVote},
+    packet::{
+        ActivitySession, ActivitySnapshot, ChannelExit, ClipboardLoss, ControlError, ControllerHolder, ImageChunk, ProgramStatusSession,
+        RoleDenialReason, SizeVote,
+    },
     program_status::{ProgramState, ProgramStatusRecord},
     provider::{TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdateOp, TerminalRenderUpdateOpKind},
     recognizer::Role,
@@ -547,6 +550,47 @@ fn only_a_driving_view_types_but_any_may_scroll_and_focus() {
     assert_eq!(sent(&mut client), [ClientMessage::SizePolicy { channel, fixed }]);
     client.received(role(channel, 0, ChannelRole::Watcher));
     assert!(client.set_fixed_size(channel, None).is_err());
+}
+
+#[test]
+fn a_view_that_asked_to_drive_types_before_the_answer_until_it_is_refused() {
+    let mut client = connected(true);
+    let channel = two_views(&mut client);
+    client.received(role(channel, 1, ChannelRole::Watcher));
+    let typed = || TerminalInputEvent::RawBytes(b"x".to_vec());
+    let input = ClientMessage::Input { channel, view: 1, event: typed() };
+    sent(&mut client);
+
+    client.request_role(channel, 1, ChannelRole::Controller, false).unwrap();
+    client.input(channel, 1, typed()).unwrap();
+    let messages = sent(&mut client);
+    assert!(matches!(messages[0], ClientMessage::Role { view: 1, .. }), "input went ahead of the request");
+    assert_eq!(messages.last(), Some(&input));
+    // The answer to what it asked before this.
+    client.received(role(channel, 1, ChannelRole::Watcher));
+    client.input(channel, 1, typed()).unwrap();
+    assert_eq!(sent(&mut client), [input]);
+
+    let DaemonMessage::Role { channel, view, state } = role(channel, 1, ChannelRole::Watcher) else { unreachable!() };
+    let refusals = [
+        RoleState { denial_reason: Some(RoleDenialReason { held_by: ControllerHolder::Packet }), ..state.clone() },
+        RoleState { limited: true, ..state },
+    ];
+    for state in refusals {
+        client.request_role(channel, view, ChannelRole::Controller, false).unwrap();
+        client.received(DaemonMessage::Role { channel, view, state });
+        assert!(client.input(channel, view, typed()).is_err());
+    }
+
+    client.request_role(channel, 1, ChannelRole::Controller, false).unwrap();
+    client.request_role(channel, 1, ChannelRole::Watcher, false).unwrap();
+    assert!(client.input(channel, 1, typed()).is_err());
+
+    client.request_role(channel, 1, ChannelRole::Controller, false).unwrap();
+    client.disconnected(NOW);
+    client.next_action();
+    client.connected(NOW, opened(&["alpha"], true));
+    assert!(client.input(channel, 1, typed()).is_err(), "asked on the connection before");
 }
 
 // --- images and the clipboard ----------------------------------------------------

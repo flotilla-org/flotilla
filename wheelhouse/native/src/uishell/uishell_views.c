@@ -202,7 +202,7 @@ internal B32
 uishell_terminal_role_pending(UIShell_TerminalViewState *tv)
 {
   return tv->shared != 0 && uishell_cleat_view_policy_controller(tv->shared) &&
-    uishell_cleat_clock() < tv->shared->role_requested_us + UISHELL_TERMINAL_ROLE_GRANT_US;
+    now_time_us() < tv->shared->role_requested_us + UISHELL_TERMINAL_ROLE_GRANT_US;
 }
 
 // Focus moved into the View, or the user typed or clicked in it.

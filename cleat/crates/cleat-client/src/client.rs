@@ -412,6 +412,7 @@ impl Client {
             attachment.clipboard.clear();
             for view in attachment.views.values_mut() {
                 view.granted_role = None;
+                view.asked_to_drive = false;
             }
         }
         self.changed = true;
@@ -739,6 +740,9 @@ impl Client {
         let geometry = slot.desired_geometry;
         let request = RoleRequest { role: rights.role(), take, size_vote: rights.size_vote() };
         self.send_for(view, ClientMessage::Role { channel, view, request })?;
+        if let Some(slot) = self.view_mut(channel, view) {
+            slot.asked_to_drive = rights.role() == ChannelRole::Controller;
+        }
         if rights.size_vote() && !before.size_vote() {
             // Not every daemon was told it before.
             self.send_size(channel, view, geometry)?;
@@ -781,7 +785,8 @@ impl Client {
         if !any_role && matches!(self.program(channel), Program::Exited(_)) {
             return Err("the session's program has exited; input was not sent".into());
         }
-        if !any_role && self.role(channel, view) != Some(ChannelRole::Controller) {
+        let drives = |view: &View| view.granted_role == Some(ChannelRole::Controller) || view.asked_to_drive;
+        if !any_role && !self.view(channel, view).is_some_and(drives) {
             return Err("session is not driving; input was not sent".into());
         }
         let types = match &event {
@@ -1114,6 +1119,7 @@ impl Client {
         let Some(attachment) = self.attachments.get_mut(&channel) else { return };
         if let Some(view) = attachment.view_mut(view) {
             view.granted_role = Some(state.role);
+            view.asked_to_drive &= state.role == ChannelRole::Controller || (state.denial_reason.is_none() && !state.limited);
             view.desired_rights = Rights::new(state.role, state.size_vote != SizeVote::None);
             view.role_state = Some(state);
         }
