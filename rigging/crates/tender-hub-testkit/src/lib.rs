@@ -213,6 +213,10 @@ async fn what_is_not_understood_is_closed(hub: Hub<'_>) {
     one.send(vec![9]).await;
     one.closed(Why::NotUnderstood).await;
     other.closed(Why::NotUnderstood).await;
+    let (mut one, mut other) = hub.pair("text").await;
+    one.socket.send(Message::text("\0bytes")).await.expect("sent");
+    one.closed(Why::NotUnderstood).await;
+    other.closed(Why::NotUnderstood).await;
     let mut alone = hub.dial("place", "alone").await;
     alone.send(vec![0, 1]).await;
     alone.closed(Why::NotUnderstood).await;

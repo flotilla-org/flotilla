@@ -5,8 +5,8 @@
 
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     future::pending,
-    io,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -37,7 +37,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
 /// Serves `listener` until the future is dropped. Connections already open go on.
-pub async fn serve(listener: TcpListener) -> io::Result<()> {
+pub async fn serve(listener: TcpListener) -> Infallible {
     let hub = Arc::new(Hub::default());
     loop {
         let (stream, _) = match listener.accept().await {
@@ -180,7 +180,8 @@ impl Arrived<'_> {
                 while let Some(message) = source.next().await {
                     match message? {
                         Message::Binary(message) => self.message(&message),
-                        Message::Text(message) => self.message(&message.into()),
+                        // Nothing is sent as text, and the rules refuse an empty message.
+                        Message::Text(_) => self.message(&Bytes::new()),
                         _ => {}
                     }
                 }

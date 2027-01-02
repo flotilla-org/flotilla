@@ -107,7 +107,8 @@ impl DurableObject for Place {
         let Some(Kept { id, standing }) = socket.deserialize_attachment()? else { return Ok(()) };
         let message = match message {
             WebSocketIncomingMessage::Binary(message) => message,
-            WebSocketIncomingMessage::String(message) => message.into_bytes(),
+            // Nothing is sent as text, and the rules refuse an empty message.
+            WebSocketIncomingMessage::String(_) => Vec::new(),
         };
         let mut held = self.held.borrow_mut();
         let acts = held.joins.message(id, &message);
