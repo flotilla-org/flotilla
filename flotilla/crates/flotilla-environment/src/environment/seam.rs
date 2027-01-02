@@ -2,6 +2,7 @@
 //! legacy boundary until the generated Environment table move (ADR 0058).
 
 use async_trait::async_trait;
+use flotilla_protocol::EnvironmentExitCause;
 use serde::{Deserialize, Serialize};
 
 pub use flotilla_protocol::provider::{
@@ -69,6 +70,21 @@ pub struct ProviderObservation {
 impl ProviderObservation {
     pub fn new(state: ObservationState) -> Self {
         Self { state, runtime: None }
+    }
+
+    /// Whether what a stopped backing ran ended by itself, so that another would stop alike: it exited
+    /// with an error of its own, which no signal from outside gives, or its provider says it halted
+    /// and no more.
+    pub fn stopped_of_itself(&self) -> bool {
+        use EnvironmentExitCause::{CgroupOom, HostOomd, KernelOom};
+        let ObservationState::Stopped { cause } = &self.state else { return false };
+        let runtime = self.runtime.as_ref();
+        let ended = runtime.and_then(|runtime| runtime.termination.as_ref());
+        let for_memory = runtime.is_some_and(|runtime| runtime.out_of_memory == Some(true))
+            || ended.is_some_and(|ended| ended.oom_killed || matches!(ended.cause, CgroupOom | HostOomd | KernelOom));
+        let code = ended.map(|ended| i64::from(ended.exit_code)).or_else(|| runtime.and_then(|runtime| runtime.exit_code));
+        let halted = ended.is_none() && *cause == Some(StoppedCause::GuestHalted);
+        !for_memory && (halted || code.is_some_and(|code| (1..128).contains(&code)))
     }
 }
 

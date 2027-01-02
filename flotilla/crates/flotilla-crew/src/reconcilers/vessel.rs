@@ -516,24 +516,15 @@ enum PlannedPatch {
     /// Nothing to do: its convoy has ended.
     None,
     /// It waits for what `reason` names; that dependency's change wakes it.
-    Waiting {
-        reason: String,
-    },
+    Waiting { reason: String },
     /// Ready, in the environment named; its crews are seated there.
-    Ready {
-        environment_ref: String,
-        seating: Box<Seating>,
-    },
-    Lost {
-        environment: String,
-        message: String,
-    },
+    Ready { environment_ref: String, seating: Box<Seating> },
+    /// What it was given went, or could not be made for a cause that may pass: its next launch
+    /// replaces it.
+    Lost { environment: String, message: String },
     /// It cannot be realised. A `retryable` failure is one try, which the kind's policy repeats up
     /// to its limit; any other is final.
-    Failed {
-        message: String,
-        retryable: bool,
-    },
+    Failed { message: String, retryable: bool },
 }
 
 /// Whether `placement` runs an image composed at admission (ADR 0062).
@@ -1001,9 +992,17 @@ impl VesselPlanning {
                         checkout_paths.insert(repository_key, identity.clone());
                         continue;
                     }
+                    // Made in a vessel's own environment, it goes with that: another launch makes both.
+                    LifecycleReading::GaveUp { cause, may_pass: true } | LifecycleReading::Exhausted { cause, may_pass: true }
+                        if matches!(&strategy, PlacementStrategy::CloneInVessel { .. }) =>
+                    {
+                        let environment = precreated_environment.clone().expect("fresh-clone strategy should precreate environment");
+                        let message = not_made(&format!("checkout {checkout_name}"), cause);
+                        return Ok(VesselPrepared { patch: PlannedPatch::Lost { environment, message }, held: Vec::new() });
+                    }
                     LifecycleReading::Failed { reason: cause }
-                    | LifecycleReading::GaveUp { cause }
-                    | LifecycleReading::Exhausted { cause } => {
+                    | LifecycleReading::GaveUp { cause, .. }
+                    | LifecycleReading::Exhausted { cause, .. } => {
                         return Ok(VesselPrepared::failed(cause.clone()));
                     }
                     LifecycleReading::Lost { .. } | LifecycleReading::Released if adopted_checkout_ref.is_some() => {
@@ -1359,11 +1358,20 @@ impl VesselPlanner for VesselPlanning {
     }
 }
 
+/// Why a vessel was lost when `what` could not be made in it, for a `cause` that may pass.
+fn not_made(what: &str, cause: &str) -> String {
+    format!("{what} could not be made: {cause}")
+}
+
 /// What `environment` means for a vessel whose checkouts still present are at `retained`.
 fn environment_dependency(environment: &EnvironmentRecord, retained: &[String]) -> EnvironmentDependency {
     let reading = &environment.reading;
     let unavailable = match reading {
-        LifecycleReading::Failed { reason: cause } | LifecycleReading::Exhausted { cause } | LifecycleReading::GaveUp { cause } => {
+        LifecycleReading::Exhausted { cause, may_pass: true } | LifecycleReading::GaveUp { cause, may_pass: true } => {
+            let message = not_made(&format!("environment {}", environment.name), cause);
+            Some(VesselPrepared { patch: PlannedPatch::Lost { environment: environment.name.clone(), message }, held: Vec::new() })
+        }
+        LifecycleReading::Failed { reason: cause } | LifecycleReading::Exhausted { cause, .. } | LifecycleReading::GaveUp { cause, .. } => {
             Some(VesselPrepared::failed(cause.clone()))
         }
         // Lost is recoverable: its cause, as the backing reported it, and where the work is.

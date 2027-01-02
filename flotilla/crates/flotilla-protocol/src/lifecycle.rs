@@ -42,7 +42,12 @@ pub enum LifecycleReading {
     /// Requested after `failures` consecutive failures; the next try is due at `next`.
     Retrying { failures: u32, next: chrono::DateTime<chrono::Utc>, cause: String },
     /// Requested, its attempts spent: it gives up on the next reconcile.
-    Exhausted { cause: String },
+    Exhausted {
+        cause: String,
+        /// Whether its home says the cause may pass by itself: another launch may succeed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        may_pass: bool,
+    },
     /// Realised under `identity`.
     Ready { identity: String },
     /// Gone, observed absent without a release; `reason` is why, when its home said.
@@ -52,7 +57,12 @@ pub enum LifecycleReading {
     /// Gone, torn down on purpose.
     Released,
     /// Its attempts were spent; the last failed with `cause`.
-    GaveUp { cause: String },
+    GaveUp {
+        cause: String,
+        /// As [`Self::Exhausted`]'s.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        may_pass: bool,
+    },
 }
 
 impl LifecycleReading {
@@ -74,8 +84,8 @@ impl LifecycleReading {
     pub fn failure(&self) -> Option<&str> {
         match self {
             Self::Retrying { cause: reason, .. }
-            | Self::Exhausted { cause: reason }
-            | Self::GaveUp { cause: reason }
+            | Self::Exhausted { cause: reason, .. }
+            | Self::GaveUp { cause: reason, .. }
             | Self::Failed { reason } => Some(reason.as_str()).filter(|reason| !reason.is_empty()),
             _ => None,
         }
@@ -97,12 +107,12 @@ impl LifecycleReading {
         match self {
             Self::InProgress => Some("being realised".into()),
             Self::Retrying { failures, next, cause } => Some(format!("{cause} ({failures} failed; next try at {})", next.to_rfc3339())),
-            Self::Exhausted { cause } => Some(format!("{cause} (attempts spent)")),
+            Self::Exhausted { cause, .. } => Some(format!("{cause} (attempts spent)")),
             Self::Ready { .. } => None,
             Self::Lost { reason } => Some(reason.clone().unwrap_or_else(|| "observed absent".into())),
             Self::Failed { reason } => Some(if reason.is_empty() { "failed (no reason recorded)".into() } else { reason.clone() }),
             Self::Released => Some("released".into()),
-            Self::GaveUp { cause } => Some(cause.clone()),
+            Self::GaveUp { cause, .. } => Some(cause.clone()),
         }
     }
 }
@@ -118,12 +128,12 @@ mod reading_tests {
         let readings = [
             (LifecycleReading::InProgress, "InProgress"),
             (LifecycleReading::Retrying { failures: 1, next: at, cause: "c".into() }, "Retrying"),
-            (LifecycleReading::Exhausted { cause: "c".into() }, "Exhausted"),
+            (LifecycleReading::Exhausted { cause: "c".into(), may_pass: false }, "Exhausted"),
             (LifecycleReading::Ready { identity: "i".into() }, "Ready"),
             (LifecycleReading::Lost { reason: None }, "Lost"),
             (LifecycleReading::Released, "Released"),
             (LifecycleReading::Failed { reason: "c".into() }, "Failed"),
-            (LifecycleReading::GaveUp { cause: "c".into() }, "GaveUp"),
+            (LifecycleReading::GaveUp { cause: "c".into(), may_pass: false }, "GaveUp"),
         ];
         for (reading, label) in readings {
             assert_eq!(reading.label(), label);

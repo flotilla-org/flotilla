@@ -37,6 +37,9 @@ pub struct Engine {
     pub deletes: Arc<Semaphore>,
     /// How many of the next starts it fails, leaving the container made and not started.
     pub failed_starts: Arc<Mutex<usize>>,
+    /// The step of a provision, `start` or `exec`, at which its container goes, and whether that
+    /// removes it or only stops it.
+    pub goes: Option<(&'static str, bool)>,
     pub events: broadcast::Sender<String>,
 }
 impl Default for Engine {
@@ -50,6 +53,7 @@ impl Default for Engine {
             owner: (0, 0),
             deletes: Arc::new(Semaphore::new(64)),
             failed_starts: Default::default(),
+            goes: None,
             events: broadcast::channel(64).0,
         }
     }
@@ -95,6 +99,17 @@ impl Engine {
         let mut held = self.containers.lock().unwrap();
         let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
         let missing = || (StatusCode::NOT_FOUND, Json(json!({"message": "No such container"}))).into_response();
+        if let (Some((step, removed)), ["containers", id, asked]) = (self.goes, &path[..])
+            && step == *asked
+            && let Some(n) = at(&held, id)
+        {
+            if removed {
+                held.remove(n);
+                return missing();
+            }
+            held[n]["State"] = json!({"Status": "exited", "ExitCode": 137});
+            return (StatusCode::CONFLICT, Json(json!({"message": "container is not running"}))).into_response();
+        }
         match (parts.method.as_str(), &path[..]) {
             ("GET", ["version"]) => Json(json!({"Os": "linux", "Arch": self.arch})).into_response(),
             ("GET", ["info"]) if self.info.is_null() => {

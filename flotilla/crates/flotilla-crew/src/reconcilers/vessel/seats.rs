@@ -191,7 +191,7 @@ impl VesselPlanning {
                     return Ok(Some(seating.waiting(format!("feeder {name} to become running"))));
                 }
                 LifecycleReading::Failed { reason } => return Ok(Some(Seated::Failed(format!("feeder {name} failed: {reason}")))),
-                LifecycleReading::GaveUp { cause } => return Ok(Some(Seated::Failed(format!("feeder {name} gave up: {cause}")))),
+                LifecycleReading::GaveUp { cause, .. } => return Ok(Some(Seated::Failed(format!("feeder {name} gave up: {cause}")))),
                 // An agent whose feeder ended starts its next launch at once while its crew is
                 // still wanted running; the convoy reads it Interrupted until that launch runs.
                 LifecycleReading::Lost { .. } | LifecycleReading::Released => {

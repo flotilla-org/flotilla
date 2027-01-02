@@ -834,6 +834,8 @@ impl CommandRunner for BareImage {
 #[tokio::test(start_paused = true)]
 async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing() {
     struct Adopted(TestInteriorEnvironment);
+    /// A fresh one that exited with the code.
+    struct Exited(TestInteriorEnvironment, i64);
     #[async_trait]
     impl ProvisionedEnvironment for Adopted {
         flotilla_discovery_testkit::injected_environment_handle!();
@@ -848,6 +850,34 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         }
         async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
             self.0.observe().await
+        }
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
+            self.0.env_vars().await
+        }
+        fn runner(&self) -> Arc<dyn CommandRunner> {
+            self.0.runner()
+        }
+        async fn destroy(&self) -> Result<(), String> {
+            self.0.destroy().await
+        }
+    }
+    #[async_trait]
+    impl ProvisionedEnvironment for Exited {
+        flotilla_discovery_testkit::injected_environment_handle!();
+        fn created_for_setup(&self) -> bool {
+            true
+        }
+        fn id(&self) -> &EnvironmentId {
+            &self.0.id
+        }
+        fn image(&self) -> &ImageId {
+            &self.0.image
+        }
+        async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
+            use flotilla_environment::environment::{ObservationState, ProviderObservation, StoppedCause};
+            let runtime = flotilla_protocol::EnvironmentRuntimeObservation { exit_code: Some(self.1), ..Default::default() };
+            let state = ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) };
+            ProviderObservation { runtime: Some(runtime), ..ProviderObservation::new(state) }
         }
         async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             self.0.env_vars().await
@@ -881,4 +911,20 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
     let error = super::super::docker::discard_failed_environment(&fresh, None, "fresh", "injected setup failure").await;
     assert!(matches!(error, EnvironmentProvisionError::Failed(ref diagnostic) if diagnostic == "injected setup failure"));
     assert!(fresh_destroyed.load(Ordering::SeqCst));
+    for (code, went) in [(1, false), (137, true)] {
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let exited: EnvironmentHandle = Arc::new(Exited(
+            TestInteriorEnvironment {
+                id: EnvironmentId::new("exited"),
+                image: ImageId::new("cloud"),
+                runner: Arc::new(DiscoveryMockRunner::builder().build()),
+                env_vars: Default::default(),
+                destroyed: destroyed.clone(),
+            },
+            code,
+        ));
+        let error = super::super::docker::discard_failed_environment(&exited, None, "exited", "injected setup failure").await;
+        assert_eq!(matches!(error, EnvironmentProvisionError::Went(_)), went, "exit {code}: {error:?}");
+        assert!(destroyed.load(Ordering::SeqCst));
+    }
 }

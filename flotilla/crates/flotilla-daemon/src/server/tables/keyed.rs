@@ -352,7 +352,7 @@ fn follow(
     futures::stream::unfold(Some((live, Some(Box::new(opening)), changes, quiet)), |state| async move {
         let (mut live, mut opening, mut changes, mut quiet) = state?;
         let ended = |reason: String, live: &Live| {
-            let said = live.carrier.plain(&Message::Resync { reason }).map(|bytes| Sent { bytes, opening: false });
+            let said = live.carrier.plain(&Message::Resync { reason }).map(|bytes| Sent::whole(bytes, false));
             Some((said.map_err(Failure::from), None))
         };
         loop {
@@ -370,7 +370,7 @@ fn follow(
             if let Some(bytes) = live.pending.pop_front() {
                 live.claim.less(bytes.capacity());
                 quiet = tokio::time::Instant::now() + PROGRESS;
-                return Some((Ok(Sent { bytes, opening: false }), Some((live, None, changes, quiet))));
+                return Some((Ok(Sent::whole(bytes, false)), Some((live, None, changes, quiet))));
             }
             let change = tokio::select! {
                 change = followed.recv() => change,

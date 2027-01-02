@@ -6,6 +6,8 @@ mod encode;
 pub(crate) mod filter;
 mod keyed;
 mod live;
+#[cfg(test)]
+mod log_tests;
 pub(crate) mod login;
 mod place;
 mod position;
@@ -14,6 +16,7 @@ mod read;
 #[cfg(test)]
 mod resume_tests;
 mod row;
+mod shared_log;
 #[cfg(test)]
 pub(crate) mod summary_tests;
 #[cfg(test)]
@@ -42,6 +45,7 @@ use row::{Called, Cells, SortValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use shared_log::LogRead;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -1222,11 +1226,9 @@ impl TableSource {
             }
             Self::Decided { service, name, people, .. } => {
                 let (service, name, people) = (Arc::clone(service), name.clone(), Arc::clone(people));
-                let (stored, filter, limit) = (query.shape.plan.is_some(), query.filter.clone(), query.limit);
-                // A cursor that is not this query's reads the first page, which the answer says.
-                let (order, from) = (query.log_order(), query.log_place().ok().flatten());
+                let query = query.clone();
                 let read = decided::off_runtime(move || {
-                    if stored {
+                    if query.shape.plan.is_some() {
                         let state = decided::State::now(&service, &people)?;
                         let sequence = state.positions().values().sum();
                         return Ok((Rows::Held(state), sequence));
@@ -1235,11 +1237,9 @@ impl TableSource {
                         return decided::read_unreadable(&service).map(|(records, sequence)| (Rows::Unreadable(records), sequence));
                     }
                     // A kind's log, which only the store holds: it applies the filter and the limit.
-                    let order = order.ok_or("a log is read from either end")?;
-                    let read = service.with_reader(|store| store.log_read(&name, order, from.as_ref(), filter.as_ref(), limit));
-                    let read = read.map_err(|error| error.to_string())?;
-                    let sequence = read.positions.values().sum();
-                    Ok((Rows::Logged(Box::new(read)), sequence))
+                    let read = LogRead::of(&service, &query)?;
+                    let sequence = read.rows().positions.values().sum();
+                    Ok((Rows::Logged(read), sequence))
                 });
                 let (rows, sequence) = read.await??;
                 Reading { rows, sequence, incarnation: "durable".into() }
@@ -1441,7 +1441,7 @@ mod testing {
     }
 
     pub(super) fn decoded(sent: BoxStream<'static, Result<Sent, Failure>>) -> BoxStream<'static, Message> {
-        sent.map(|sent| serde_json::from_slice(&sent.expect("a message").bytes).expect("a table message")).boxed()
+        sent.map(|sent| serde_json::from_slice(&sent.expect("a message").bytes()).expect("a table message")).boxed()
     }
 
     pub(super) async fn messages(source: &TableSource, params: &[(String, String)]) -> BoxStream<'static, Message> {
@@ -1614,7 +1614,7 @@ mod properties {
             let found = Found::of(&reading, &page_query, page_query.after().unwrap(), None).unwrap();
             let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new(), position: None };
             let mut opening = Opening::new(page_query.clone(), carrier(), reading, found, said).unwrap();
-            let messages = std::iter::from_fn(|| opening.next().unwrap()).map(|sent| serde_json::from_slice(&sent.bytes).unwrap());
+            let messages = std::iter::from_fn(|| opening.next().unwrap()).map(|sent| serde_json::from_slice(&sent.bytes()).unwrap());
             let mut cursor = None;
             for message in messages {
                 if let Message::Rows { rows, cursor: next, .. } = message {

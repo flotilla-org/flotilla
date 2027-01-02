@@ -4,13 +4,17 @@
 //! What is written is what [`Encoding::encode`] writes of the same message, byte for byte: JSON maps
 //! are in key order and its integers beyond ±(2^53 − 1) tagged; CBOR is deterministic.
 use super::{
+    live::table_bytes,
     login::without_logins,
     row::{Cells, Field, Shape},
-    Failure, Query,
+    Query,
 };
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use flotilla_protocol::table::Message;
 use flotilla_schema::Timestamp;
+use rigging_alloc::held::Claim;
 use rigging_http_wire::{Encoding, LIMITS};
 use serde_json::{Map, Value};
 use std::{borrow::Cow, cmp::Ordering, io::Write, ops::Range};
@@ -30,12 +34,35 @@ pub(crate) struct Carrier {
     pub lines: bool,
 }
 
-/// One message as it is sent.
+/// One message as it is sent: `head`, and then `rest`, which others may be sent too.
 #[derive(Debug)]
 pub(crate) struct Sent {
-    pub bytes: Vec<u8>,
+    pub head: Vec<u8>,
+    pub rest: Bytes,
     /// Whether the rest of a first answer follows it at once, however slowly it is taken.
     pub opening: bool,
+}
+
+impl Sent {
+    /// A message that no other shares a part of.
+    pub(crate) fn whole(bytes: Vec<u8>, opening: bool) -> Self {
+        Self { head: bytes, rest: Bytes::new(), opening }
+    }
+
+    /// Its bytes, one piece after another: a small message is one.
+    pub(crate) fn pieces(self) -> impl Iterator<Item = Bytes> {
+        let Self { mut head, mut rest, .. } = self;
+        if rest.len() <= SMALL {
+            head.extend_from_slice(&rest);
+            rest = Bytes::new();
+        }
+        [Bytes::from(head), rest].into_iter().filter(|piece| !piece.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        [&self.head[..], &self.rest].concat()
+    }
 }
 
 /// A part of a message.
@@ -44,8 +71,6 @@ pub(super) enum Part<'a> {
     Bool(bool),
     Number(u64),
     Text(&'a str),
-    /// Rows already written, one after another, and how many.
-    Rows(usize, &'a [u8]),
     /// One value already written.
     Written(&'a [u8]),
 }
@@ -69,15 +94,21 @@ impl Carrier {
         Writer { form, bytes: Vec::new() }
     }
 
+    /// The request's id as it is written.
+    fn written_id(&self) -> Result<Option<Vec<u8>>, String> {
+        let mut writer = self.writer();
+        self.id.as_ref().map(|id| writer.value(id).map(|()| writer.bytes)).transpose()
+    }
+
     /// A message made of `parts`.
     pub(super) fn message(&self, parts: Vec<(&str, Part<'_>)>) -> Result<Vec<u8>, String> {
         let mut writer = self.writer();
-        let id = self.id.as_ref().map(|id| writer.nested(|nested| nested.value(id))).transpose()?;
+        let id = self.written_id()?;
         let mut parts: Vec<(&str, Part<'_>)> = parts.into_iter().collect();
         parts.extend(id.as_deref().map(|id| ("id", Part::Written(id))));
         parts.sort_by(|(a, _), (b, _)| self.order(a, b));
         let size = |part: &Part<'_>| match part {
-            Part::Rows(_, bytes) | Part::Written(bytes) => bytes.len(),
+            Part::Written(bytes) => bytes.len(),
             Part::Text(text) => text.len(),
             _ => 0,
         };
@@ -85,18 +116,7 @@ impl Carrier {
         writer.open_map(parts.len());
         for (at, (name, part)) in parts.iter().enumerate() {
             writer.key(name, at == 0);
-            match part {
-                Part::Null => writer.null(),
-                Part::Bool(value) => writer.bool(*value),
-                Part::Number(value) => writer.unsigned(*value),
-                Part::Text(text) => writer.text(text),
-                Part::Written(bytes) => writer.bytes.extend_from_slice(bytes),
-                Part::Rows(count, bytes) => {
-                    writer.open_array(*count);
-                    writer.bytes.extend_from_slice(bytes);
-                    writer.close_array();
-                }
-            }
+            writer.part(part);
         }
         writer.close_map();
         self.seal(writer.bytes)
@@ -189,10 +209,14 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    fn nested(&self, write: impl FnOnce(&mut Writer) -> Result<(), String>) -> Result<Vec<u8>, String> {
-        let mut writer = Writer { form: self.form, bytes: Vec::new() };
-        write(&mut writer)?;
-        Ok(writer.bytes)
+    fn part(&mut self, part: &Part<'_>) {
+        match part {
+            Part::Null => self.null(),
+            Part::Bool(value) => self.bool(*value),
+            Part::Number(value) => self.unsigned(*value),
+            Part::Text(text) => self.text(text),
+            Part::Written(bytes) => self.bytes.extend_from_slice(bytes),
+        }
     }
 
     fn cbor(&self) -> bool {
@@ -278,6 +302,15 @@ impl Writer {
         } else {
             self.json_of(text);
         }
+    }
+
+    /// `time` as RFC 3339 text, as `to_rfc3339` gives it.
+    fn time(&mut self, time: &DateTime<Utc>) {
+        let mut text = [0; 48];
+        let mut left = &mut text[..];
+        write!(left, "{:?}+00:00", time.naive_utc()).expect("a time is shorter");
+        let left = left.len();
+        self.text(str::from_utf8(&text[..text.len() - left]).expect("digits and signs"));
     }
 
     fn base64(&mut self, bytes: &[u8]) {
@@ -376,7 +409,7 @@ impl Writer {
             Field::Bool(value) => self.bool(*value),
             Field::Int(value) => self.signed(*value),
             Field::Time(micros) => match Timestamp(*micros).to_datetime() {
-                Some(time) => self.text(&time.to_rfc3339()),
+                Some(time) => self.time(&time),
                 None => self.null(),
             },
             Field::Text(text) => self.text(text),
@@ -530,15 +563,105 @@ pub(super) fn plain_text(field: &Field<'_>) -> Result<Box<str>, String> {
     String::from_utf8(writer.bytes).map(String::into_boxed_str).map_err(|error| error.to_string())
 }
 
-/// The rows of one message, written as they are read.
+/// The most bytes that cost less to copy than to send apart.
+const SMALL: usize = 8 * 1024;
+
+/// The rows after which a message is given room for the rest.
+const ROOM_AFTER: usize = 16;
+
+/// The rows of one message, written as they are read, in the buffer they are sent from.
 pub(super) struct Batch {
     rows: Writer,
     count: usize,
+    /// How many rows there are to write at most, where that is known.
+    left: usize,
+}
+
+/// A message of rows, written but for what comes before them, which names the request it answers. A
+/// copy shares what is written.
+#[derive(Debug, Clone)]
+pub(super) struct Written {
+    /// How many rows it has.
+    pub count: usize,
+    said: RowsSaid,
+    /// The rows and what follows them.
+    rest: Bytes,
+}
+
+/// Written rows, claimed once however many are being sent them.
+struct Claimed {
+    bytes: Vec<u8>,
+    _held: Claim,
+}
+
+impl AsRef<[u8]> for Claimed {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// What a message of rows says beside them.
+#[derive(Debug, Clone)]
+pub(super) struct RowsSaid {
+    pub sequence: u64,
+    pub partial: bool,
+    /// Where the next page starts.
+    pub cursor: Option<String>,
+}
+
+impl RowsSaid {
+    /// Each part of the message but its request's id, in the order `carrier` writes them, `rows` none.
+    fn parts(&self, carrier: &Carrier) -> [(&'static str, Option<Part<'_>>); 5] {
+        let mut parts = [
+            ("type", Some(Part::Text("rows"))),
+            ("rows", None),
+            ("sequence", Some(Part::Number(self.sequence))),
+            ("partial", Some(Part::Bool(self.partial))),
+            ("cursor", Some(self.cursor.as_deref().map_or(Part::Null, Part::Text))),
+        ];
+        parts.sort_by(|(a, _), (b, _)| carrier.order(a, b));
+        parts
+    }
+}
+
+impl Written {
+    /// The message as it answers `carrier`'s request.
+    pub(super) fn sent(self, carrier: &Carrier) -> Result<Sent, String> {
+        let Self { count, said, rest } = self;
+        let mut writer = carrier.writer();
+        let mut id = carrier.written_id()?;
+        let parts = said.parts(carrier);
+        writer.open_map(parts.len() + usize::from(id.is_some()));
+        let mut first = true;
+        for (name, part) in &parts {
+            // In either order it comes before the rows.
+            if carrier.order("id", name).is_lt() {
+                if let Some(id) = id.take() {
+                    writer.key("id", std::mem::take(&mut first));
+                    writer.part(&Part::Written(&id));
+                }
+            }
+            writer.key(name, std::mem::take(&mut first));
+            match part {
+                Some(part) => writer.part(part),
+                None => {
+                    writer.open_array(count);
+                    break;
+                }
+            }
+        }
+        let head = writer.bytes;
+        if carrier.encoding == Encoding::Cbor && head.len() + rest.len() > LIMITS.max_message {
+            flotilla_cbor::check(&[&head[..], &rest].concat(), &LIMITS).map_err(|error| error.to_string())?;
+        }
+        Ok(Sent { head, rest, opening: true })
+    }
 }
 
 impl Batch {
-    pub(super) fn new(carrier: &Carrier) -> Self {
-        Self { rows: carrier.writer(), count: 0 }
+    /// A message of some of `left` rows, where it is known how many there are: 0 where it is not.
+    pub(super) fn new(carrier: &Carrier, left: usize) -> Self {
+        Self { rows: carrier.writer(), count: 0, left }
     }
 
     /// Adds `row`, or leaves it, answering false, where the message is full without it.
@@ -551,18 +674,34 @@ impl Batch {
             return Ok(false);
         }
         self.count += 1;
+        if self.count == ROOM_AFTER && self.left > ROOM_AFTER {
+            // The rest are taken to be about as long: what is written is not moved as it grows.
+            let whole = self.rows.bytes.len() / ROOM_AFTER * self.left;
+            let room = (whole + whole / 8).min(BATCH + BATCH / 64);
+            self.rows.bytes.reserve_exact(room.saturating_sub(self.rows.bytes.len()));
+        }
         Ok(true)
     }
 
-    pub(super) fn message(&self, carrier: &Carrier, sequence: u64, partial: bool, cursor: Option<&str>) -> Result<Sent, Failure> {
-        let parts = vec![
-            ("type", Part::Text("rows")),
-            ("rows", Part::Rows(self.count, &self.rows.bytes)),
-            ("sequence", Part::Number(sequence)),
-            ("partial", Part::Bool(partial)),
-            ("cursor", cursor.map_or(Part::Null, Part::Text)),
-        ];
-        Ok(Sent { bytes: carrier.message(parts)?, opening: true })
+    /// The message, which says `said` beside its rows.
+    pub(super) fn end(self, carrier: &Carrier, said: RowsSaid) -> Written {
+        let Self { rows: mut writer, count, .. } = self;
+        writer.close_array();
+        for (name, part) in said.parts(carrier).iter().skip_while(|(_, part)| part.is_some()).skip(1) {
+            writer.key(name, false);
+            writer.part(part.as_ref().expect("the rows come once"));
+        }
+        writer.close_map();
+        let mut bytes = writer.bytes;
+        if carrier.encoding == Encoding::Json && carrier.lines {
+            bytes.push(b'\n');
+        }
+        // It may wait long for a slow client.
+        if bytes.capacity() - bytes.len() > bytes.len() / 4 {
+            bytes.shrink_to_fit();
+        }
+        let held = table_bytes(bytes.capacity());
+        Written { count, said, rest: Bytes::from_owner(Claimed { bytes, _held: held }) }
     }
 }
 
@@ -603,6 +742,20 @@ mod tests {
                 writer.field(&field).expect("written");
                 assert_eq!(writer.bytes, expected, "{encoding:?} of {value}: {}", String::from_utf8_lossy(&writer.bytes));
             }
+        }
+    }
+
+    // Behaviour (#6231): a time written in place is the text `to_rfc3339` gives, whatever its year and
+    // however much of a second it has.
+    #[hegel::test]
+    fn times_are_written_as_rfc_3339(tc: TestCase) {
+        let unit = tc.draw(gs::sampled_from(vec![1, 1_000, 1_000_000, 86_400_000_000]));
+        let time = Timestamp(tc.draw(gs::integers::<i64>()) / unit * unit);
+        let Some(text) = time.to_datetime().map(|time| time.to_rfc3339()) else { return };
+        for encoding in [Encoding::Json, Encoding::Cbor] {
+            let mut writer = Carrier { encoding, id: None, lines: false }.writer();
+            writer.field(&Field::Time(time.0)).expect("written");
+            assert_eq!(writer.bytes, encoding.encode(&json!(text)).expect("encoded"));
         }
     }
 

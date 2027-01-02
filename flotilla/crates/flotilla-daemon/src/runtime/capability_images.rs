@@ -112,7 +112,7 @@ impl CapabilityImages {
         match build.map(|build| build.reading) {
             Some(LifecycleReading::Ready { identity }) => Ok((planned.name, identity)),
             // It is not tried again here: an operator's retry builds it.
-            Some(LifecycleReading::GaveUp { cause } | LifecycleReading::Failed { reason: cause }) => {
+            Some(LifecycleReading::GaveUp { cause, .. } | LifecycleReading::Failed { reason: cause }) => {
                 Err(unknown(format!("the image to look for it in did not build: {cause}")))
             }
             _ => {

@@ -4127,7 +4127,7 @@ mod tests {
                 // The checkout's own reading: given up with the cause, realised, or still being
                 // made; deleted (5) it is held no more.
                 let checkout = match op {
-                    2 => Some(LifecycleReading::GaveUp { cause: cause.clone() }),
+                    2 => Some(LifecycleReading::GaveUp { cause: cause.clone(), may_pass: false }),
                     3 | 6 => Some(LifecycleReading::Ready { identity: "/work/ops".into() }),
                     5 => None,
                     _ => Some(LifecycleReading::InProgress),
@@ -4135,7 +4135,7 @@ mod tests {
                 reads.set(crate::ports::ProvisioningKind::Checkout, "checkout-a", checkout);
                 let reading = match op {
                     1 | 6 => Some(LifecycleReading::Retrying { failures: 1, next: flotilla_store_testkit::fixed_now(), cause }),
-                    2 => Some(LifecycleReading::GaveUp { cause }),
+                    2 => Some(LifecycleReading::GaveUp { cause, may_pass: false }),
                     3 => Some(LifecycleReading::Ready { identity: "/work/ops".into() }),
                     4 => None,
                     _ => Some(LifecycleReading::InProgress),
@@ -4427,7 +4427,7 @@ mod tests {
 
         assert!(checkout(None).1.is_empty(), "nothing held: no checkout blocks");
         assert_eq!(
-            checkout(Some(LifecycleReading::GaveUp { cause: "branch conflicts".into() })),
+            checkout(Some(LifecycleReading::GaveUp { cause: "branch conflicts".into(), may_pass: false })),
             (ReadinessState::Failed, blocker("branch conflicts"))
         );
         let (state, blockers) = checkout(Some(LifecycleReading::Retrying {
@@ -4462,7 +4462,11 @@ mod tests {
         let reads = Arc::new(ScriptedReadings::default());
         let (mut aggregator, reference, convoy) = engine_readiness_fixture(false, true, reads.clone()).await;
         reads.set(ProvisioningKind::Checkout, "checkout-a", Some(LifecycleReading::InProgress));
-        reads.set(ProvisioningKind::Clone, "ops-clone", Some(LifecycleReading::GaveUp { cause: "repository not found".into() }));
+        reads.set(
+            ProvisioningKind::Clone,
+            "ops-clone",
+            Some(LifecycleReading::GaveUp { cause: "repository not found".into(), may_pass: false }),
+        );
         let (state, blockers) = readiness_blockers(&mut aggregator, &reference, &convoy);
         assert_eq!(state, ReadinessState::Failed);
         assert_eq!(
@@ -4703,10 +4707,16 @@ mod tests {
                 "failed (no reason recorded)",
             ),
             (LifecycleReading::Failed { reason: "失敗".into() }, VesselPhase::Failed, None, ReadinessState::Failed, "失敗"),
-            (LifecycleReading::GaveUp { cause: "refused".into() }, VesselPhase::Failed, None, ReadinessState::Failed, "refused"),
+            (
+                LifecycleReading::GaveUp { cause: "refused".into(), may_pass: false },
+                VesselPhase::Failed,
+                None,
+                ReadinessState::Failed,
+                "refused",
+            ),
             // Its tries spent and no give-up written yet: a restart between the two leaves it so.
             (
-                LifecycleReading::Exhausted { cause: "provider refused".into() },
+                LifecycleReading::Exhausted { cause: "provider refused".into(), may_pass: false },
                 VesselPhase::Failed,
                 None,
                 ReadinessState::Failed,

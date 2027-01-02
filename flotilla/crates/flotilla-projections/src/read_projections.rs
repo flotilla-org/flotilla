@@ -336,7 +336,8 @@ impl ReadProjections<'_> {
         launches: &[flotilla_resources::vessel_records::VesselRecord],
     ) -> Result<BTreeMap<String, String>, String> {
         use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, WaitingWork};
-        let mut told = flotilla_resources::vessel_records::room_waits(self.lifecycles, convoy, launches)?;
+        let mut told = flotilla_resources::relaunches::trying_again(self.lifecycles, convoy, launches)?;
+        told.extend(flotilla_resources::vessel_records::room_waits(self.lifecycles, convoy, launches)?);
         let waiting = WaitingWork::of(convoy, launches);
         if waiting.is_empty() {
             return Ok(told);

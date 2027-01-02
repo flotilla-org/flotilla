@@ -829,14 +829,15 @@ impl Rename {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaceSeat(pub SeatName);
 
-/// Why a standing convoy's crew is relaunched in place (#4957).
+/// Why a convoy's crew is relaunched in place (#4957).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RelaunchCause {
     /// An operator rolled the convoy onto its declared configuration.
     Roll,
     /// Its last launch failed, and the standing role's backoff has passed.
     Failure,
-    /// A person released the role's hold, or forced it on.
+    /// A person released the role's hold, or forced it on; or whoever supervises a crew that lost
+    /// every vessel it may had it tried again.
     Resume,
 }
 
@@ -856,12 +857,12 @@ pub struct Configuration {
     pub branches: Vec<HeldBranch>,
 }
 
-/// A standing convoy's crew relaunched inside the convoy (#4957): each seat's next vessel is
+/// A convoy's crew relaunched inside the convoy (#4957): each seat's next vessel is
 /// requested in place of its current one (its `replacements` counts the relaunches), and a Fail
 /// verdict on it is cleared, since the next occupant has not failed. A roll carries the
 /// configuration it applies. Like [`ReplaceSeat`] it has no actor authority: the standing role's
-/// controller submits it, and its strike run, backoff and hold are the bound, so no replacement
-/// limit applies.
+/// controller submits it, and its strike run, backoff and hold are the bound, or a resume does, each
+/// asked for by whoever supervises the crew; so no replacement limit applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relaunch {
     pub seats: Vec<SeatName>,

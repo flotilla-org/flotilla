@@ -182,7 +182,8 @@ impl ConvoyWorks for HeldWorks {
             standing,
             works: vec!["work".into()],
             needing,
-            relaunches: None,
+            relaunches: Default::default(),
+            kept: false,
         }))
     }
 

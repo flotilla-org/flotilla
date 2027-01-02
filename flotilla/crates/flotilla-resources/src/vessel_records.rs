@@ -681,12 +681,12 @@ mod tests {
         for (reading, phase) in [
             (LifecycleReading::InProgress, VesselPhase::Provisioning),
             (LifecycleReading::Retrying { failures: 1, next: at(0), cause: "c".into() }, VesselPhase::Provisioning),
-            (LifecycleReading::Exhausted { cause: "c".into() }, VesselPhase::Failed),
+            (LifecycleReading::Exhausted { cause: "c".into(), may_pass: false }, VesselPhase::Failed),
             (LifecycleReading::Ready { identity: "env".into() }, VesselPhase::Ready),
             (LifecycleReading::Lost { reason: None }, VesselPhase::Lost),
             (LifecycleReading::Released, VesselPhase::Released),
             (LifecycleReading::Failed { reason: "boom".into() }, VesselPhase::Failed),
-            (LifecycleReading::GaveUp { cause: "host gone".into() }, VesselPhase::Failed),
+            (LifecycleReading::GaveUp { cause: "host gone".into(), may_pass: false }, VesselPhase::Failed),
         ] {
             assert_eq!(record("kiwi", reading.clone()).phase(), phase, "{reading:?}");
         }

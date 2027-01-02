@@ -38,7 +38,7 @@ async fn across<T>(call: impl std::future::Future<Output = T>) -> T {
 /// Drydock's error, as flotilla tells its kinds apart.
 pub fn api_error(error: drydock::client::Error) -> ApiError {
     use drydock::client::Error;
-    use drydock_protocol::ProtocolError;
+    use drydock_protocol::{ProtocolError, Readiness};
     match error {
         Error::Protocol(error) => {
             let (kind, reason) = match &error {
@@ -53,6 +53,11 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
                 _ => (ProtocolErrorKind::Other, String::new()),
             };
             ApiError::Protocol { kind, reason, description: error.to_string() }
+        }
+        // What keeps it may pass without anyone's doing: its engine does not answer, say.
+        Error::NotReady(Readiness::Unknown { .. } | Readiness::ParentNotReady { .. })
+        | Error::ReadinessTimeout(Readiness::Unknown { .. } | Readiness::ParentNotReady { .. }) => {
+            ApiError::Protocol { kind: ProtocolErrorKind::Unavailable, reason: error.to_string(), description: error.to_string() }
         }
         Error::NotReady(readiness) => ApiError::NotReady(readiness.to_string()),
         Error::ReadinessTimeout(readiness) => ApiError::ReadinessTimeout(readiness.to_string()),
