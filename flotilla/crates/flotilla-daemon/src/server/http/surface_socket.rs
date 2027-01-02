@@ -48,7 +48,8 @@ pub(super) struct Socket<S = TokioIo<Upgraded>> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     pub(super) async fn new(stream: S) -> Self {
-        let config = WebSocketConfig::default().read_buffer_size(READ).max_frame_size(Some(FRAME_LIMIT)).max_message_size(Some(FRAME_LIMIT));
+        let config =
+            WebSocketConfig::default().read_buffer_size(READ).max_frame_size(Some(FRAME_LIMIT)).max_message_size(Some(FRAME_LIMIT));
         let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
         Self { socket, held: claim(READ, 0) }
     }
