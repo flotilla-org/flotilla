@@ -178,14 +178,15 @@ async fn a_crew_wakes_the_agent_that_started_it() {
     assert!(ended["text"].as_str().is_some_and(|text| text.contains("landed: report follows")), "{ended}");
 }
 
-// Behaviour (#6198): the daemon stops while the command waits and is away for some minutes. The
-// wait goes on once it is back, as the same session, and what it was told was read stays read. Away
+// Behaviour (#6198, #6205): the daemon stops while the command waits and is away for some minutes. The
+// wait goes on once it is back, as the same session though nothing else holds it, so a message sent to
+// the address it had ends the wait, and what it was told was read stays read. Away
 // when the timeout ends, it is a failure: whether there is news is not known.
 #[tokio::test(start_paused = true)]
 async fn a_wait_goes_on_over_a_restart_of_the_daemon() {
     let desk = Desk::start().await;
-    desk.start_crew("supervisor").await;
     let (daemon, agent) = (desk.endpoint(), agent());
+    assert!(matches!(wait(&daemon, &agent, &[], Some(Duration::ZERO)).await, Ok(Waited::NoNews(_))));
     let session = desk.session().await;
     let read = [desk.send("Before.").await];
     let restart = async {
@@ -195,7 +196,7 @@ async fn a_wait_goes_on_over_a_restart_of_the_daemon() {
         let stopped = daemon.stop().await;
         tokio::time::sleep(Duration::from_secs(300)).await;
         let desk = Desk { daemon: stopped.start().await, home };
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_secs(20 * 60)).await;
         assert_eq!(desk.session().await, session, "the same session");
         desk.send("After.").await;
         desk
