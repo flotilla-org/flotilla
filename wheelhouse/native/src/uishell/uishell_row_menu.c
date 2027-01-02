@@ -76,7 +76,7 @@ internal void
 uishell_row_menu_align(UIShell_RowMenu *m, F32 width)
 {
   UI_Box *more = ui_box_from_key(m->more);
-  if(!ui_key_match(m->more, ui_key_zero()) && !ui_box_is_nil(more)) { ui_state->ctx_menu_anchor_off.x = floor_f32(dim_2f32(more->rect).x - width); }
+  if(!ui_key_match(m->more, ui_key_zero()) && !ui_box_is_nil(more)) { ui_state->menus[0].anchor_off.x = floor_f32(dim_2f32(more->rect).x - width); }
 }
 
 internal void

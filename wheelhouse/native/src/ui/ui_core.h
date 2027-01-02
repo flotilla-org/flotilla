@@ -751,6 +751,28 @@ struct UI_HoverCardMask
   Rng2F32 rect;
 };
 
+// A menu that is open, or opening. What `next_` names takes effect in the next
+// build, so a build sees one set of menus from start to end.
+#define UI_MENU_LEVELS 8
+typedef struct UI_Menu UI_Menu;
+struct UI_Menu
+{
+  UI_Key key, next_key;
+  UI_Key anchor_key, next_anchor_key;
+  UI_Box *root;
+  Vec2F32 anchor_last_pos;
+  Vec2F32 anchor_off;
+  B32 anchor_above;
+  B32 open, next_open;
+  B32 changed;      // opened by this build
+  B32 opening;      // its first build is to come
+  B32 touched;      // this build has content for it
+  B32 select_first; // opened by a key, which goes on to its first item
+  B32 leftward;     // a menu beside its item, on the left of it
+  UI_Key revealed_key;
+  F32 open_t;
+};
+
 // Part of the UI that draws in a popup window of its own.
 // Parts with the same group share one popup. `rect` is the part's extent in
 // window coordinates; empty takes the box's laid-out rect.
@@ -837,11 +859,9 @@ struct UI_State
   //- rjf: build phase output
   UI_Box *root;
   UI_Box *tooltip_root;
-  UI_Box *ctx_menu_root;
   UI_Key default_nav_root_key;
   U64 build_box_count;
   U64 last_build_box_count;
-  B32 ctx_menu_touched_this_frame;
   B32 is_animating;
   
   //- rjf: build parameters
@@ -889,15 +909,16 @@ struct UI_State
   F32 tooltip_open_t;
   B32 tooltip_open;
   
-  //- rjf: context menu state
-  UI_Key ctx_menu_anchor_key;
-  UI_Key next_ctx_menu_anchor_key;
-  Vec2F32 ctx_menu_anchor_box_last_pos;
-  Vec2F32 ctx_menu_anchor_off;
-  B32 ctx_menu_anchor_above;
-  B32 ctx_menu_open;
-  B32 next_ctx_menu_open;
-  Rng2F32 ctx_menu_bounds; // where the menu may go; the window when empty
+  // The open menus: each opened from an item of the one before it.
+  UI_Menu menus[UI_MENU_LEVELS];
+  Rng2F32 menu_bounds; // where menus may go; the window when empty
+  // The pointer chooses in a menu only once it has moved since a key did.
+  Vec2F32 menu_pointer;
+  B32 menu_pointer_leads;
+  // On its way from a menu's item to the menu beside it, over other items.
+  B32 menu_crossing;
+  Vec2F32 menu_crossing_from;
+  F32 menu_crossing_idle_s;
   // Where tooltips and other popups may go (the window when
   // empty), and this build's popup parts.
   Rng2F32 tooltip_bounds;
@@ -910,9 +931,6 @@ struct UI_State
   } popup_offsets[8];
   U64 popup_offset_count;
   UI_PopupPart *first_popup_part;
-  F32 ctx_menu_open_t;
-  UI_Key ctx_menu_key;
-  B32 ctx_menu_changed;
   
   //- rjf: build phase stacks
   UI_DeclStackNils;
@@ -1080,6 +1098,23 @@ internal void              ui_tooltip_end(void);
 internal void              ui_ctx_menu_open(UI_Key key, UI_Key anchor_box_key, Vec2F32 anchor_off);
 internal void              ui_ctx_menu_open_above(UI_Key key, UI_Key anchor_box_key);
 internal void              ui_ctx_menu_close(void);
+internal UI_Signal         ui_submenu(UI_Signal item, UI_Key key, B32 choose);
+internal B32               ui_menus_unsettled(UI_State *state);
+internal S32               ui_menu_top(UI_State *state);
+internal void              ui_menus_close_from(U32 level);
+internal B32               ui_menu_arrow(S32 direction);
+internal B32               ui_menu_opened_from(UI_Key key);
+internal UI_Box *          ui_menu_first_item(UI_Box *root);
+internal Rng2F32           ui_menu_bounds(void);
+internal void              ui_menu_fit(UI_Menu *menu, Vec2F32 limit);
+internal void              ui_menu_stick(UI_Menu *menu, Rng2F32 bounds);
+internal void              ui_menu_reveal(UI_Menu *menu);
+internal void              ui_menus_track_pointer(void);
+internal void              ui_menus_follow_pointer(void);
+internal UI_Menu *         ui_menu_from_key(UI_State *state, UI_Key key);
+internal S32               ui_menu_level_from_box(UI_Box *box);
+internal B32               ui_box_is_menu(UI_State *state, UI_Box *box);
+internal B32               ui_menu_contains(UI_State *state, S32 above_level, Vec2F32 pos);
 internal B32               ui_begin_ctx_menu(UI_Key key);
 internal void              ui_end_ctx_menu(void);
 internal B32               ui_ctx_menu_is_open(UI_Key key);

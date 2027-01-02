@@ -714,14 +714,6 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
 }
 
 internal UI_Signal
-rd_menu_bar_button(String8 string)
-{
-  UI_Box *box = ui_build_box_from_string(UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects, string);
-  UI_Signal sig = ui_signal_from_box(box);
-  return sig;
-}
-
-internal UI_Signal
 rd_cmd_spec_button(String8 name)
 {
   ui_set_next_child_layout_axis(Axis2_X);
@@ -765,6 +757,26 @@ rd_cmd_spec_button(String8 name)
   }
   UI_Signal sig = ui_signal_from_box(box);
   return sig;
+}
+
+// What rd_cmd_spec_button lays out, with a gap before the shortcuts.
+internal F32
+rd_cmd_spec_button_width(String8 name)
+{
+  Temp scratch = scratch_begin(0, 0);
+  FNT_Tag font = ui_top_font();
+  F32 em = ui_top_font_size(), padding = 2*ui_top_text_padding();
+  F32 width = em*3.f + fnt_dim_from_tag_size_string(font, em, 0, 0, rd_display_from_code_name(name)).x + 10.f + padding;
+  if(rd_icon_kind_from_code_name(name) != RD_IconKind_Null) { width += em*2.f; }
+  CFG_KeyMapNodePtrList nodes = cfg_key_map_node_ptr_list_from_name(scratch.arena, rd_state->key_map, name);
+  for(CFG_KeyMapNodePtr *n = nodes.first; n != 0; n = n->next)
+  {
+    CFG_Binding binding = n->v->binding;
+    String8 keys = binding.key ? wm_string_from_modifiers_key(scratch.arena, binding.modifiers, binding.key) : str8_lit("- no binding -");
+    width += em*2.f + padding + fnt_dim_from_tag_size_string(font, em*0.95f, 0, 0, keys).x;
+  }
+  scratch_end(scratch);
+  return width;
 }
 
 internal void

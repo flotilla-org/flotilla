@@ -443,9 +443,9 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         {
           menu_open = ui_any_ctx_menu_is_open();
           UI_Box *first = &ui_nil_box;
-          for(UI_Box *b = test->ctx_menu_root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->ctx_menu_root).next)
+          for(UI_Box *b = test->menus[0].root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->menus[0].root).next)
           {
-            if(!(b->flags & UI_BoxFlag_Clickable) || b == test->ctx_menu_root) { continue; }
+            if(!(b->flags & UI_BoxFlag_Clickable) || b == test->menus[0].root) { continue; }
             String8 shown = ui_box_display_string(b);
             if(ui_box_is_nil(first)) { first = b; }
             if(str8_match(shown, label, 0)) { item = center_2f32(b->rect); }
@@ -499,8 +499,8 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         if(frame == 5)
         {
           UI_Box *first = &ui_nil_box;
-          for(UI_Box *b = test->ctx_menu_root; !ui_box_is_nil(b) && ui_box_is_nil(first); b = ui_box_rec_df_pre(b, test->ctx_menu_root).next)
-          { if(b->flags & UI_BoxFlag_Clickable && ui_box_display_string(b).size && b != test->ctx_menu_root) { first = b; } }
+          for(UI_Box *b = test->menus[0].root; !ui_box_is_nil(b) && ui_box_is_nil(first); b = ui_box_rec_df_pre(b, test->menus[0].root).next)
+          { if(b->flags & UI_BoxFlag_Clickable && ui_box_display_string(b).size && b != test->menus[0].root) { first = b; } }
           leads = str8_match(ui_box_display_string(first), str8_lit("New workspace"), 0);
           if(leads) { item = center_2f32(first->rect); }
         }

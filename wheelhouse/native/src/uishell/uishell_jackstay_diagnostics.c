@@ -430,7 +430,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     UI_Event enter=ws->ui_events.first->v;
     ws->ui_events=(UI_EventList){0};
     uishell_jackstay_input_test_frame(ws,&v,enter);
-    JSInputCheck(!test->next_ctx_menu_open);
+    JSInputCheck(!test->menus[0].next_open);
     JSInputCheck(ui_key_match(root->default_nav_focus_next_active_key,ui_key_zero()));
     if(producer)
     {

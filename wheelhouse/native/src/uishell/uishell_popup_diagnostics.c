@@ -136,7 +136,7 @@ uishell_popup_windows_diagnostics(void)
   // Click New Panel Right outside the window, left of its shortcut.
   UI_State *saved_ui = ui_state;
   ui_select_state(ws->ui);
-  UI_Box *label = uishell_popup_item_labelled(ui_state->ctx_menu_root, rd_display_from_code_name(str8_lit("new_panel_right")));
+  UI_Box *label = uishell_popup_item_labelled(ui_state->menus[0].root, rd_display_from_code_name(str8_lit("new_panel_right")));
   UI_Box *item = label->parent;
   F32 x1 = item->rect.x1;
   for(UI_Box *c = item->first; !ui_box_is_nil(c); c = c->next)
@@ -189,7 +189,7 @@ uishell_popup_windows_diagnostics(void)
   U64 slot = ArrayCount(ws->popups);
   for(U64 i = 0; i < 60 && slot >= ArrayCount(ws->popups); i++) { uishell_popup_frames(1); slot = uishell_popup_menu_slot(ws); }
   if(slot >= ArrayCount(ws->popups))
-  { fprintf(stderr, "FAIL popup windows: the panel menu shows in no popup (menu %s)\n", ws->ui->ctx_menu_open ? "open" : "closed"); return 0; }
+  { fprintf(stderr, "FAIL popup windows: the panel menu shows in no popup (menu %s)\n", ws->ui->menus[0].open ? "open" : "closed"); return 0; }
   NSWindow *popup = mac_wm_test_ns_window(ws->popups[slot].os);
   // Menus hide while another app is active; a launched diagnostic usually
   // isn't the active app, and the checks below need the popup on screen.
@@ -199,13 +199,13 @@ uishell_popup_windows_diagnostics(void)
   Rng2F32 actual = ws->popups[slot].actual_rect;
   B32 past = ws->popups[slot].shown && [popup isVisible] && actual.x1 > client.x1;
   fprintf(stderr, "%s popup windows: the panel menu shows in a visible popup reaching past the window's right edge (%.0f > %.0f%s%s)\n",
-          past ? "PASS" : "FAIL", actual.x1, client.x1, ws->ui->ctx_menu_open ? "" : "; the menu has closed",
+          past ? "PASS" : "FAIL", actual.x1, client.x1, ws->ui->menus[0].open ? "" : "; the menu has closed",
           [NSApp isActive] ? "" : "; Wheelhouse is not the active app");
   if(!past) { return 0; }
 
   UI_State *saved_ui = ui_state;
   ui_select_state(ws->ui);
-  Rng2F32 menu = ui_state->ctx_menu_root->rect;
+  Rng2F32 menu = ui_state->menus[0].root->rect;
   ui_select_state(saved_ui);
   Vec2F32 on_menu = center_2f32(menu);
   // Halfway into the shadow margin right of the menu: past the window's edge.

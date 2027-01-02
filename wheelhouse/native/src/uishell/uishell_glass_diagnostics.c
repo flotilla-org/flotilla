@@ -50,8 +50,8 @@ uishell_glass_draw(RD_WindowState *ws)
   UIShell_GlassDraw result = {0};
   UI_State *saved_ui = ui_state;
   ui_select_state(ws->ui);
-  UI_Box *menu = ui_state->ctx_menu_root;
-  if(!ui_box_is_nil(menu) && ui_state->ctx_menu_open && (menu->flags & UI_BoxFlag_DrawBackground))
+  UI_Box *menu = ui_state->menus[0].root;
+  if(!ui_box_is_nil(menu) && ui_state->menus[0].open && (menu->flags & UI_BoxFlag_DrawBackground))
   {
     Rng2F32 bg = r2f32p(menu->rect.x0 + menu->visual_margin.x, menu->rect.y0 + menu->visual_margin.y,
                         menu->rect.x1 - menu->visual_margin.x, menu->rect.y1 - menu->visual_margin.y);
