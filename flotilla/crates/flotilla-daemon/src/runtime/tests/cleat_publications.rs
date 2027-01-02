@@ -22,7 +22,6 @@ use flotilla_resources::{
 };
 use flotilla_schema::KindCode;
 use flotilla_test_support::TestSocketDir;
-use notify::{RecursiveMode, Watcher};
 use tender::daemon::{Daemon, Paths};
 use tender_types::{paths::binding_path, Availability, Fingerprint, PublicationId, Scope};
 use tokio::{
@@ -142,11 +141,11 @@ pub(super) async fn greeting(socket: &Path) -> Option<Vec<u8>> {
 /// Tender's runtime directory, where it keeps its Bindings; ten seconds bound the wait.
 pub(super) async fn greets(runtime: &Path, socket: &Path, expected: &[u8]) {
     let (changed, mut changes) = mpsc::unbounded_channel();
-    let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+    let mut watcher = rigging_watch::Watcher::new(move |_| {
         let _ = changed.send(());
     })
     .expect("watcher");
-    watcher.watch(runtime, RecursiveMode::Recursive).expect("watch Tender's runtime directory");
+    watcher.watch_below(runtime).expect("watch Tender's runtime directory");
     let mut last = None;
     let reached = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

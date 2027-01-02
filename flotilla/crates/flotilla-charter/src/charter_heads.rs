@@ -15,7 +15,7 @@ use std::{
 
 use flotilla_resources::{CharterSource, LOCAL_RETRY_BACKOFF};
 use flotilla_vcs::vcs::Vcs;
-use notify::{event::ModifyKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rigging_watch::{Told, Watcher};
 use tokio::sync::{broadcast, Notify};
 
 use crate::charter_store::{GitRevisionedTree, RevisionedTree, SOURCE_LIMITS};
@@ -83,7 +83,7 @@ struct PathWatch {
     /// Something happened that the watch may not see past: the path or a directory above or below
     /// it came, went or was replaced.
     outdated: Arc<AtomicBool>,
-    _watcher: RecommendedWatcher,
+    _watcher: Watcher,
 }
 
 #[derive(Default)]
@@ -261,18 +261,13 @@ impl PathWatch {
     /// being replaced, whether or not it is there now. Blocking.
     fn of(path: PathBuf, moved: broadcast::Sender<Head>, unwatched: Arc<Notify>) -> Result<Self, String> {
         let outdated = Arc::new(AtomicBool::new(false));
-        let watcher = notify::recommended_watcher({
+        let watcher = Watcher::new({
             let (path, outdated) = (path.clone(), Arc::clone(&outdated));
-            move |event: notify::Result<notify::Event>| {
-                let (changed, ends) = match &event {
-                    Ok(event) if !event.need_rescan() => (touches(&path, event), outdates(&path, event)),
-                    // What was missed is not known.
-                    _ => (true, true),
-                };
-                if !changed {
+            move |told| {
+                if !touches(&path, &told) {
                     return;
                 }
-                if ends {
+                if outdates(&path, &told) {
                     outdated.store(true, Ordering::SeqCst);
                     unwatched.notify_one();
                 }
@@ -282,14 +277,14 @@ impl PathWatch {
         let watched = watcher.and_then(|mut watcher| {
             let mut nearest = true;
             for above in path.ancestors().skip(1).filter(|above| above.is_dir()) {
-                let above = watcher.watch(above, RecursiveMode::NonRecursive);
+                let above = watcher.watch(above);
                 // The nearest tells of the path itself; one further up may be closed to this user.
                 if std::mem::take(&mut nearest) {
                     above?;
                 }
             }
             if path.exists() {
-                watcher.watch(&path, RecursiveMode::Recursive)?;
+                watcher.watch_below(&path)?;
             }
             Ok(watcher)
         });
@@ -298,20 +293,24 @@ impl PathWatch {
     }
 }
 
-/// Whether `event` may change what is read at `path`. Reading it does not, nor does Git's own
-/// record of a checkout below it.
-fn touches(path: &Path, event: &notify::Event) -> bool {
-    !matches!(event.kind, EventKind::Access(_))
-        && event.paths.iter().any(|changed| match changed.strip_prefix(path) {
-            Ok(below) => below.components().all(|part| part.as_os_str() != ".git"),
-            Err(_) => path.starts_with(changed) && !matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Data(_))),
-        })
+/// Whether `told` may change what is read at `path`. Git's own record of a checkout below it does not.
+fn touches(path: &Path, told: &Told) -> bool {
+    let below = |changed: &Path| changed.strip_prefix(path).is_ok_and(|below| below.components().all(|part| part.as_os_str() != ".git"));
+    match told {
+        Told::Name(changed) => below(changed) || path.starts_with(changed),
+        Told::Content(changed) => below(changed),
+        Told::Missed => true,
+    }
 }
 
-/// Whether a watch of `path` may not see past `event`: a directory made, removed or renamed.
-fn outdates(path: &Path, event: &notify::Event) -> bool {
-    !matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Data(_)))
-        && event.paths.iter().any(|changed| path.starts_with(changed) || changed.is_dir())
+/// Whether a watch of `path` may not see past `told`: a directory made, removed or renamed, or what
+/// was missed.
+fn outdates(path: &Path, told: &Told) -> bool {
+    match told {
+        Told::Name(changed) => path.starts_with(changed) || changed.is_dir(),
+        Told::Content(_) => false,
+        Told::Missed => true,
+    }
 }
 
 #[cfg(test)]

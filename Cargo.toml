@@ -487,6 +487,7 @@ rigging-verbs = {path = "rigging/crates/rigging-verbs"}
 rigging-verbs-codegen = {path = "rigging/crates/rigging-verbs-codegen"}
 rigging-verbs-derive = {path = "rigging/crates/rigging-verbs-derive"}
 rigging-verbs-serve = {path = "rigging/crates/rigging-verbs-serve"}
+rigging-watch = {path = "rigging/crates/rigging-watch"}
 ring = "0.17"
 rstest = "0.23"
 rusqlite = {version = "0.37", default-features = false}

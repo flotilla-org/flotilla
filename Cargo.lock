@@ -3191,7 +3191,7 @@ dependencies = [
  "flotilla-vcs",
  "hegeltest 0.49.2",
  "libc",
- "notify",
+ "rigging-watch",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -3250,12 +3250,12 @@ dependencies = [
  "hyper-util",
  "insta",
  "libc",
- "notify",
  "object 0.40.0",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
  "rigging-stream",
+ "rigging-watch",
  "rustc-demangle",
  "serde",
  "serde_json",
@@ -3586,11 +3586,11 @@ dependencies = [
  "hex",
  "http",
  "jsonwebtoken",
- "notify",
  "reqwest 0.13.5",
  "rigging-alloc",
  "rigging-relay-protocol",
  "rigging-tls",
+ "rigging-watch",
  "serde",
  "serde_json",
  "sha2",
@@ -3794,7 +3794,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "notify",
  "object_store",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -3816,6 +3815,7 @@ dependencies = [
  "rigging-stream",
  "rigging-tls",
  "rigging-verbs",
+ "rigging-watch",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4263,12 +4263,12 @@ dependencies = [
  "hegeltest 0.49.2",
  "http",
  "libc",
- "notify",
  "reqwest 0.13.5",
  "rigging-http-serve",
  "rigging-pinned-file",
  "rigging-stream",
  "rigging-tls",
+ "rigging-watch",
  "rustix",
  "serde",
  "serde_json",
@@ -9038,10 +9038,10 @@ dependencies = [
  "bytemuck",
  "glam",
  "log",
- "notify",
  "png 0.18.1",
  "prism-core",
  "rigging-alloc",
+ "rigging-watch",
  "wgpu",
 ]
 
@@ -10087,6 +10087,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "tempfile",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11040,11 +11048,11 @@ dependencies = [
  "async-trait",
  "http",
  "js-sys",
- "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
  "rigging-stream",
+ "rigging-watch",
  "serde",
  "serde_json",
  "tender-protocol",

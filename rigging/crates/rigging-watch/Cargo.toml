@@ -1,0 +1,17 @@
+[package]
+name = "rigging-watch"
+version = "0.1.0"
+publish = false
+description = "Tells of changes to the files and directories it is asked to watch, and holds open nothing else"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+notify = {workspace = true, features = ["macos_kqueue"]}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"
