@@ -224,6 +224,7 @@ impl ConvoyPolicy {
         self.running += 1;
         let (reconciler, reads, owned) = (Arc::clone(&self.reconciler), Arc::clone(&self.reads), name.to_owned());
         let cause = self.causes.remove(name).unwrap_or("unknown");
+        debug!(convoy = name, cause, "the Convoy controller passes");
         let span = info_span!("engine_controller.pass", kind = "Convoy", name, cause);
         runner.spawn(
             name,
@@ -305,13 +306,22 @@ impl Policy for ConvoyPolicy {
     }
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
-        homed_here(identity, home)
+        let own = homed_here(identity, home);
+        if let Some(own) = &own {
+            debug!(convoy = %own, "a convoy's own commit");
+        }
+        own
     }
 
     fn touches(&self, followed: &Followed) -> Vec<String> {
         match followed {
             Followed::Changed(identity) => match self.woken_by(identity) {
-                Ok(convoys) => convoys.into_iter().collect(),
+                Ok(convoys) => {
+                    if !convoys.is_empty() {
+                        debug!(kind = %identity.kind, record = %identity.name, woken = ?convoys, "a commit of what convoys read");
+                    }
+                    convoys.into_iter().collect()
+                }
                 Err(error) => {
                     warn!(record = %identity.name, %error, "a changed record's convoys could not be read; every convoy is passed");
                     self.unretired()
