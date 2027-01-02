@@ -132,7 +132,7 @@ roles its table gives its fields, as the list layout's does.
 | In the link | What it does |
 |---|---|
 | `rows=list`, `limit` | The first rows, each with its buttons, the likeliest last, under its text where they don't fit beside it. One that asks for something opens under its row |
-| `rows=cards` | A card for each row: its caption, parent, state, what it is sorted to the front for, and its change requests. All of them unless `limit` says |
+| `rows=cards` | A card for each row: its caption, parent, state, what it is sorted to the front for, and its change requests and issues. All of them unless `limit` says |
 | `title` | The heading. **Show all** beside it opens the whole table |
 | `empty` | The one line there is with no rows |
 | `opens` | The workspace template that **Show all** and choosing a row open. Without one, **Show all** opens the table, and a row what it is about |

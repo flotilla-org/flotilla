@@ -4208,7 +4208,7 @@ typedef struct {
   // What it is at the front for.
   const WheelhouseText *flags;
   size_t flags_len;
-  // The change requests of its subject.
+  // The change requests and issues of its subject.
   const WheelhouseText *related;
   size_t related_len;
   // What it offers, the likeliest last.
@@ -7475,9 +7475,9 @@ uint32_t wheelhouse_table_is_page(const WheelhouseTable *table);
 
 // What a page shows of a table that is part of one, in out, and returns
 // whether it is. Borrowed until the next wheelhouse_table_page on table.
-// provider (if not NULL) says what its subjects' change requests are. Read
-// each frame it is shown, after wheelhouse_table_frame: an idle one allocates
-// nothing.
+// provider (if not NULL) says what its subjects' change requests and issues
+// are. Read each frame it is shown, after wheelhouse_table_frame: an idle one
+// allocates nothing.
 uint32_t wheelhouse_table_page(WheelhouseTable *table,
                                const WheelhouseTablesProvider *provider,
                                WheelhouseTablePage *out);

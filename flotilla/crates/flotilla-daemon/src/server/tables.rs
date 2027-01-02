@@ -18,6 +18,8 @@ mod resume_tests;
 mod row;
 mod shared_log;
 #[cfg(test)]
+mod started_tests;
+#[cfg(test)]
 pub(crate) mod summary_tests;
 #[cfg(test)]
 mod watch_tests;

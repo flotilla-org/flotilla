@@ -50,7 +50,7 @@ impl Table {
     }
     /// The table with the fields its [`Described::NamedByAddress`], [`Described::Joined`] and
     /// [`Described::Computed`] marks add to a read, after its own columns; none of them is stored
-    /// in it.
+    /// in it. An enum column has the value a [`Described::Started`] mark adds to it.
     pub fn with_read_fields(&self) -> Table {
         let mut table = self.clone();
         for mark in &self.described {
@@ -63,6 +63,11 @@ impl Table {
                 }
                 Described::Joined { columns, .. } => columns.iter().map(|(field, _)| *field).collect(),
                 Described::Computed { column, .. } => vec![column],
+                Described::Started { source, named, .. } => {
+                    let column = table.columns.iter_mut().find(|column| column.name == source).expect("a started row's source column");
+                    column.categories.push((named.to_owned(), named.to_owned()));
+                    continue;
+                }
                 _ => continue,
             };
             table.columns.extend(names.into_iter().map(|name| crate::ColumnDef::new(name, ColumnType::Text, true)));

@@ -177,7 +177,7 @@ fn forges_changed(
 }
 
 /// The forges as several homes' declarations resolve from `home`, by name.
-fn forges(read: &ViewRead, home: &str) -> Result<BTreeMap<String, flotilla_resources::ForgeSpec>, String> {
+pub fn forges(read: &ViewRead, home: &str) -> Result<BTreeMap<String, flotilla_resources::ForgeSpec>, String> {
     Ok(resolved_at::<ForgeDefinition>(read, home)?.into_iter().map(|(name, record)| (name, record.spec)).collect())
 }
 

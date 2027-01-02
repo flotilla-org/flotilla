@@ -22,7 +22,7 @@ pub struct PageRow {
     pub state: String,
     /// The headers of what it is sorted to the front for.
     pub flags: Vec<String>,
-    /// The change requests of its subject.
+    /// The change requests and issues of its subject.
     pub related: Vec<String>,
     /// The likeliest last; none on a card.
     pub buttons: Vec<PageButton>,

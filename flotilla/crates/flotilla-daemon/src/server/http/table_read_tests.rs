@@ -203,7 +203,8 @@ fn fill<K: Fixture>(values: Vec<Moved<K>>, store: &mut Store) {
 }
 
 // Behaviour (#4214): on every table of `K` and on its log, the served description declares each
-// enum column's values as its readable names, in code order; every cell is null (only in a column
+// enum column's values as its readable names, in code order, and after them the one a read adds
+// (`Described::Started`); every cell is null (only in a column
 // that is not required) or one of them, and is the name storage's own readable view gives that
 // row's code; a `where` on a name keeps exactly the rows carrying it, and a stored code that is no
 // name is refused as a `where` value.
@@ -218,7 +219,7 @@ fn enums_read_as_names<K: Fixture>() {
         for (stored, log) in tables {
             let read = rows(&router, &stored.name, None).await;
             let schema = json(&router, &format!("/tables/{}", stored.name)).await;
-            let natural = stored.with_natural_references();
+            let natural = if log { stored.with_natural_references() } else { stored.with_natural_references().with_read_fields() };
             let fields = fields(&stored, log);
             for field in schema["fields"].as_array().expect("fields") {
                 let Some(values) = field["constraints"]["enum"].as_array() else { continue };

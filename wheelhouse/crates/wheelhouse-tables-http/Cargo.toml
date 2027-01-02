@@ -34,5 +34,9 @@ tokio = {workspace = true, features = ["rt", "net", "io-util", "time", "sync", "
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 flotilla-daemon-testkit = {workspace = true}
 flotilla-dummy-fleet = {workspace = true}
+# The Forges it reads a convoy's issues from as the convoy starts.
+async-trait = {workspace = true}
+flotilla-fake-forge = {workspace = true}
 flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
 flotilla-resources = {workspace = true}

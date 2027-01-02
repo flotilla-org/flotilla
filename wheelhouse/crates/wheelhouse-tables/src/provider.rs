@@ -361,10 +361,10 @@ impl Provider {
     }
 
     /// What the subject that the one at `address` is under is called, and its
-    /// change requests by their numbers.
+    /// change requests and issues by their numbers.
     pub fn about(&self, kind: &str, address: &str) -> (Option<String>, Vec<String>) {
         let subject = Subject { kind: kind.to_owned(), address: address.to_owned() };
-        (self.subjects.parent_label(&subject), self.subjects.change_requests(&subject))
+        (self.subjects.parent_label(&subject), self.subjects.references(&subject))
     }
 
     /// Takes what came since the host last looked, opens the watches the

@@ -199,6 +199,12 @@ pub enum Described {
     /// A row whose boolean `column` is set is withdrawn: the kind keeps it as history, and a read
     /// never serves it.
     Withdrawn { column: &'static str },
+    /// On a convoy's links: the subjects it was started on are rows too, worked out as the table is
+    /// read from the frozen `document` its root row names, and stored nowhere else. Each has its
+    /// address in `subject`, `named` in the enum column `source`, which no stored row holds, and the
+    /// root's `version` as its own. Their places count down from -1, apart from those of stored
+    /// rows. One takes the place of a stored row of the same subject.
+    Started { document: &'static str, version: &'static str, subject: &'static str, source: &'static str, named: &'static str },
     /// On a kind's root table: a record whose `column` holds the state named `state` is retired.
     /// The kind keeps it, readable by name, but a listing serves neither its row nor the rows of
     /// the kind's other tables that belong to it.
