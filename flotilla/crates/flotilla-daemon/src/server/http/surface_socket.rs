@@ -27,6 +27,7 @@ use tokio_tungstenite::{
 };
 
 use super::surface::{FRAME_LIMIT, WRITE_LIMIT};
+use crate::server::tables::Sent;
 
 /// What is read at once. A larger client message has the buffer grow to hold it.
 const READ: usize = 4 << 10;
@@ -70,22 +71,23 @@ impl Socket {
 
     /// Sends one message as `encoding` wrote it, within [`WRITE_LIMIT`]. After a false, as
     /// [`control`](Self::control) gives one, part of it may be sent: nothing can follow it.
-    pub(super) async fn message(&mut self, encoding: Encoding, bytes: &[u8]) -> bool {
-        let sent = tokio::time::timeout(WRITE_LIMIT, write(&mut self.socket, encoding, bytes));
+    pub(super) async fn message(&mut self, encoding: Encoding, message: &Sent) -> bool {
+        let sent = tokio::time::timeout(WRITE_LIMIT, write(&mut self.socket, encoding, message));
         matches!(sent.await, Ok(Ok(())))
     }
 }
 
-async fn write(socket: &mut WebSocketStream<TokioIo<Upgraded>>, encoding: Encoding, bytes: &[u8]) -> Result<(), Error> {
+async fn write(socket: &mut WebSocketStream<TokioIo<Upgraded>>, encoding: Encoding, message: &Sent) -> Result<(), Error> {
+    let Sent { head, rest, .. } = message;
     let data = match encoding {
         Encoding::Cbor => Data::Binary,
         Encoding::Json => Data::Text,
     };
     let mut header = Vec::new();
-    FrameHeader { opcode: OpCode::Data(data), ..FrameHeader::default() }.format(bytes.len() as u64, &mut header)?;
+    FrameHeader { opcode: OpCode::Data(data), ..FrameHeader::default() }.format((head.len() + rest.len()) as u64, &mut header)?;
     // A pong the client was slow to take may be half written.
     socket.flush().await?;
     let stream = socket.get_mut();
-    stream.write_all_buf(&mut header.chain(bytes)).await?;
+    stream.write_all_buf(&mut header.chain(&head[..]).chain(&rest[..])).await?;
     Ok(stream.flush().await?)
 }

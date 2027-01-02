@@ -4,6 +4,7 @@
 //! What is written is what [`Encoding::encode`] writes of the same message, byte for byte: JSON maps
 //! are in key order and its integers beyond ±(2^53 − 1) tagged; CBOR is deterministic.
 use super::{
+    live::table_bytes,
     login::without_logins,
     row::{Cells, Field, Shape},
     Query,
@@ -13,6 +14,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use flotilla_protocol::table::Message;
 use flotilla_schema::Timestamp;
+use rigging_alloc::held::Claim;
 use rigging_http_wire::{Encoding, LIMITS};
 use serde_json::{Map, Value};
 use std::{borrow::Cow, cmp::Ordering, io::Write, ops::Range};
@@ -43,7 +45,7 @@ pub(crate) struct Sent {
 
 impl Sent {
     /// A message that no other shares a part of.
-    pub(super) fn whole(bytes: Vec<u8>, opening: bool) -> Self {
+    pub(crate) fn whole(bytes: Vec<u8>, opening: bool) -> Self {
         Self { head: bytes, rest: Bytes::new(), opening }
     }
 
@@ -578,6 +580,18 @@ pub(super) struct Written {
     rest: Bytes,
 }
 
+/// Written rows, claimed once however many are being sent them.
+struct Claimed {
+    bytes: Vec<u8>,
+    _held: Claim,
+}
+
+impl AsRef<[u8]> for Claimed {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// What a message of rows says beside them.
 #[derive(Debug, Clone)]
 pub(super) struct RowsSaid {
@@ -603,10 +617,6 @@ impl RowsSaid {
 }
 
 impl Written {
-    pub(super) fn len(&self) -> usize {
-        self.rest.len()
-    }
-
     /// The message as it answers `carrier`'s request.
     pub(super) fn sent(self, carrier: &Carrier) -> Result<Sent, String> {
         let Self { count, said, rest } = self;
@@ -682,7 +692,8 @@ impl Batch {
         if bytes.capacity() - bytes.len() > bytes.len() / 4 {
             bytes.shrink_to_fit();
         }
-        Written { count, said, rest: bytes.into() }
+        let held = table_bytes(bytes.capacity());
+        Written { count, said, rest: Bytes::from_owner(Claimed { bytes, _held: held }) }
     }
 }
 

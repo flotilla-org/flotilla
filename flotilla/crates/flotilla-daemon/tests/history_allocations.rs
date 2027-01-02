@@ -199,8 +199,8 @@ fn is(message: &str, kind: &str) -> bool {
     message.contains(&format!(r#""type":"{kind}""#))
 }
 
-async fn subscribe(socket: &mut Socket) {
-    let subscribe = json!({"type": "subscribe", "id": "log", "table": "message.log", "limit": ROWS});
+async fn subscribe(socket: &mut Socket, id: usize) {
+    let subscribe = json!({"type": "subscribe", "id": format!("log-{id}"), "table": "message.log", "limit": ROWS});
     client(socket.send(Frame::Text(subscribe.to_string().into()))).await.expect("send");
 }
 
@@ -246,8 +246,8 @@ fn a_log_is_read_without_allocating_for_each_row() {
                 sockets.push(served.socket().await);
             }
             let cost = cost(async {
-                for socket in &mut sockets {
-                    subscribe(socket).await;
+                for (id, socket) in sockets.iter_mut().enumerate() {
+                    subscribe(socket, id).await;
                 }
                 join_all(sockets.iter_mut().map(opened)).await.into_iter().sum()
             })

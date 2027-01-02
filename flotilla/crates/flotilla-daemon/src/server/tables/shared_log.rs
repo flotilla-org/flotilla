@@ -175,7 +175,6 @@ struct Messages {
     next: BTreeMap<u64, usize>,
     /// How many have subscribed.
     joined: u64,
-    claim: Option<Claim>,
 }
 
 impl Messages {
@@ -192,8 +191,6 @@ impl Messages {
             self.kept.pop_front();
             self.first += 1;
         }
-        let bytes = self.kept.iter().map(Written::len).sum();
-        self.claim.get_or_insert_with(|| table_bytes(0)).set(bytes);
     }
 }
 

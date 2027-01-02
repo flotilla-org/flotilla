@@ -226,14 +226,15 @@ enum Event {
 
 /// A message as it is written, and the room it takes among those of first answers.
 struct Queued {
-    bytes: Vec<u8>,
+    sent: Sent,
     _room: Option<OwnedSemaphorePermit>,
     _held: Claim,
 }
 
 impl Queued {
-    fn new(bytes: Vec<u8>, room: Option<OwnedSemaphorePermit>) -> Self {
-        Self { _held: claim(bytes.capacity(), 0), bytes, _room: room }
+    /// What others may be sent too claims its own bytes.
+    fn new(sent: Sent, room: Option<OwnedSemaphorePermit>) -> Self {
+        Self { _held: claim(sent.head.capacity(), 0), sent, _room: room }
     }
 }
 
@@ -256,7 +257,7 @@ struct Outbox {
 impl Outbox {
     /// Queues `message`; false once the connection is closing.
     fn send(&self, message: Value) -> bool {
-        encoded(self.encoding, &message).is_some_and(|bytes| self.push(bytes))
+        encoded(self.encoding, &message).is_some_and(|bytes| self.push(Sent::whole(bytes, false)))
     }
 
     /// Room for one message of a first answer; none once the connection is closing.
@@ -289,7 +290,7 @@ impl Outbox {
             opening = sent.opening;
             if !opening {
                 drop(room);
-                if !self.push(sent.bytes) {
+                if !self.push(sent) {
                     return false;
                 }
                 continue;
@@ -297,14 +298,14 @@ impl Outbox {
             if room.is_none() {
                 room = self.room().await;
             }
-            if self.queue.send(Queued::new(sent.bytes, room)).await.is_err() {
+            if self.queue.send(Queued::new(sent, room)).await.is_err() {
                 return false;
             }
         }
     }
 
-    fn push(&self, bytes: Vec<u8>) -> bool {
-        match self.queue.try_send(Queued::new(bytes, None)) {
+    fn push(&self, sent: Sent) -> bool {
+        match self.queue.try_send(Queued::new(sent, None)) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 let _ = self.overflow.try_send(());
@@ -378,7 +379,7 @@ impl Connection {
         let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut heard = Instant::now();
         let mut close = None;
-        if socket.message(self.encoding, &self.hello()).await {
+        if socket.message(self.encoding, &Sent::whole(self.hello(), false)).await {
             loop {
                 let event = tokio::select! {
                     biased;
@@ -417,7 +418,7 @@ impl Connection {
                         self.receive(&bytes, &outbox, &finished).await;
                     }
                     Event::Outbound(message) => {
-                        if !socket.message(self.encoding, &message.bytes).await {
+                        if !socket.message(self.encoding, &message.sent).await {
                             break;
                         }
                     }
