@@ -15,7 +15,7 @@ use rustls::{
         AlwaysResolvesClientRawPublicKeys, Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_key},
+    crypto::{CryptoProvider, WebPkiSupportedAlgorithms, ring, verify_tls13_signature_with_raw_key},
     pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime, alg_id},
     server::{
         AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage,
@@ -96,7 +96,7 @@ fn agreed(protocol: Option<&[u8]>) -> io::Result<()> {
 // The workspace keeps to ring, which has no post-quantum key exchange and is deprecated for it.
 #[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(ring::default_provider())
 }
 
 fn client(key: &Key, host: &Fingerprint) -> Result<ClientConfig, Error> {

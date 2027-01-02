@@ -250,7 +250,8 @@ async fn a_dial_over_a_way_that_died_unseen_makes_another_within_tenders_limit()
 async fn dials_at_once_share_one_connection_and_one_given_up_spoils_no_other() {
     let (way, _wires, mut streams) = way();
     let mut given_up = Box::pin(way.open());
-    poll_fn(|context| Poll::Ready(assert!(given_up.as_mut().poll(context).is_pending()))).await;
+    let waits = poll_fn(|context| Poll::Ready(given_up.as_mut().poll(context).is_pending())).await;
+    assert!(waits);
     let opens: Vec<_> = (0..8)
         .map(|_| {
             let way = way.clone();

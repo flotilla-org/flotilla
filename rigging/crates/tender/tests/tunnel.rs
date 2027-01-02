@@ -15,6 +15,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use hegel::{TestCase, generators as gs};
 use tender::{
     ByteStream, Dial, Grant, PublicationId, PublishRequest, Published as Publishing, Scope, Session, Tender as _, Tunnel,
@@ -30,6 +31,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, duplex, split},
     runtime::{Builder, Runtime},
     spawn,
+    sync::oneshot,
     task::{JoinHandle, JoinSet},
     time::{Instant, sleep, timeout},
 };
@@ -451,7 +453,7 @@ async fn a_key_that_is_not_trusted_holds_little_and_not_for_long() {
     let sent = timeout(Duration::from_secs(1), quiet.write_all(&[7; 256 * 1024])).await;
     assert!(!matches!(sent, Ok(Ok(()))), "no more than a little is taken");
     let others = held[1..].iter().map(|tunnel| tunnel.dial(&machine));
-    let others = soon(futures_util::future::join_all(others)).await;
+    let others = soon(join_all(others)).await;
     assert!(others.iter().filter(|stream| stream.is_ok()).count() > 100, "the machine is full of them");
 
     sleep(Duration::from_secs(11)).await;
@@ -559,7 +561,7 @@ impl Platform for NoClock {
 #[test]
 fn a_program_with_no_runtime_has_it_too() {
     let (ready, started) = mpsc::channel();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop, stopped) = oneshot::channel::<()>();
     let machine = thread::spawn(move || {
         let runtime = Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {

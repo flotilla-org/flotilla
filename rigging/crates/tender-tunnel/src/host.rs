@@ -21,10 +21,12 @@ use crate::{
 /// another connection when it needs one.
 const PATIENCE: Patience = Patience { quiet: Duration::from_secs(30), answer: Duration::from_secs(60) };
 
+type Line = Connection<Noting<TlsStream<ByteStream>>, Bytes>;
+
 /// One caller's connection. Dropping it ends every stream on it.
 pub struct Host {
     /// `None` once it has ended, which its streams are then told.
-    connection: Option<(Connection<Noting<TlsStream<ByteStream>>, Bytes>, Pulse)>,
+    connection: Option<(Line, Pulse)>,
     caller: Fingerprint,
     lost: Lost,
 }
