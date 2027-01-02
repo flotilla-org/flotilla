@@ -669,10 +669,13 @@ impl Subjects {
         rows(parent).find_map(|read| read.label.clone())
     }
 
-    pub(crate) fn change_requests(&self, subject: &Subject) -> Vec<String> {
-        let children = self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row)?.subject.as_ref());
-        let requests = children.filter(|child| child.kind == CHANGE_REQUEST_KIND);
-        distinct(requests.filter_map(|request| Some(format!("#{}", number(request)?))))
+    /// Its change requests by their numbers, then its issues, which say that
+    /// they are: a forge can number one of each the same.
+    pub(crate) fn references(&self, subject: &Subject) -> Vec<String> {
+        let children = || self.children_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row)?.subject.as_ref());
+        let of = |kind: &'static str| children().filter(move |child| child.kind == kind).filter_map(number);
+        let requests = of(CHANGE_REQUEST_KIND).map(|number| format!("#{number}"));
+        distinct(requests.chain(of(ISSUE_KIND).map(|number| format!("issue #{number}"))))
     }
 
     /// The rows that name `subject`, in the tables' order.

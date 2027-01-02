@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_protocol::{CanonicalHostId, ConvoyNaming, PlacementDecision};
+use flotilla_protocol::{CanonicalHostId, ConvoyNaming, PlacementDecision, Subject};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -162,6 +162,23 @@ pub fn admitted_role(document: &[u8]) -> Option<String> {
     }
     let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
     Some(read.ensure_admission.map_or(read.role, |standing| standing.role))
+}
+
+/// The subjects admission `document` declared, in its order: the issues the convoy was started on, and
+/// a change request it continues or adopts. `None` when it does not decode. Nothing else of the
+/// document is kept.
+pub fn admitted_subjects(document: &[u8]) -> Option<Vec<Subject>> {
+    #[derive(Deserialize)]
+    struct Admitted {
+        #[serde(default)]
+        subjects: Vec<Declared>,
+    }
+    #[derive(Deserialize)]
+    struct Declared {
+        subject: Subject,
+    }
+    let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
+    Some(read.subjects.into_iter().map(|declared| declared.subject).collect())
 }
 
 /// Each work of the workflow admission `document` froze and the canonical host it is placed on: its

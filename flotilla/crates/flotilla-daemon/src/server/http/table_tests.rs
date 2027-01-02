@@ -663,7 +663,7 @@ pub(super) async fn json(router: &Router, path: &str) -> serde_json::Value {
 // conditions share the address domain but are no addresses.
 #[tokio::test(start_paused = true)]
 async fn served_tables_type_addresses_and_carry_enum_names() {
-    use flotilla_schema::{ColumnType, ADDRESS_DOMAIN};
+    use flotilla_schema::{ColumnType, Described, ADDRESS_DOMAIN};
     use flotilla_state_machines::{
         machines::agent_session::{AgentSession, End, EndReason, MemoryAgentSessionWorld},
         Home,
@@ -729,7 +729,12 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
             }
             match column.map(|column| (&column.ty, &column.categories)) {
                 Some((ColumnType::Code(_), categories)) => {
-                    let names: Vec<_> = categories.iter().map(|(_, name)| json!(name)).collect();
+                    // No stored row holds the name a read adds.
+                    let added = stored.iter().flat_map(|stored| &stored.described).filter_map(|mark| match mark {
+                        Described::Started { source, named, .. } if *source == name => Some(json!(named)),
+                        _ => None,
+                    });
+                    let names: Vec<_> = categories.iter().map(|(_, name)| json!(name)).chain(added).collect();
                     assert_eq!(field["constraints"]["enum"], json!(names), "{table}.{name}");
                     enums.insert(name.to_owned(), names);
                 }

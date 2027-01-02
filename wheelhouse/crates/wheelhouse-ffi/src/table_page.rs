@@ -20,7 +20,7 @@ pub struct WheelhouseTablePageRow {
     /// What it is at the front for.
     pub flags: *const Text,
     pub flags_len: usize,
-    /// The change requests of its subject.
+    /// The change requests and issues of its subject.
     pub related: *const Text,
     pub related_len: usize,
     /// What it offers, the likeliest last.
@@ -119,9 +119,9 @@ pub unsafe extern "C" fn wheelhouse_table_is_page(table: *const WheelhouseTable)
 
 /// What a page shows of a table that is part of one, in out, and returns
 /// whether it is. Borrowed until the next wheelhouse_table_page on table.
-/// provider (if not NULL) says what its subjects' change requests are. Read
-/// each frame it is shown, after wheelhouse_table_frame: an idle one allocates
-/// nothing.
+/// provider (if not NULL) says what its subjects' change requests and issues
+/// are. Read each frame it is shown, after wheelhouse_table_frame: an idle one
+/// allocates nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_table_page(
     table: *mut WheelhouseTable,

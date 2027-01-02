@@ -52,6 +52,11 @@ def request(convoy, number):
     return {'convoy': convoy, 'position': str(number), 'subject': address, 'reference': f'flotilla-org/flotilla!{number}'}
 
 
+def issue(convoy, number):
+    address = f'repo:flotilla-org/flotilla/issue:{number}'
+    return {'convoy': convoy, 'position': str(-number), 'subject': address, 'reference': f'flotilla-org/flotilla#{number}'}
+
+
 def verb(name, label):
     return {'name': name, 'subject': 'message', 'label': label, 'help': '', 'confirm': '', 'default': False, 'effect': 'write',
             'idempotent': True, 'picks': 'one', 'when': [], 'person_when': [], 'reads': [], 'source': 'builtin', 'crew_only': False}
@@ -98,7 +103,7 @@ CONVOYS = [
     convoy('pump', 'The bilge pump stops when it is needed most', 'wheelhouse', stalled=True, created='2026-12-28T06:00:00Z'),
     convoy('done', 'Painted the hull', 'wheelhouse', 'Landed'),
 ]
-REQUESTS = [request('mast', 41), request('mast', 42), request('charts', 7)]
+REQUESTS = [request('mast', 41), request('mast', 42), issue('mast', 7), issue('tides', 12), request('charts', 7)]
 
 
 PARTS = ('start', 'waiting', 'running')

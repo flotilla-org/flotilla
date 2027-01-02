@@ -1450,6 +1450,7 @@ impl Machine for Convoy {
                 Described::Role { column: "reference", role: "caption" },
                 Described::Role { column: "source", role: "badge" },
                 Described::Withdrawn { column: "unlinked" },
+                Described::Started { document: "admission", version: "launch", subject: "subject", source: "source", named: "Started" },
             ],
         ),
         ("branches", &[Described::Link { table: "repository", fields: &[("repository", "resource.name")] }]),

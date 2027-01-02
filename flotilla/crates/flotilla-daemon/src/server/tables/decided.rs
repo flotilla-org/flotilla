@@ -11,19 +11,28 @@ use flotilla_engine_store::{
     views::{Subscription, ViewRead, Views},
 };
 use flotilla_muster::People;
-use flotilla_provisioning::engine::reads::unreadable_of;
-use flotilla_resources::{convoy::engine::seat_address, unreadable::UnreadableRecord};
+use flotilla_provisioning::{
+    engine::{definitions::forges, reads::unreadable_of},
+    stored::definition::ForgeDefinition,
+};
+use flotilla_resources::{
+    address::subject_address,
+    convoy::{admission::admitted_subjects, engine::seat_address},
+    unreadable::UnreadableRecord,
+    ForgeSpec,
+};
 use flotilla_schema::{
     engine::What,
     held_code,
-    read::{EngineRead, HeldRecord, RowCells},
+    read::{thaw, EngineRead, HeldRecord, RowCells},
     reads::{self, caller, within, ReadShape},
-    Cell, ColumnDef, ColumnType, Described, EqCells, KindCode, KindRegistry, Layout, Part, RecordName, TableSet, Value as Stored,
+    Cell, ColumnDef, ColumnType, Described, EqCells, Kind, KindCode, KindRegistry, Layout, Part, RecordName, TableSet, Value as Stored,
 };
+use flotilla_state_machines::machines::convoy::AdmissionBytes;
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
-    cell::{Cell as Flag, RefCell},
+    cell::{Cell as Flag, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -319,7 +328,23 @@ pub(super) struct Plan {
     withdrawn: Vec<usize>,
     /// The root's state column, and the code its retired records hold there.
     retired: Option<(usize, String)>,
+    started: Option<Started>,
     subject: Option<SubjectTable>,
+}
+
+/// Where the rows a [`Described::Started`] mark adds are read from, and which cells they have.
+#[derive(Debug, Clone, PartialEq)]
+struct Started {
+    /// The root's columns holding the document and the version.
+    document: usize,
+    root_version: usize,
+    /// The table's own columns.
+    subject: usize,
+    source: usize,
+    version: usize,
+    named: &'static str,
+    /// The kind whose records say what address a subject has; none where the store holds no such kind.
+    forges: Option<KindCode>,
 }
 
 impl PartialEq for Plan {
@@ -327,6 +352,7 @@ impl PartialEq for Plan {
         let subject = |plan: &Self| plan.subject.map(|subject| (subject.kind, subject.table, subject.address as usize));
         (self.kind, &self.kind_name, self.table, &self.columns) == (other.kind, &other.kind_name, other.table, &other.columns)
             && (&self.joins, &self.withdrawn, &self.retired) == (&other.joins, &other.withdrawn, &other.retired)
+            && self.started == other.started
             && subject(self) == subject(other)
     }
 }
@@ -377,6 +403,7 @@ impl Plan {
             joins,
             withdrawn: withdrawn(source)?,
             retired: retired(set)?,
+            started: started(kinds, set, source)?,
             subject,
         };
         Ok(plan)
@@ -384,7 +411,8 @@ impl Plan {
 
     /// The kinds whose records its rows are read from.
     pub(super) fn kinds(&self) -> BTreeSet<KindCode> {
-        std::iter::once(self.kind).chain(self.joins.iter().map(|join| join.kind)).collect()
+        let forges = self.started.iter().filter_map(|started| started.forges);
+        std::iter::once(self.kind).chain(self.joins.iter().map(|join| join.kind)).chain(forges).collect()
     }
 
     /// Whether each record is one row, keyed by its home and name.
@@ -400,15 +428,20 @@ impl Plan {
         }
     }
 
-    /// Whether `row` is not withdrawn.
-    fn shows(&self, row: &MemoryRow<'_>) -> bool {
-        self.withdrawn.iter().all(|column| At::Value(*column).cell(*row) == Cell::Int(0))
+    /// Whether `line` is neither withdrawn nor of a subject that one of `started` already is.
+    fn shows(&self, line: &Line<'_>, started: &[StartedOn]) -> bool {
+        let Line::Stored(row) = line else { return true };
+        let again = |plan: &Started| {
+            let (Cell::Str(subject) | Cell::Text(subject)) = At::Value(plan.subject).cell(*row) else { return false };
+            started.iter().any(|on| on.subject == subject)
+        };
+        self.withdrawn.iter().all(|column| At::Value(*column).cell(*row) == Cell::Int(0)) && !self.started.as_ref().is_some_and(again)
     }
 
     /// What says how a build reads the table's rows from its records: a position another reading of
     /// them gave says nothing of what this one changed.
     pub(super) fn reading(&self) -> String {
-        format!("{:?}", (self.kind, self.table, &self.columns, &self.joins, &self.withdrawn, &self.retired))
+        format!("{:?}", (self.kind, self.table, &self.columns, &self.joins, &self.withdrawn, &self.retired, &self.started))
     }
 
     /// Refused where a joined record's change finds no row, naming the column no index serves.
@@ -566,6 +599,61 @@ fn retired(set: &TableSet) -> Result<Option<(usize, String)>, String> {
         .ok_or_else(|| format!("retired records' state {state} of column {column}"))
 }
 
+/// What `source`'s [`Described::Started`] mark adds to its rows, when it has one.
+fn started(kinds: &KindRegistry, set: &TableSet, source: &Table) -> Result<Option<Started>, String> {
+    let Some((document, root_version, subject, origin, named)) = source.described.iter().find_map(|mark| match *mark {
+        Described::Started { document, version, subject, source, named } => Some((document, version, subject, source, named)),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let at = |table: &Table, name: &str| {
+        let found = table.columns.iter().position(|column| column.name == name);
+        found.ok_or_else(|| format!("started rows' column {name} of {}", table.name))
+    };
+    let forges = ForgeDefinition::CODE;
+    Ok(Some(Started {
+        document: at(&set.tables[0], document)?,
+        root_version: at(&set.tables[0], root_version)?,
+        subject: at(source, subject)?,
+        source: at(source, origin)?,
+        version: at(source, "version")?,
+        named,
+        forges: kinds.iter().any(|set| set.code == forges).then_some(forges),
+    }))
+}
+
+/// A subject its record was started on, as a row of its links.
+#[derive(Debug, Clone)]
+struct StartedOn {
+    /// Its key: -1 for the document's first subject, -2 for its second.
+    place: i64,
+    subject: String,
+    version: i64,
+}
+
+impl StartedOn {
+    /// Its cell of the column at `at`.
+    fn cell(&self, plan: &Plan, at: At) -> Field<'_> {
+        let started = plan.started.as_ref().expect("a table with started rows");
+        match at {
+            At::Key(_) => Field::Int(self.place),
+            At::Value(at) if at == started.subject => Field::Text(self.subject.as_str().into()),
+            At::Value(at) if at == started.source => Field::Text(started.named.into()),
+            At::Value(at) if at == started.version => Field::Int(self.version),
+            At::Value(at) if plan.withdrawn.contains(&at) => Field::Bool(false),
+            At::Value(_) => Field::Null,
+        }
+    }
+}
+
+/// Where a row's own cells are.
+#[derive(Clone)]
+enum Line<'a> {
+    Stored(MemoryRow<'a>),
+    Started(StartedOn),
+}
+
 /// The store as of one moment, for the rows of one table.
 pub(super) struct State {
     kept: Kept,
@@ -574,6 +662,8 @@ pub(super) struct State {
     kinds: Views,
     here: String,
     people: Arc<People>,
+    /// The Forges declared, once a row is read by them.
+    forges: OnceCell<Vec<ForgeSpec>>,
 }
 
 /// A record by its kind, home and name.
@@ -825,7 +915,7 @@ impl State {
         // Read after the state is taken, so each record is either as this read holds it or written
         // since, which the write's own wake tells.
         let read = views.read().map_err(|error| error.to_string())?;
-        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned(), people: Arc::clone(people) })
+        Ok(Self { kept, views: read, kinds: views, here: service.home().to_owned(), people: Arc::clone(people), forges: OnceCell::new() })
     }
 
     /// Each home's position.
@@ -942,8 +1032,10 @@ impl State {
         if !plan.lists(&held, retired) {
             return Ok(Vec::new());
         }
-        let rows = held.rows(plan.table).filter(|row| plan.shows(row)).map(|row| HeldRow { state: self, shape, plan, moment, held, row });
-        let mut rows: Vec<HeldRow<'a>> = rows.collect();
+        let started = self.started(plan, moment, &held)?;
+        let lines = held.rows(plan.table).map(Line::Stored).filter(|line| plan.shows(line, &started));
+        let lines: Vec<Line<'a>> = lines.chain(started.iter().cloned().map(Line::Started)).collect();
+        let mut rows: Vec<HeldRow<'a>> = lines.into_iter().map(|line| HeldRow { state: self, shape, plan, moment, held, line }).collect();
         if rows.len() > 1 {
             let mut keyed = Vec::with_capacity(rows.len());
             for row in rows {
@@ -957,6 +1049,48 @@ impl State {
             rows = keyed.into_iter().map(|(_, row)| row).collect();
         }
         Ok(rows)
+    }
+
+    /// The subjects `held` was started on, each once: what its document declares of those that have an
+    /// address. An issue of a tracker no Forge is declared for has none.
+    fn started(&self, plan: &Plan, moment: Moment<'_>, held: &MemoryHeld<'_>) -> Result<Vec<StartedOn>, String> {
+        let Some((started, root)) = plan.started.as_ref().zip(held.rows(0).next()) else { return Ok(Vec::new()) };
+        let Cell::Object(hash) = At::Value(started.document).cell(root) else { return Ok(Vec::new()) };
+        let Some(document) = self.kept.in_place().document(hash).map_err(|error| error.to_string())? else {
+            // What the record was then is not known without it.
+            moment.filter(|moment| moment.was).into_iter().for_each(|moment| moment.lost.set(true));
+            return Ok(Vec::new());
+        };
+        let admitted = thaw::<AdmissionBytes>(&document).ok().and_then(|admission| admitted_subjects(admission.bytes()));
+        let admitted = admitted.unwrap_or_default();
+        if admitted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let version = match At::Value(started.root_version).cell(root) {
+            Cell::Int(version) => version,
+            _ => 0,
+        };
+        let forges = self.forges(started)?;
+        let mut subjects: Vec<StartedOn> = Vec::with_capacity(admitted.len());
+        for (place, subject) in (1..).zip(&admitted) {
+            let Ok(subject) = subject_address(subject, forges) else { continue };
+            if !subjects.iter().any(|on| on.subject == subject.as_str()) {
+                subjects.push(StartedOn { place: -place, subject: subject.as_str().to_owned(), version });
+            }
+        }
+        Ok(subjects)
+    }
+
+    /// The Forges declared, as this home resolves them.
+    fn forges(&self, started: &Started) -> Result<&[ForgeSpec], String> {
+        if self.forges.get().is_none() {
+            let declared = match started.forges {
+                Some(_) => forges(&self.views, &self.here)?.into_values().collect(),
+                None => Vec::new(),
+            };
+            let _ = self.forges.set(declared);
+        }
+        Ok(self.forges.get().expect("the Forges just read"))
     }
 
     /// Hands `each` the table's rows in the order of their key, with where each is, until it says it
@@ -1039,17 +1173,21 @@ impl State {
             return Ok(());
         };
         let whole = reread.set.get();
-        for row in held.rows(plan.table) {
-            let row = HeldRow { state: self, shape, plan, moment: Some(reread), held, row };
+        let started = self.started(plan, Some(reread), &held)?;
+        for line in held.rows(plan.table).map(Line::Stored).chain(started.iter().cloned().map(Line::Started)) {
+            let mut shown = plan.shows(&line, &started);
+            let row = HeldRow { state: self, shape, plan, moment: Some(reread), held, line };
             reread.set.set(whole);
             reread.note(record, |touched| touched.row(plan.table, row.key()));
-            let mut shown = true;
+            if let Some(started) = &plan.started {
+                reread.cell(record, 0, Vec::new, started.document);
+            }
             if let (Retired::Skip, Some((column, _))) = (retired, &plan.retired) {
                 reread.cell(record, 0, Vec::new, *column);
-                shown = plan.lists(&held, retired);
+                shown &= plan.lists(&held, retired);
             }
             plan.withdrawn.iter().for_each(|column| row.reads(At::Value(*column)));
-            each(&row, shown && plan.shows(&row.row))?;
+            each(&row, shown)?;
         }
         Ok(())
     }
@@ -1080,11 +1218,20 @@ impl State {
         if touched.entries != wrote.entries {
             return Ok(None);
         }
+        // The documents it had between the two are not held, nor what rows they made.
+        let replaced = |started: &Started| touched.column(0, Vec::new(), started.document);
+        if matches!(was, Found::Held(_)) && plan.started.as_ref().is_some_and(replaced) {
+            return Ok(None);
+        }
         let mut keys: BTreeSet<Vec<Stored>> = touched.written(plan.table).map(<[Stored]>::to_vec).collect();
         for found in [was, self.now_as(record)] {
             if let Found::Held(held) | Found::Unreadable(held) = found {
                 keys.extend(held.rows(plan.table).map(key_of));
+                keys.extend(self.started(plan, Some(&reread), &held)?.iter().map(|on| vec![Stored::Int(on.place)]));
             }
+        }
+        if reread.lost() {
+            return Ok(None);
         }
         for key in &keys {
             each(&Went { state: self, plan, home, name, key })?;
@@ -1099,7 +1246,10 @@ impl State {
         let Some(wrote) = changed.get(record) else { return false };
         let touched = known.touched.get(&record_of(record));
         wrote.whole
-            || touched.is_none_or(|touched| touched.removed(plan.table) || touched.entries != wrote.entries)
+            || touched.is_none_or(|touched| {
+                let replaced = plan.started.as_ref().is_some_and(|started| touched.column(0, Vec::new(), started.document));
+                replaced || touched.removed(plan.table) || touched.entries != wrote.entries
+            })
             || !matches!(self.now_as(record), Found::Held(_))
     }
 
@@ -1163,6 +1313,11 @@ impl State {
         }
         if changed.records.values().flat_map(BTreeMap::values).all(BTreeMap::is_empty) {
             return Ok(Since::Same);
+        }
+        // No index finds the records a Forge gives an address: any of them may have other rows now.
+        let forges = plan.started.as_ref().and_then(|started| changed.records.get(&started.forges?));
+        if forges.is_some_and(|homes| !homes.values().all(BTreeMap::is_empty)) {
+            return Ok(Since::Expired("a Forge was declared, changed or withdrawn".into()));
         }
         let mut records = BTreeSet::new();
         for (kind, homes) in &changed.records {
@@ -1250,7 +1405,7 @@ struct HeldRow<'a> {
     plan: &'a Plan,
     moment: Moment<'a>,
     held: MemoryHeld<'a>,
-    row: MemoryRow<'a>,
+    line: Line<'a>,
 }
 
 /// How a row is read: as the state has it, or against what was written since a watch's position.
@@ -1262,7 +1417,26 @@ fn key_of(row: MemoryRow<'_>) -> Vec<Stored> {
 
 impl HeldRow<'_> {
     fn key(&self) -> Vec<Stored> {
-        key_of(self.row)
+        match &self.line {
+            Line::Stored(row) => key_of(*row),
+            Line::Started(on) => vec![Stored::Int(on.place)],
+        }
+    }
+
+    /// Its own cell `at`, read as `how` says.
+    fn own(&self, at: At, how: &As) -> Result<Field<'_>, String> {
+        match &self.line {
+            Line::Stored(row) => how.read(at.cell(*row), &self.state.kept.in_place()),
+            Line::Started(on) => Ok(on.cell(self.plan, at)),
+        }
+    }
+
+    /// A part of the name of the record its own cell `at` refers to.
+    fn target(&self, at: At, part: impl for<'n> Fn(RecordName<'n>) -> Cow<'n, str>) -> Field<'_> {
+        match &self.line {
+            Line::Stored(row) => target(at.cell(*row), part),
+            Line::Started(_) => Field::Null,
+        }
     }
 
     /// Notes that the row is read from its own cell `at`.
@@ -1282,9 +1456,9 @@ impl Cells for HeldRow<'_> {
         Ok(match &self.plan.columns[at] {
             Column::Home => Field::Text(home.into()),
             Column::Name => Field::Text(name.into()),
-            Column::Stored(at, how) => how.read(at.cell(self.row), &self.state.kept.in_place())?,
-            Column::TargetHome(at) => target(at.cell(self.row), |target| target.home.into()),
-            Column::TargetKind(at) => target(at.cell(self.row), |target| target.kind.as_str().to_owned().into()),
+            Column::Stored(at, how) => self.own(*at, how)?,
+            Column::TargetHome(at) => self.target(*at, |target| target.home.into()),
+            Column::TargetKind(at) => self.target(*at, |target| target.kind.as_str().to_owned().into()),
             Column::Joined(join, column, how) => {
                 let joined = self.joined(&self.plan.joins[*join])?;
                 if let (Some(moment), Some(joined)) = (self.moment, &joined) {
