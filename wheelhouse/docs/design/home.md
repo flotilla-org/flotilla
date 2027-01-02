@@ -27,9 +27,14 @@ Home is a layout with fewer parts, down to one View that fills it.
 
 A View that says how tall its content is (`rd_view_fit_height`) gets that height
 when it is alone in its panel and stacked with others; what is left goes to
-the panels that say nothing, or stays empty. There is no boundary to drag beside
-such a panel. Where they don't all fit, each gets its share and scrolls. They are
-read together, so none is dimmed for not having the focus.
+the panels that say nothing, or stays empty. Where they don't all fit, each gets
+its share and scrolls. They are read together, so none is dimmed for not having
+the focus.
+
+Dragging a boundary in such a column sizes it by hand: its panels keep the sizes
+they then have, in that layout and on this device (`sized` in the column's
+Presentation State). Double clicking the boundary, or resetting the layout, fits
+them to their content again.
 
 ## What it leaves out
 

@@ -131,6 +131,7 @@ internal UIShell_WorkspaceLayouts uishell_store_layouts(Arena *arena, CFG_Node *
 // Shows layout `name`, or (empty) the default.
 internal void uishell_store_choose_layout(CFG_Node *owner, String8 name);
 internal void uishell_store_reset_layout(CFG_Node *owner);
+internal String8 uishell_store_layout_name(Arena *arena, CFG_Node *owner);
 // The slots the layout leaves out, and showing one in `panel`.
 internal String8Array uishell_store_unplaced(Arena *arena, CFG_Node *owner);
 internal String8 uishell_store_slot_title(String8 key);

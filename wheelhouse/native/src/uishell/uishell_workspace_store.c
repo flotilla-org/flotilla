@@ -2675,10 +2675,20 @@ uishell_store_choose_layout(CFG_Node *owner, String8 name)
   rd_request_frame();
 }
 
+// The layout `owner` shows; "-" for a workspace without named ones.
+internal String8
+uishell_store_layout_name(Arena *arena, CFG_Node *owner)
+{
+  UIShell_WorkspaceLayouts layouts = uishell_store_layouts(arena, owner);
+  String8 name = layouts.current < layouts.count ? layouts.names[layouts.current] : str8_zero();
+  return name.size ? name : str8_lit("-");
+}
+
 // Drops the current layout's arrangement edits: it follows its template again.
 internal void
 uishell_store_reset_layout(CFG_Node *owner)
 {
+  rd_columns_fit(uishell_store_owner(owner));
   UIShell_SidebarState *state = uishell_store_state_from_owner(owner);
   if(!state) { return; }
   WheelhouseWorkspaceId workspace = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner));

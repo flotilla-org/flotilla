@@ -5467,6 +5467,19 @@ rd_panel_drag_drop(RD_PanelAddress destination, Dir2 direction, RD_ViewAddress p
 // went away, the action was killed) set nothing, so there is nothing to put
 // back.
 
+// Gives the panels of a column that fitted what they show the shares they were
+// laid out with.
+internal void
+rd_boundary_resize_from_fitted(RD_Arrangement *arrangement)
+{
+  RD_BoundaryResize *resize = &rd_state->boundary_resize;
+  for EachIndex(i, resize->fitted_count)
+  {
+    RD_ArrangementPanel *p = rd_arrangement_panel_from_id(arrangement, resize->fitted_panels[i]);
+    if(p != &rd_nil_arrangement_panel) { p->weight = resize->fitted_shares[i]; }
+  }
+}
+
 internal void
 rd_boundary_resize_end(void)
 {
@@ -5496,6 +5509,7 @@ rd_boundary_resize_apply(void)
   // sizes are put right by the move, so a click changes nothing.
   if(resize->moved)
   {
+    rd_boundary_resize_from_fitted(resize->live);
     WheelhouseEdit edit = rd_arrangement_edit(WHEELHOUSE_EDIT_RESIZE);
     edit.panel = resize->panel;
     edit.delta = resize->delta;
@@ -5548,6 +5562,26 @@ rd_boundary_resize_begin(UI_Key key, UIShell_WorkspaceMount *mount, RD_PanelNode
   resize->held = push_array(resize->arena, WheelhouseHeldRoom, mount->held_count);
   MemoryCopy(resize->held, mount->held, sizeof(*mount->held)*mount->held_count);
   resize->held_count = mount->held_count;
+  RD_PanelNode *column = panel->parent;
+  B32 fitted = 0;
+  F32 shares = 0;
+  for(RD_PanelNode *c = column->first; c != &rd_nil_panel_node; c = c->next) { fitted |= c->fitted; shares += c->pct_of_parent; }
+  if(fitted && column->split_axis == Axis2_Y && mount->owner.kind == RD_PanelOwnerKind_Workspace)
+  {
+    resize->column = column->address.id;
+    resize->fitted_panels = push_array(resize->arena, RD_PanelID, column->child_count);
+    resize->fitted_shares = push_array(resize->arena, F32, column->child_count);
+    // What is empty below them all goes to the last one that shows.
+    RD_PanelNode *last = &rd_nil_panel_node;
+    for(RD_PanelNode *c = column->first; c != &rd_nil_panel_node; c = c->next) { if(c->pct_of_parent > 0) { last = c; } }
+    for(RD_PanelNode *c = column->first; c != &rd_nil_panel_node; c = c->next, resize->fitted_count += 1)
+    {
+      F32 share = c->pct_of_parent + (c == last ? Max(0.f, 1 - shares) : 0);
+      resize->fitted_panels[resize->fitted_count] = c->address.id;
+      resize->fitted_shares[resize->fitted_count] = share;
+      if(c == partner) { resize->laid_out.y = share; }
+    }
+  }
   resize->held_pos = arena_pos(resize->arena);
   resize->frame_index = rd_state->frame_index;
   rd_boundary_resize_apply();
@@ -5584,6 +5618,8 @@ rd_boundary_resize_commit(void)
   if(resize->moved) { rd_boundary_resize_apply(); }
   if(resize->moved && resize->arena)
   {
+    for EachIndex(i, resize->fitted_count) { rd_arrangement_present_weight(rd_panel_address(resize->owner, resize->fitted_panels[i]), resize->fitted_shares[i]); }
+    if(resize->fitted_count) { rd_column_sized_set(rd_panel_address(resize->owner, resize->column), 1); }
     WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_RESIZE_PANEL, resize->owner);
     intent.panel = resize->panel;
     intent.delta = resize->delta;
@@ -5629,6 +5665,64 @@ rd_view_fit_height(RD_ViewAddress view, F32 height)
   if(vs->fit_height != height) { vs->fit_height = height; rd_request_frame(); }
 }
 
+//- A column sized by hand
+//
+// A drag of a boundary in a column that fits what its panels show gives them
+// the sizes they then have, until the boundary is double clicked or the layout
+// reset. `sized` in the column's Presentation State names the layouts it is so
+// in: layouts share Panel IDs.
+
+internal CFG_Node *
+rd_column_sized_node(RD_PanelAddress column)
+{
+  CFG_Node *sized = cfg_node_child_from_string(rd_panel_presentation_from_panel(column), str8_lit("sized"));
+  if(sized == &cfg_nil_node) { return sized; }
+  Temp scratch = scratch_begin(0, 0);
+  String8 layout = uishell_store_layout_name(scratch.arena, rd_cfg_from_panel_owner(column.owner));
+  CFG_Node *result = cfg_node_child_from_string(sized, layout);
+  scratch_end(scratch);
+  return result;
+}
+
+internal void
+rd_column_sized_set(RD_PanelAddress column, B32 on)
+{
+  CFG_Node *was = rd_column_sized_node(column);
+  if(on == (was != &cfg_nil_node)) { return; }
+  CFG_Node *record = rd_panel_presentation_alloc(column);
+  if(on)
+  {
+    Temp scratch = scratch_begin(0, 0);
+    cfg_node_new(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, record, str8_lit("sized")),
+                 uishell_store_layout_name(scratch.arena, rd_cfg_from_panel_owner(column.owner)));
+    scratch_end(scratch);
+    return;
+  }
+  CFG_Node *sized = was->parent;
+  cfg_node_release(rd_state->cfg, was);
+  if(sized->first == &cfg_nil_node) { cfg_node_release(rd_state->cfg, sized); }
+  rd_panel_presentation_release_if_empty(record);
+}
+
+// Whether the panels of `column` have the sizes they were dragged to, now or in
+// the drag in flight.
+internal B32
+rd_column_sized(RD_PanelAddress column)
+{
+  RD_BoundaryResize *resize = &rd_state->boundary_resize;
+  if(resize->arena && resize->moved && resize->fitted_count && resize->column == column.id && rd_panel_owner_match(resize->owner, column.owner)) { return 1; }
+  return rd_column_sized_node(column) != &cfg_nil_node;
+}
+
+// No column of `owner` is sized by hand any more, in the layout it shows.
+internal void
+rd_columns_fit(RD_PanelOwner owner)
+{
+  RD_Arrangement *a = rd_arrangement_live(owner);
+  for(RD_ArrangementPanel *p = a->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(a->root, p))
+  { rd_column_sized_set(rd_panel_address(owner, p->id), 0); }
+}
+
 // The height `panel` fits at, 0 where what it shows doesn't say.
 internal F32
 rd_panel_node_fit_height(RD_PanelNode *panel, F32 inset)
@@ -5639,6 +5733,7 @@ rd_panel_node_fit_height(RD_PanelNode *panel, F32 inset)
     return height > 0 ? height + 2*inset : 0;
   }
   F32 height = 0;
+  if(panel->split_axis == Axis2_Y && rd_column_sized(panel->address)) { return 0; }
   for(RD_PanelNode *c = panel->first; c != &rd_nil_panel_node; c = c->next)
   {
     if(c->pct_of_parent <= 0) { continue; }
@@ -5668,6 +5763,7 @@ rd_panel_tree_fit(Arena *arena, RD_PanelTree tree, Rng2F32 area, F32 inset)
       for(RD_PanelNode *c = p->first; c != &rd_nil_panel_node; c = c->next) { c->fitted = p->fitted; }
       continue;
     }
+    if(rd_column_sized(p->address)) { continue; }
     F32 *wants = push_array(arena, F32, p->child_count);
     F32 kept = 0, most = 0, room = height;
     U64 i = 0, left = 0;
@@ -6559,8 +6655,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         {
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
-          // One beside a panel as tall as what it shows has nothing to size.
-          if(split_axis == Axis2_Y && (min_child->fitted || max_child->fitted)) { continue; }
         }
         Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
         
@@ -6575,7 +6669,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           {
             ui_kill_action();
             if(sidebar_boundary) { uishell_sidebar_manual_sizing(mount->window_cfg, 0); }
-            rd_boundary_equalize(mount, min_child);
+            // A column sized by hand fits what it shows again, and one that
+            // does has no shares to even out.
+            if(!sidebar_boundary && split_axis == Axis2_Y && rd_column_sized(panel->address)) { rd_column_sized_set(panel->address, 0); rd_request_frame(); }
+            else if(split_axis != Axis2_Y || (!min_child->fitted && !max_child->fitted)) { rd_boundary_equalize(mount, min_child); }
           }
           else if(ui_pressed(sig))
           {

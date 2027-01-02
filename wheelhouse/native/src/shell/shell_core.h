@@ -1052,6 +1052,13 @@ struct RD_BoundaryResize
   F32 floor;
   Vec2F32 laid_out;        // both sides' laid out shares as the drag began
   B32 moved;               // the boundary has moved since the press
+  // The column the boundary is in, where it was laid out to fit what its
+  // panels show (rd_panel_tree_fit), and the shares they had: once moved, they
+  // are its sizes.
+  RD_PanelID column;
+  RD_PanelID *fitted_panels;
+  F32 *fitted_shares;
+  U64 fitted_count;
   // Which hidden panels' room others hold (UIShell_WorkspaceMount.held), as
   // the drag began: until it ends the same panels show, so its boundary stays.
   WheelhouseHeldRoom *held;
@@ -1776,6 +1783,9 @@ internal RD_ArrangementIntentResult rd_arrangement_apply_intent(WheelhouseArrang
 // this device's size for it, which commits leave out, as the sidebar's sizes
 // from content are.
 internal void rd_arrangement_present_weight(RD_PanelAddress panel, F32 weight);
+internal void rd_column_sized_set(RD_PanelAddress column, B32 on);
+internal B32 rd_column_sized(RD_PanelAddress column);
+internal void rd_columns_fit(RD_PanelOwner owner);
 // The live arrangements of owners that have gone go too.
 internal void rd_arrangements_release_unowned(void);
 // The View of `view`, released, with its Presentation State unless another
