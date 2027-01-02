@@ -13,6 +13,9 @@ use crate::{
     speech::{Heard, Hearer, Speaker},
 };
 
+/// What an idle connection holds for the bytes that come next.
+pub(crate) const IDLE_READ: usize = 4 * 1024;
+
 /// What bytes from the daemon came to.
 #[derive(Debug)]
 pub enum Received {
@@ -57,6 +60,10 @@ impl Wire {
                 Heard::InvalidImage(invalid) => received.push(Received::InvalidImage(invalid)),
                 Heard::Unknown => {}
             }
+        }
+        // A large message's room is not kept for the next one.
+        if buffer.is_empty() && buffer.capacity() > IDLE_READ {
+            *buffer = Vec::new();
         }
         Ok(received)
     }

@@ -31,8 +31,11 @@ use crate::{
     handshake::{self, Connected, HandshakeError},
     speech::Speaker,
     transport::{ByteStream, Ended, Host, Link, Open},
-    wire::{Received, Wire},
+    wire::{Received, Wire, IDLE_READ},
 };
+
+/// What a read of a connection takes at once while more is there than it waited with.
+const BUSY_READ: usize = 64 * 1024;
 
 /// Called after a change that someone looking would see, on whichever thread
 /// made it.
@@ -502,20 +505,30 @@ impl Connection {
         mut wire: Wire,
     ) -> Result<(), HandshakeError> {
         let mut writer = Some(writer);
-        let mut buffer = vec![0; 64 * 1024];
+        // Waited on with the small one. A read that fills its buffer says that more is there, which
+        // the large one takes, held only until it has.
+        let mut idle = [0; IDLE_READ];
+        let mut busy = Vec::new();
         loop {
+            let buffer = if busy.is_empty() { &mut idle[..] } else { &mut busy[..] };
             // An error once the connection is open is only its end.
             let failed = |err: HandshakeError| if writer.is_some() { Err(err) } else { Ok(()) };
-            let read = match reader.read(&mut buffer) {
+            let read = match reader.read(buffer) {
                 Ok(0) => return failed(wire.closed()),
                 Ok(read) => read,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => return failed(wire.broken(&err)),
             };
+            let filled = read == buffer.len();
             let received = match wire.receive(&buffer[..read]) {
                 Ok(received) => received,
                 Err(err) => return failed(err),
             };
+            if !filled {
+                busy = Vec::new();
+            } else if busy.is_empty() {
+                busy = vec![0; BUSY_READ];
+            }
             for received in received {
                 let mut state = self.lock();
                 if state.stop {

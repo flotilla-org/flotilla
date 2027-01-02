@@ -7,8 +7,6 @@ use tracing::info;
 use flotilla_provider_runtime::http_execute;
 use flotilla_provider_runtime::HttpClient;
 
-static REQUEST_FACTORY: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(rigging_tls::client);
-
 const API_BASE: &str = "https://api.anthropic.com";
 const API_VERSION: &str = "2023-06-01";
 const SYSTEM_PROMPT: &str = "You are a concise assistant. Output only what is asked, with no explanation or formatting.";
@@ -35,7 +33,7 @@ impl ClaudeApiAiUtility {
             "messages": [{ "role": "user", "content": prompt }],
         });
 
-        let request = REQUEST_FACTORY
+        let request = rigging_tls::client()
             .post(format!("{API_BASE}/v1/messages"))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", API_VERSION)

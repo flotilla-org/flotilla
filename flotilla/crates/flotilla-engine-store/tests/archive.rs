@@ -97,7 +97,7 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
 
     let mut archiver = Archiver::new(HOME, kinds());
     archiver.refresh(&mut store).expect("refresh");
-    let candidates: Vec<_> = archiver.candidates().cloned().collect();
+    let candidates: Vec<_> = archiver.candidates().collect();
     assert_eq!(candidates.len(), 1, "only the dropped message: {candidates:?}");
     assert_eq!((candidates[0].identity.clone(), candidates[0].ended_at), (identity(&dropped), DROPPED_AT));
     let due = DROPPED_AT.saturating_add(ARCHIVE_AFTER_MICROS);
@@ -127,7 +127,7 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
     assert!(matches!(archiver.prepare(&mut store, &identity(&dropped)).expect("prepare"), Prepared::Gone));
     assert_eq!(archiver.candidates().count(), 0, "a candidate no longer stored at its end is dropped");
     archiver.refresh(&mut store).expect("refresh");
-    assert_eq!(archiver.candidates().next().map(|candidate| &candidate.stage), Some(&Stage::Deleted { at: deleted_at }));
+    assert_eq!(archiver.candidates().next().map(|candidate| candidate.stage), Some(Stage::Deleted { at: deleted_at }));
     assert!(archiver.due(Timestamp(deleted_at.0 + GRACE - 1), GRACE).is_empty(), "the expunge waits a pass");
     assert!(!follow(&mut store, &mut follower, Some(cursor)), "the delete is tailed");
     assert!(is_archived(&mut follower, &dropped), "the follower reads the archive's delete");

@@ -115,8 +115,8 @@ impl FactoryRegistry {
     }
 
     /// Probe all factory categories against an environment bag and return a
-    /// populated `ProviderRegistry`. Used for environment-internal discovery
-    /// where detectors have already run and the bag is pre-built.
+    /// populated `ProviderRegistry`, where detectors have already run and the
+    /// bag is pre-built.
     pub async fn probe_all(
         &self,
         env: &EnvironmentBag,
@@ -129,6 +129,34 @@ impl FactoryRegistry {
         registry
     }
 
+    /// What the registry of a vessel is read for, probed from its `env`: what runs its sessions and
+    /// the harnesses it has. Nothing else is looked for there; its checkouts, forges, cloud sessions
+    /// and the rest are reached through its host's registry.
+    pub async fn probe_vessel(
+        &self,
+        env: &EnvironmentBag,
+        config: &dyn ProviderConfigView,
+        repo_root: &ExecutionEnvironmentPath,
+        runner: Arc<dyn CommandRunner>,
+    ) -> ProviderRegistry {
+        let mut registry = ProviderRegistry::new();
+        self.activate_vessel(&mut registry, env, config, repo_root, &runner).await;
+        registry
+    }
+
+    /// Add to a vessel's `registry` what [`Self::probe_vessel`] looks for and it does not hold yet.
+    pub async fn activate_vessel(
+        &self,
+        registry: &mut ProviderRegistry,
+        env: &EnvironmentBag,
+        config: &dyn ProviderConfigView,
+        repo_root: &ExecutionEnvironmentPath,
+        runner: &Arc<dyn CommandRunner>,
+    ) {
+        registry.agent_adapters.add_missing(AgentAdapterRegistry::discover_with(env, Arc::clone(runner), &self.agent_adapters));
+        activate_category(&mut registry.terminal_pools, &self.terminal_pools, env, config, repo_root, runner).await;
+    }
+
     /// Add to `registry` the providers `env` has everything for and it does not hold yet, keeping
     /// those it holds.
     pub async fn activate(
@@ -139,34 +167,34 @@ impl FactoryRegistry {
         repo_root: &ExecutionEnvironmentPath,
         runner: &Arc<dyn CommandRunner>,
     ) {
-        async fn activate_category<T: ?Sized + Send + Sync + 'static>(
-            held: &mut ProviderSet<T>,
-            factories: &[Box<dyn Factory<Descriptor = ProviderDescriptor, Output = T>>],
-            env: &EnvironmentBag,
-            config: &dyn ProviderConfigView,
-            repo_root: &ExecutionEnvironmentPath,
-            runner: &Arc<dyn CommandRunner>,
-        ) {
-            let already = held.clone();
-            for factory in factories {
-                let descriptor = factory.descriptor();
-                if already.contains_key(&descriptor.implementation) {
-                    continue;
-                }
-                if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, Arc::clone(runner)).await {
-                    held.insert(descriptor.implementation.clone(), descriptor, provider);
-                }
-            }
-        }
-
-        registry.agent_adapters.add_missing(AgentAdapterRegistry::discover_with(env, Arc::clone(runner), &self.agent_adapters));
+        self.activate_vessel(registry, env, config, repo_root, runner).await;
         activate_category(&mut registry.vcs, &self.vcs, env, config, repo_root, runner).await;
         activate_category(&mut registry.change_requests, &self.change_requests, env, config, repo_root, runner).await;
         activate_category(&mut registry.issue_trackers, &self.issue_trackers, env, config, repo_root, runner).await;
         activate_category(&mut registry.cloud_agents, &self.cloud_agents, env, config, repo_root, runner).await;
         activate_category(&mut registry.ai_utilities, &self.ai_utilities, env, config, repo_root, runner).await;
-        activate_category(&mut registry.terminal_pools, &self.terminal_pools, env, config, repo_root, runner).await;
         activate_category(&mut registry.environment_providers, &self.environment_providers, env, config, repo_root, runner).await;
+    }
+}
+
+/// Adds to `held` the provider of each factory that `env` has everything for and it lacks.
+async fn activate_category<T: ?Sized + Send + Sync + 'static>(
+    held: &mut ProviderSet<T>,
+    factories: &[Box<dyn Factory<Descriptor = ProviderDescriptor, Output = T>>],
+    env: &EnvironmentBag,
+    config: &dyn ProviderConfigView,
+    repo_root: &ExecutionEnvironmentPath,
+    runner: &Arc<dyn CommandRunner>,
+) {
+    let already = held.clone();
+    for factory in factories {
+        let descriptor = factory.descriptor();
+        if already.contains_key(&descriptor.implementation) {
+            continue;
+        }
+        if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, Arc::clone(runner)).await {
+            held.insert(descriptor.implementation.clone(), descriptor, provider);
+        }
     }
 }
 

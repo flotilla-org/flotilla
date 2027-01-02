@@ -258,7 +258,7 @@ impl CodexCodingAgent {
 
     fn build_request(&self, method: &str, url: &str, auth: &CodexAuth) -> Result<reqwest::Request, String> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| format!("invalid HTTP method: {e}"))?;
-        let mut builder = super::REQUEST_FACTORY
+        let mut builder = rigging_tls::client()
             .request(method, url)
             .header("authorization", format!("Bearer {}", auth.bearer_token))
             .header("user-agent", "flotilla");

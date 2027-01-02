@@ -34,8 +34,7 @@ impl FactoryRegistry {
         Self::with_http_client(Arc::new(ReqwestHttpClient::new()))
     }
 
-    /// The default factories, with the Forgejo factories sharing `http` rather than each building
-    /// its own client: a client loads the TLS root store when it is built.
+    /// The default factories, with the Forgejo factories sending through `http`.
     pub fn with_http_client(http: Arc<dyn HttpClient>) -> Self {
         Self {
             vcs: vcs_factories(),

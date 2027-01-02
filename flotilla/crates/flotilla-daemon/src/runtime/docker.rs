@@ -661,7 +661,7 @@ pub(super) async fn probe_provisioned_environment(
         warn!(environment = %env_id, unanswered = %unanswered.join("; "), "commands gave no answer while its tools were detected");
     }
     let (config, probe_root) = interior_probes(state, env_id, handle);
-    let registry = discovery.factories.probe_all(&bag, &config, &probe_root, handle.runner()).await;
+    let registry = discovery.factories.probe_vessel(&bag, &config, &probe_root, handle.runner()).await;
     Ok(ProbedEnvironment { bag, registry: Arc::new(registry), unanswered })
 }
 
@@ -694,7 +694,7 @@ pub(super) async fn find_unanswered_tools(state: &ControllerRuntimeState, env_id
     }
     let (config, probe_root) = interior_probes(state, env_id, &known.handle);
     let mut registry = known.registry.as_deref().cloned().unwrap_or_default();
-    discovery.factories.activate(&mut registry, &bag, &config, &probe_root, &runner).await;
+    discovery.factories.activate_vessel(&mut registry, &bag, &config, &probe_root, &runner).await;
     environments.update_provisioned_environment_discovery(env_id, &known.handle, bag, Some(Arc::new(registry)));
     info!(environment = %env_id, answered = %answered.join("; "), "commands that had given no answer did, and its crew has what they found");
 }

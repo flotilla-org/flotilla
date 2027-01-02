@@ -17,7 +17,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_engine_store::archive::{bundle_key, ArchiveError, ArchiveKinds, Archiver, Bundle, Due, Prepared, Stage, BUNDLE_MEDIA_TYPE};
+use flotilla_engine_store::archive::{bundle_key, ArchiveError, ArchiveKinds, Archiver, Bundle, Due, Prepared, BUNDLE_MEDIA_TYPE};
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_resources::{Clock, ConditionValue, HostCondition};
 use flotilla_schema::{reads::carry, Identity, KindRegistry, Timestamp};
@@ -244,14 +244,7 @@ impl ArchiveShipper {
     /// The earliest time after `now` that a candidate falls due to ship, expunge or alert.
     fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
         let archiver = self.archiver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        archiver
-            .candidates()
-            .flat_map(|candidate| match &candidate.stage {
-                Stage::Ended => vec![candidate.due(), candidate.due().saturating_add(micros(ALERT_AFTER))],
-                Stage::Deleted { at } => vec![at.saturating_add(micros(EXPUNGE_GRACE))],
-            })
-            .filter(|at| *at > now)
-            .min()
+        archiver.next_due(now, micros(EXPUNGE_GRACE), micros(ALERT_AFTER))
     }
 
     async fn blocking<T: Send + 'static>(
@@ -345,19 +338,14 @@ impl ArchiveShipper {
     /// Raises or clears the `Archive` condition; the number of overdue bundles.
     async fn alert(&mut self, now: Timestamp) -> Result<usize, String> {
         let alert_after = micros(ALERT_AFTER);
-        let mut overdue: Vec<_> = self
+        let overdue: Vec<_> = self
             .blocking(move |archiver, store| {
                 // Take in this pass's own deletes first.
                 archiver.refresh(store)?;
-                Ok(archiver
-                    .candidates()
-                    .filter(|candidate| candidate.stage == Stage::Ended && now.since(candidate.due()) >= alert_after)
-                    .cloned()
-                    .collect::<Vec<_>>())
+                Ok(archiver.overdue(now, alert_after))
             })
             .await?;
         self.failures.retain(|identity, _| overdue.iter().any(|candidate| &candidate.identity == identity));
-        overdue.sort_by_key(|candidate| candidate.due());
         let Some(oldest) = overdue.first() else {
             if std::mem::take(&mut self.alerting) {
                 tracing::info!(role = "infra", "archive backlog cleared");

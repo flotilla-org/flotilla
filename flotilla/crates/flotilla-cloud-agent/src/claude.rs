@@ -180,7 +180,7 @@ impl ClaudeCodingAgent {
         json_body: Option<serde_json::Value>,
     ) -> Result<reqwest::Request, String> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| format!("invalid HTTP method: {e}"))?;
-        let mut builder = super::REQUEST_FACTORY
+        let mut builder = rigging_tls::client()
             .request(method, url)
             .header("authorization", format!("Bearer {access_token}"))
             .header("anthropic-beta", "ccr-byoc-2025-07-29")
