@@ -10,7 +10,7 @@ use flotilla_resources::{
     convoy::engine::RelaunchCause, ConvoySpec, DeclaredSubject, Forge, ForgeKind, ForgeSpec, InputMeta, SubjectDiscoverySource,
 };
 use serde_json::json;
-use std::sync::Arc;
+use std::{slice::from_ref, sync::Arc};
 
 const GITHUB: &str = "forge:github/repo:org%2Frepo/issue:7";
 const LAB: &str = "forge:lab/repo:org%2Frepo/issue:3";
@@ -107,11 +107,11 @@ fn an_issue_a_convoy_was_started_on_is_one_row_however_often_it_is_linked() {
         assert_eq!(checked.rows().await, []);
         let launch = home.admit("convoy-a", on(&[github(), github()]), single_agent("coder")).await;
         let started = row(-1, GITHUB, "Started", "org/repo#7");
-        assert_eq!(checked.rows().await, [started.clone()]);
+        assert_eq!(checked.rows().await, from_ref(&started));
 
         let (path, record) = (home.convoys.path(), home.convoy(&launch).launch);
         path.link(&record, &github(), SubjectDiscoverySource::Operator).await.expect("link");
-        assert_eq!(checked.rows().await, [started.clone()]);
+        assert_eq!(checked.rows().await, from_ref(&started));
         path.link(&record, &issue("github.com", "8"), SubjectDiscoverySource::Operator).await.expect("link");
         let later = row(1, "forge:github/repo:org%2Frepo/issue:8", "Operator", "org/repo#8");
         assert_eq!(checked.rows().await, [started.clone(), later.clone()]);
@@ -138,7 +138,7 @@ fn an_issue_of_a_declared_forge_is_listed_from_its_declaration_on() {
         home.admit("convoy-a", on(&[lab(), github()]), single_agent("coder")).await;
         let mut checked = Checked::open(&home).await;
         let second = row(-2, GITHUB, "Started", "org/repo#7");
-        assert_eq!(checked.rows().await, [second.clone()]);
+        assert_eq!(checked.rows().await, from_ref(&second));
         declare_lab(&home).await;
         assert_eq!(checked.rows().await, [second.clone(), row(-1, LAB, "Started", "org/repo#3")]);
         home.reads().listed::<Forge>().delete("flotilla", "lab").await.expect("withdraw the Forge");
