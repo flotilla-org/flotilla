@@ -274,32 +274,24 @@ fn flush(events: &mut Vec<Event>, rich: &mut RichText) -> u32 {
 }
 
 /// The watch's WHEELHOUSE_AGENT_CONNECTING..FINISHED state; why it is
-/// retrying or failed, or what a finished one lacks, goes to `why_out`.
+/// retrying or failed, or what a finished one lacks, goes to `why_out`, which the watch keeps
+/// until its next pump.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_agent_watch_connection(
     w: *mut WheelhouseAgentWatch,
-    why_out: *mut Bytes,
+    why_out: *mut Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(w, error_out, |w| {
-        Ok(match &w.connection {
-            None => WHEELHOUSE_AGENT_CONNECTING,
-            Some(Connection::Open) => WHEELHOUSE_AGENT_OPEN,
-            Some(Connection::Retrying { why, .. }) => {
-                write_bytes(why_out, why.clone().into_bytes())?;
-                WHEELHOUSE_AGENT_RETRYING
-            }
-            Some(Connection::Failed(why)) => {
-                write_bytes(why_out, why.clone().into_bytes())?;
-                WHEELHOUSE_AGENT_FAILED
-            }
-            Some(Connection::Finished { cut_short }) => {
-                if *cut_short {
-                    write_bytes(why_out, CUT_SHORT.as_bytes().to_vec())?;
-                }
-                WHEELHOUSE_AGENT_FINISHED
-            }
-        })
+        let (state, why) = match &w.connection {
+            None => (WHEELHOUSE_AGENT_CONNECTING, ""),
+            Some(Connection::Open) => (WHEELHOUSE_AGENT_OPEN, ""),
+            Some(Connection::Retrying { why, .. }) => (WHEELHOUSE_AGENT_RETRYING, why.as_str()),
+            Some(Connection::Failed(why)) => (WHEELHOUSE_AGENT_FAILED, why.as_str()),
+            Some(Connection::Finished { cut_short }) => (WHEELHOUSE_AGENT_FINISHED, if *cut_short { CUT_SHORT } else { "" }),
+        };
+        *why_out.as_mut().ok_or("null output")? = Text::borrowed(why);
+        Ok(state)
     })
     .unwrap_or(WHEELHOUSE_AGENT_FAILED)
 }

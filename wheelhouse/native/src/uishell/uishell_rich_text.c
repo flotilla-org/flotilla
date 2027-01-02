@@ -5925,12 +5925,11 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   }
   uishell_rt_error(&error);
   // Why it isn't streaming, while it isn't.
-  WheelhouseBytes why = {0};
+  WheelhouseText why = {0};
   U32 connection = wheelhouse_agent_watch_connection(s->watch, &why, &error);
   uishell_rt_error(&error);
   if(connection == WHEELHOUSE_AGENT_OPEN || connection == WHEELHOUSE_AGENT_FINISHED) { s->heard = s->doc; }
-  String8 reason = why.data ? push_str8_copy(rd_frame_arena(), str8(why.data, why.len)) : str8_zero();
-  if(why.data) { wheelhouse_bytes_free(why); }
+  String8 reason = why.len ? push_str8_copy(rd_frame_arena(), str8((U8 *)why.data, why.len)) : str8_zero();
   // flotillad's reasons are written for who reads the conversation. With
   // nothing read yet they stand in its place.
   if(saved)

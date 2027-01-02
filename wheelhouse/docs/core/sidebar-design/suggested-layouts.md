@@ -63,7 +63,7 @@ Each fact is `layout.slot.<key>.<field>`.
 | `rebind` | text | `replace` (default), `keep-previous` or `ask`: what happens to the live instance when the resolution changes. |
 | `state` | text | `ready` or `held`. Required for a provider facet; optional (default `ready`) for a local recipe. |
 | `target` | text | Identity of the backing instance. Required for a ready provider facet; optional for a local recipe. |
-| `kind` | text | Recipe kind: `command`, `file`, `url`, `jackstay`, `cleat-binding`, `agent-session` or `agent-document`. |
+| `kind` | text | Recipe kind: `command`, `file`, `url`, `jackstay`, `cleat-binding`, `agent-session`, `agent-document` or `saved-conversation`. |
 | `argv.<n>` | text | `command`: argument `n`, contiguous from `0` ([andamento#134](https://github.com/flotilla-org/andamento/issues/134)). |
 | `command` | text | `command`: shell command line, used only when no `argv.*` is present. |
 | `cwd` | text | `command`: optional working directory. |
@@ -75,6 +75,7 @@ Each fact is `layout.slot.<key>.<field>`.
 | `scope`, `name`, `session` | text | `cleat-binding`: the scope and name of the Tender publication of the daemon serving the session, and the session. A frontend shows it as a direct Cleat packet view through the publication's Binding on its own machine ([#789](https://github.com/flotilla-org/wheelhouse/issues/789)). |
 | `endpoint`, `thread` | text | `agent-session`: the producer's Local Endpoint socket, on this machine or on `host`, and the thread an Agent View watches there ([#691](https://github.com/flotilla-org/wheelhouse/issues/691)). `agent-document` reaches its thread the same way. |
 | `scope`, `name`, `label` | text | `agent-session`: instead of `endpoint`, the producer's Tender publication, as `cleat-binding` names a Cleat daemon's. `label` must be `agent-view`, and `thread` is required. A View opens the publication through this machine's Tender; while it can't, its connection shows as retrying, with Tender's reason. |
+| `session`, `daemon` | text | `saved-conversation`: the address of an agent session that has ended, whose conversation its flotillad kept, and that flotillad's Tender publication (`<scope>:<name>`), absent for this machine's own ([#1045](https://github.com/flotilla-org/wheelhouse/issues/1045)). It is read once to its end, takes no input, and has no state documents or subagents' threads. |
 | `key` | text | `agent-document`, and a host-relative slot: the thread's state document, such as `checklist` ([#692](https://github.com/flotilla-org/wheelhouse/issues/692)). |
 | `reason` | text | Provider facet: why it can't be shown now, beside a `state` other than `ready` or `held`. |
 | `relative_to` | text | A host-relative slot: the key of the slot whose agent session it shows document `key` of ([#706](https://github.com/flotilla-org/wheelhouse/issues/706)). |

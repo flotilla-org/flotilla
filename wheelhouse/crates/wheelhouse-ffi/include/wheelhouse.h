@@ -5169,9 +5169,10 @@ uint32_t wheelhouse_agent_watch_pump(WheelhouseAgentWatch *w,
                                      char **error_out);
 
 // The watch's WHEELHOUSE_AGENT_CONNECTING..FINISHED state; why it is
-// retrying or failed, or what a finished one lacks, goes to `why_out`.
+// retrying or failed, or what a finished one lacks, goes to `why_out`, which the watch keeps
+// until its next pump.
 uint32_t wheelhouse_agent_watch_connection(WheelhouseAgentWatch *w,
-                                           WheelhouseBytes *why_out,
+                                           WheelhouseText *why_out,
                                            char **error_out);
 
 WheelhouseArrange *wheelhouse_arrange_create(void);

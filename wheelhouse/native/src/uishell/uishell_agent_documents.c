@@ -137,12 +137,11 @@ uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s
     }
     if(s->watch)
     {
-      WheelhouseBytes why = {0};
+      WheelhouseText why = {0};
       U32 connection = wheelhouse_agent_watch_connection(s->watch, &why, &error);
       if(connection == WHEELHOUSE_AGENT_OPEN) { s->heard = s->doc; }
       uishell_agent_document_fail(s, &error);
-      String8 reason = why.data ? push_str8_copy(scratch.arena, str8(why.data, why.len)) : str8_zero();
-      if(why.data) { wheelhouse_bytes_free(why); }
+      String8 reason = str8((U8 *)why.data, why.len);
       if(connection == WHEELHOUSE_AGENT_RETRYING) { s->error = push_str8f(s->arena, "Reconnecting to the agent: %S", reason); }
       else if(connection == WHEELHOUSE_AGENT_FAILED) { s->error = push_str8f(s->arena, "Can't watch this thread: %S", reason); }
       else if(s->doc) { s->error = str8_zero(); }

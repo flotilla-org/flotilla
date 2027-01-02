@@ -1,7 +1,7 @@
 //! A crew by its address: the local flotillad's tables say which Tender
 //! publication serves its conversation, and as which thread. One that has ended
 //! is read from flotillad itself.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -173,6 +173,12 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// As flotilla writes a segment's value in an address.
+fn encode(value: &str) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
+    value.bytes().map(|byte| if plain(byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(Value::as_str).unwrap_or_default()
 }
@@ -193,7 +199,8 @@ pub fn running() -> Result<Vec<Crew>, String> {
 }
 
 /// The crews `reference` names whose sessions have all ended, each as its last
-/// session.
+/// session. One whose convoy is over too goes by its convoy's record or its
+/// session's address: no table says what it was started as.
 pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
     let socket = socket()?;
     // A session flotilla didn't start has no convoy, and no conversation kept.
@@ -203,7 +210,8 @@ pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
         let over = ENDED.contains(&text(session, "state"));
         Crew { ended: over.then(|| text(session, "address").to_owned()), ..Crew::read(&process, session) }
     };
-    let crews = named(&socket, sessions.iter().map(read).collect())?;
+    let mut crews = named(&socket, sessions.iter().map(read).collect())?;
+    crews.extend(retired(&socket, &crews)?);
     let mut last: HashMap<String, Crew> = HashMap::new();
     for crew in crews.into_iter().filter(|crew| crew.is_named(reference)) {
         // One that runs has no conversation to open, or it would have been found running.
@@ -213,7 +221,45 @@ pub fn ended(reference: &str) -> Result<Vec<Crew>, String> {
             _ => drop(last.insert(crew.address(), crew)),
         }
     }
-    Ok(last.into_values().filter(|crew| crew.ended.is_some()).collect())
+    let ended: Vec<Crew> = last.into_values().filter(|crew| crew.ended.is_some()).collect();
+    if ended.is_empty() && segments(reference).last().is_some_and(|(kind, _)| kind == "session") {
+        return Ok(vec![Crew::read(&Row::new(), &addressed(reference))]
+            .into_iter()
+            .map(|crew| Crew { ended: Some(reference.to_owned()), ..crew })
+            .collect());
+    }
+    Ok(ended)
+}
+
+fn addressed(session: &str) -> Row {
+    Row::from_iter([("address".to_owned(), Value::from(session))])
+}
+
+/// The sessions that `listed` has not and a launch was for: once nothing holds
+/// a session its own table lists it no more, and its launch's still does.
+fn retired(socket: &Path, listed: &[Crew]) -> Result<Vec<Crew>, String> {
+    let held = Some("has(agent_session) && has(holder)");
+    let mut launches = rows(socket, "terminal_session", "agent_session,holder", held)?;
+    launches.extend(rows(socket, "process", "agent_session,holder", held)?);
+    let listed: HashSet<&str> = listed.iter().map(|crew| crew.session.as_str()).collect();
+    launches.retain(|launch| !listed.contains(text(launch, "agent_session")));
+    if launches.is_empty() {
+        return Ok(vec![]);
+    }
+    let vessels: HashMap<String, Row> = rows(socket, "vessel", "resource.name,convoy,convoy.home", None)?
+        .into_iter()
+        .map(|row| (text(&row, "resource.name").to_owned(), row))
+        .collect();
+    let crew = |launch: &Row| {
+        let (session, vessel) = (text(launch, "agent_session"), text(launch, "holder").strip_prefix("vessel:")?);
+        // `<what it runs in>-<vessel>-<role>#<n>`.
+        let (_, role) = launch_of(session).split_once(&format!("-{vessel}-"))?;
+        let convoy = vessels.get(vessel)?;
+        let parts = [("host", text(convoy, "convoy.home")), ("convoy", text(convoy, "convoy")), ("role", role), ("session", session)];
+        let address = parts.map(|(kind, value)| format!("{kind}:{}", encode(value))).join("/");
+        Some(Crew { ended: Some(address.clone()), ..Crew::read(launch, &addressed(&address)) })
+    };
+    Ok(launches.iter().filter_map(crew).collect())
 }
 
 /// The states of a session that runs no more.
