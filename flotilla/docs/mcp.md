@@ -62,6 +62,9 @@ A detached session stays, and the same conversation finds it again:
 - in any case for five minutes after its last stream closed, or after the daemon started if that is
   later.
 
+A reply request has no time limit of its own. A message its receiver never took is dropped after 30 days,
+which ends the wait; one that another such session took and never answers holds both sessions.
+
 After that it ends, and the conversation's next call makes a new session with a new address. An agent
 that does not come back is ended so too.
 

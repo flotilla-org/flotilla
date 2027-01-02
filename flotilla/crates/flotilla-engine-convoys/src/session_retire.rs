@@ -1,10 +1,10 @@
 //! Retiring this home's ended AgentSessions (#4604): the session home is Retire's one writer. It
 //! tries a session when it ends, and again whenever a record of a hold kind naming it is written.
 //! The ended sessions still held are kept by name with their seat, and a write of a hold kind is
-//! mapped to the held sessions its record names; when nothing is held, no record is read for it. A dependent deleted outright names nothing any more, so its deletion tries every
-//! held session, as does a change of the homes the fleet is known to list. A rescan of the log,
-//! which passes over the entries written since the last pass, tries every ended session at this
-//! home, as the start does.
+//! mapped to the held sessions its record names; when nothing is held, no record is read for it.
+//! A dependent deleted outright names nothing any more, so its deletion tries every held session, as
+//! does a change of the homes the fleet is known to list. A rescan of the log, which passes over the
+//! entries written since the last pass, tries every ended session at this home, as the start does.
 //!
 //! A session flotilla did not start (#5323) ends here too: nothing else observes its end. Once
 //! disconnected it is tried as an ended one is, and ends, then retires, when its client did not come

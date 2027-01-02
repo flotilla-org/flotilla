@@ -14,12 +14,13 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_mcp::{
     daemon::SocketVerbs,
-    server::{Caller, Conversation, Server},
+    server::{Caller, Conversation, Server, Verbs},
     tools::Context,
 };
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FleetDesignation, FleetPerson, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How a fleet's daemon ends.
 #[derive(Clone, Copy, Debug)]
@@ -283,6 +284,31 @@ async fn an_idle_agent_keeps_its_session_over_a_restart() {
         let heard = agent.call(Some("thread-1"), "session_wait", json!({})).await;
         assert!(heard["structuredContent"].to_string().contains("Lunch."), "{ending:?}: {heard}");
     }
+}
+
+// Behaviour (#6205): a daemon that refuses the session as it comes back, having failed itself, is asked
+// again though the agent makes no call. A stand-in answers, to refuse just then.
+#[tokio::test(start_paused = true)]
+async fn a_refused_return_is_tried_again() {
+    let directory = tempfile::Builder::new().prefix("fs-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("d.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("the stand-in's socket");
+    let verbs = SocketVerbs::new(DaemonEndpoint::Local(socket), Default::default());
+    let conversation = Conversation { harness: "codex".into(), id: "thread-1".into() };
+    let answer = async |status: &str, body: &str| {
+        let (mut stream, _) = listener.accept().await.expect("the session's stream");
+        stream.read_buf(&mut Vec::with_capacity(4096)).await.expect("its request");
+        let answer = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}\n", body.len() + 1);
+        stream.write_all(answer.as_bytes()).await.expect("answered");
+        stream
+    };
+    let opened = json!({ "session": "host:h/session:outside-1" }).to_string();
+    let (connected, first) = tokio::join!(verbs.connect(&conversation), answer("200 OK", &opened));
+    connected.expect("connected");
+    drop(first);
+    drop(answer("400 Bad Request", &json!({ "message": "the store: disk I/O error" }).to_string()).await);
+    let again = tokio::time::timeout(Duration::from_secs(60), answer("200 OK", &opened)).await;
+    drop(again.expect("it is asked again"));
 }
 
 // Behaviour (#6205): a session whose agent went while the daemon was away, and which nothing holds,
