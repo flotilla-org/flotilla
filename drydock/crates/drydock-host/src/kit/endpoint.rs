@@ -1,23 +1,20 @@
 //! An API that drydock dials itself rather than through the host's HTTPS
 //! client: a Unix socket on this machine, or TCP with TLS and a client
-//! certificate. Requests still go through [`HttpClient`], HTTP/1.1 on a
+//! certificate. Requests still go through [`Network`], HTTP/1.1 on a
 //! fresh connection each, and [`Endpoint::upgrade`] takes a connection over
 //! for a byte stream. Plain TCP is never dialled.
 use super::Vendor;
-use crate::module::{ByteStream, HttpClient, Result, refused};
+use crate::module::{ByteStream, Network, Request, Result, refused};
 use async_trait::async_trait;
 use bytes::Bytes;
+use http::header::{CONNECTION, CONTENT_LENGTH, HOST, HeaderValue, UPGRADE};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, client::conn::http1};
 use hyper_util::rt::TokioIo;
-use reqwest::{
-    Url,
-    header::{CONNECTION, CONTENT_LENGTH, HOST, HeaderValue, UPGRADE},
-};
-use rigging_http_client::ChannelLabel;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use serde::Deserialize;
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use url::Url;
 
 /// A request's deadline when it sets none, as the host's HTTPS client has.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -108,7 +105,7 @@ impl Endpoint {
         }
     }
     /// `request` on a new connection, answered once its head arrives.
-    async fn exchange(&self, request: reqwest::Request) -> std::result::Result<http::Response<Incoming>, String> {
+    async fn exchange(&self, request: Request) -> std::result::Result<http::Response<Incoming>, String> {
         let url = request.url();
         if url.origin() != self.base.origin() {
             return Err("request names another endpoint".into());
@@ -121,7 +118,7 @@ impl Endpoint {
         builder = builder.header(HOST, authority);
         let body = match request.body() {
             None => Bytes::new(),
-            Some(body) => Bytes::copy_from_slice(body.as_bytes().ok_or("a streamed request body")?),
+            Some(body) => body.clone(),
         };
         let request = builder.body(Full::new(body)).map_err(|e| e.to_string())?;
         let stream = self.connect().await.map_err(|e| e.to_string())?;
@@ -136,7 +133,7 @@ impl Endpoint {
     }
     /// `request`, its answer read as it arrives when it succeeds. The request's
     /// deadline is for the head alone: the body has none.
-    pub async fn stream(&self, request: reqwest::Request) -> std::result::Result<Opened, String> {
+    pub async fn stream(&self, request: Request) -> std::result::Result<Opened, String> {
         let deadline = request.timeout().copied().unwrap_or(REQUEST_TIMEOUT);
         let answer = async {
             let response = self.exchange(request).await?;
@@ -144,12 +141,12 @@ impl Endpoint {
                 return Ok(Opened::Answered(whole(response).await?));
             }
             let chunks = futures::StreamExt::map(response.into_body().into_data_stream(), |chunk| chunk.map_err(io::Error::other));
-            Ok(Opened::Stream(super::feed::chunks(chunks)))
+            Ok(Opened::Stream(crate::module::chunks(chunks)))
         };
         tokio::time::timeout(deadline, answer).await.map_err(|_| "request timed out".to_owned())?
     }
     /// `request` asking to switch to `protocol`, within its deadline.
-    pub async fn upgrade(&self, mut request: reqwest::Request, protocol: &'static str) -> std::result::Result<Opened, String> {
+    pub async fn upgrade(&self, mut request: Request, protocol: &'static str) -> std::result::Result<Opened, String> {
         request.headers_mut().insert(CONNECTION, HeaderValue::from_static("Upgrade"));
         request.headers_mut().insert(UPGRADE, HeaderValue::from_static(protocol));
         let deadline = request.timeout().copied().unwrap_or(REQUEST_TIMEOUT);
@@ -176,8 +173,8 @@ async fn whole(response: http::Response<Incoming>) -> std::result::Result<http::
 }
 
 #[async_trait]
-impl HttpClient for Endpoint {
-    async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+impl Network for Endpoint {
+    async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
         let deadline = request.timeout().copied().unwrap_or(REQUEST_TIMEOUT);
         let answer = async { whole(self.exchange(request).await?).await };
         tokio::time::timeout(deadline, answer).await.map_err(|_| "request timed out".to_owned())?

@@ -84,7 +84,7 @@ for key, entry in want.items():
 
 # Proc macros that only wasm32 crates use: they run on the machine that builds, and Buck
 # configures a web build's graph on every platform, so Reindeer has to resolve them for all.
-HOST_MACROS = {"worker-macros": ["queue"]}
+HOST_MACROS = {"worker-macros": ["queue"], "wit-bindgen-rust-macro": []}
 for p in everything:
     if p["name"] in HOST_MACROS:
         key = (p["name"], p["version"], p["source"])

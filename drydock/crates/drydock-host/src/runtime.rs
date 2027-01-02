@@ -200,7 +200,12 @@ impl Module for RuntimeModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(SIZES.disk.0) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(
+        &self,
+        name: &str,
+        config: &ProviderConfiguration,
+        http: Arc<dyn crate::module::Network>,
+    ) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Runtime settings: {e}")))?;
         if [settings.poll_seconds, settings.build_poll_seconds, settings.exec_seconds].contains(&0)
@@ -213,7 +218,7 @@ impl Module for RuntimeModule {
             return Err(refused("a Runtime provider's name becomes a label value: no ':' and at most 256 characters"));
         }
         let api = Api::new(RUNTIME, &settings.api_url, Auth::Bearer, http)?.classify(classify);
-        let image_users = ImageUsers::new(api.http().clone());
+        let image_users = ImageUsers::new(api.network().clone());
         Ok(Arc::new(Runtime { name: name.to_owned(), ownership: config.ownership, settings, api, image_users }))
     }
 }
@@ -704,7 +709,6 @@ impl QuotaOperation for Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigging_http_client::ChannelLabel;
     use std::sync::Mutex;
 
     /// Answers each request with the next scripted (status, body), keeping
@@ -718,12 +722,12 @@ mod tests {
         registry: image_user::testing::Content,
     }
     #[async_trait]
-    impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, label: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+    impl crate::module::Network for Script {
+        async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
             if request.url().host_str() == Some("registry.test") {
-                return self.registry.execute(request, label).await;
+                return self.registry.fetch(request).await;
             }
-            let body = request.body().and_then(|b| b.as_bytes()).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+            let body = request.body().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
             let url = request.url();
             let target = url.query().map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
             self.asked.lock().unwrap().push((request.method().to_string(), target, body));

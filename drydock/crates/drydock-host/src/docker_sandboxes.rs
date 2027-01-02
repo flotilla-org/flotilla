@@ -215,7 +215,7 @@ impl Module for DockerSandboxesModule {
         let (_, cpus, mib) = SHAPES[0];
         Size { cpus: cpus as f64, memory_bytes: mib * MIB, disk_bytes: None }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(json!(config.settings)).map_err(|e| refused(format!("invalid Docker Sandboxes settings: {e}")))?;
         if [settings.poll_seconds, settings.exec_seconds, settings.upload_seconds].contains(&0) {
@@ -227,7 +227,7 @@ impl Module for DockerSandboxesModule {
             _ => f.standard(f.reason(&f.message())),
         });
         Ok(Arc::new(DockerSandboxes {
-            image_users: ImageUsers::new(api.http().clone()),
+            image_users: ImageUsers::new(api.network().clone()),
             name: name.to_owned(),
             ownership: config.ownership,
             settings,
@@ -321,7 +321,7 @@ impl DockerSandboxes {
             let reason = format!("Docker Sandboxes states no endpoint for sandbox {id} while it is {}", &*sandbox.core.status);
             return Err(ProtocolError::unavailable(reason, None));
         };
-        let endpoint = Api::new(DOCKER, &uri, Auth::Bearer, self.api.http().clone())?.classify(classify);
+        let endpoint = Api::new(DOCKER, &uri, Auth::Bearer, self.api.network().clone())?.classify(classify);
         let body = json!({"permissions": permissions});
         let issued: Issued = self.api.call(Method::POST, self.sandbox_url(id, &["endpoint-credentials"])?, Body::json(&body)?, c).await?;
         Ok((endpoint, Credentials::new(Some(Secret::new(String::from(issued.token))))))
@@ -528,7 +528,7 @@ impl Provider for DockerSandboxes {
         let process: Process = endpoint.call(Method::POST, endpoint.url(&["v1", "processes"])?, Body::json(&body)?, &scoped).await?;
         let pid = process.name.strip_prefix("processes/").filter(|p| !p.is_empty()).ok_or_else(|| DOCKER.bad_response())?;
         match self.attach(&endpoint, &scoped, &process.name, pid).await {
-            Ok(socket) => Ok(relay(socket, FRAMING)),
+            Ok(socket) => Ok(relay(drydock_network::messages(socket), FRAMING)),
             Err(error) => {
                 // The bridge would wait on stdin for good: end it, as far as Docker lets.
                 let url = endpoint.url(&["v1", "processes", pid, "signal"])?;

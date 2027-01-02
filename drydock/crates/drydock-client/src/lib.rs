@@ -1,6 +1,8 @@
 //! Typed, single-attempt host calls. Observation reconnect policy is explicit and
 //! separate from calls. Neither API stores desired state or reconciles resources.
+pub mod agent_build;
 pub mod api;
+pub mod rest;
 use drydock_protocol::*;
 use futures::{StreamExt, stream::BoxStream};
 pub use reqwest::Method;

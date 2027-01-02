@@ -7,7 +7,7 @@ use crate::{
 };
 use drydock_oci::{ImageRef, Registry};
 use drydock_protocol::*;
-use rigging_http_client::HttpClient;
+use drydock_provider::Network;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, ProtocolError>;
 /// How drydockd reaches registries when it stages an image.
 #[derive(Clone)]
 pub struct Transfer {
-    pub http: Arc<dyn HttpClient>,
+    pub http: Arc<dyn Network>,
     /// The most bytes one blob read or upload request carries, so each request
     /// fits the client's deadline however large the layer is, and the
     /// registry's own limit; a registry's `chunk_bytes` overrides it.
@@ -30,7 +30,7 @@ pub struct Transfer {
 pub const CHUNK_BYTES: u64 = 4 << 20;
 impl Default for Transfer {
     fn default() -> Self {
-        let http = rigging_http_client::ReqwestHttpClient::restricted(None, None).expect("a client without proxy or CA builds");
+        let http = drydock_network::HostNetwork::new().expect("a client without proxy or CA builds");
         Self { http: Arc::new(http), chunk_bytes: CHUNK_BYTES }
     }
 }

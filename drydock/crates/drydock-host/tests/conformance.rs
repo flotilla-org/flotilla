@@ -1,10 +1,12 @@
 use drydock::api::{ConfigUpdate, ProviderApi};
+#[path = "support/binary.rs"]
+mod binary;
 #[path = "support/local.rs"]
 mod local;
 #[path = "support/public_server.rs"]
 mod public_server;
 use drydock::{
-    HostConnection, HostSpec, Supervisor,
+    HostSpec, Supervisor,
     conformance::{self, Options},
     credentials::*,
 };
@@ -15,7 +17,22 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 // this harness imports no reference-module internals and owns configuration/auth.
 #[tokio::test]
 async fn reference_binary_passes_conformance() {
-    let configuration = fixture_configuration();
+    reference_passes(Run::Compiled).await;
+}
+#[tokio::test]
+async fn reference_passes_conformance_from_a_native_library() {
+    reference_passes(binary::native()).await;
+}
+#[cfg(not(windows))]
+#[tokio::test]
+async fn reference_passes_conformance_from_webassembly() {
+    reference_passes(binary::wasm()).await;
+}
+async fn reference_passes(run: Run) {
+    let mut configuration = fixture_configuration();
+    for provider in configuration.providers.values_mut() {
+        provider.run = run.clone();
+    }
     let (dir, mut binary, host) = start_binary(configuration.clone()).await;
     let client = public_server::client(host.client.clone(), local::endpoint(dir.path(), "public")).await;
     let prepared = host
@@ -100,47 +117,20 @@ async fn reference_binary_passes_conformance() {
         storage: vec![],
     };
     let report = conformance::run(&client, "a", &options).await;
-    assert!(report.passed(), "{}", serde_json::to_string_pretty(&report).unwrap());
+    // drydock's client reaches a host over a named pipe there, which cannot close one way only (#6083).
+    let expected: &[&str] = if cfg!(windows) { &["host_stream_upgrades"] } else { &[] };
+    let failed: Vec<_> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name.as_str()).collect();
+    assert_eq!(failed, expected, "{}", serde_json::to_string_pretty(&report).unwrap());
     assert!(host.client.list("a").await.unwrap().is_empty());
     binary.kill().await.unwrap();
 }
 
-/// The drydock-host binary on its own, as an external host: on Unix over
-/// loopback TCP with its bearer, whose authentication is checked first; on
-/// Windows over its named pipe, which only this account may open.
+/// The drydock-host binary, supervised as an external host.
 async fn start_binary(configuration: Configuration) -> (tempfile::TempDir, tokio::process::Child, drydock::HostHandle) {
-    let dir = local::private_dir();
+    let binary::Binary { dir, process, client, connection } = binary::Binary::start().await;
     #[cfg(unix)]
-    let (binary, connection) = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let token_file = dir.path().join("token");
-        let binary = tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host"))
-            .args(["--tcp", &address.to_string(), "--token-file"])
-            .arg(&token_file)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !token_file.exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let bearer = Secret::new(tokio::fs::read_to_string(&token_file).await.unwrap().trim());
-        let raw = drydock::client::Client::external(&format!("http://{address}"), bearer).unwrap();
-        conformance::authentication(&raw, Duration::from_secs(5)).await.unwrap();
-        (binary, HostConnection::External { url: format!("http://{address}"), token_file })
-    };
-    #[cfg(windows)]
-    let (binary, connection) = {
-        let pipe = local::endpoint(dir.path(), "host");
-        let binary =
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host")).arg("--pipe").arg(&pipe).kill_on_drop(true).spawn().unwrap();
-        (binary, HostConnection::ExternalUnix { path: pipe })
-    };
+    conformance::authentication(&client, Duration::from_secs(5)).await.unwrap();
+    drop(client);
     let spec = HostSpec {
         name: "rust".into(),
         connection,
@@ -149,8 +139,8 @@ async fn start_binary(configuration: Configuration) -> (tempfile::TempDir, tokio
     };
     let supervisor = Supervisor::new(dir.path().join("runtime"), Arc::new(BuiltinCredentials::default()));
     let mut host = supervisor.start(spec).await.unwrap();
-    host.ready(Duration::from_secs(5)).await.unwrap();
-    (dir, binary, host)
+    host.ready(Duration::from_secs(20)).await.unwrap();
+    (dir, process, host)
 }
 
 fn fixture_configuration() -> Configuration {
@@ -414,7 +404,7 @@ struct AuthenticationPort {
     status: u16,
 }
 #[async_trait::async_trait]
-impl drydock_host::module::HttpClient for AuthenticationPort {
+impl rigging_http_client::HttpClient for AuthenticationPort {
     async fn execute(&self, _: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.pending {

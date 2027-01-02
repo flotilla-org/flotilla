@@ -303,7 +303,12 @@ impl Module for E2bModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: 512 * MIB, disk_bytes: Some(1 << 30) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(
+        &self,
+        name: &str,
+        config: &ProviderConfiguration,
+        http: Arc<dyn crate::module::Network>,
+    ) -> Result<Arc<dyn Provider>> {
         let settings: Settings =
             serde_json::from_value(serde_json::json!(config.settings)).map_err(|e| refused(format!("invalid E2B settings: {e}")))?;
         let positive = [settings.disk_mb, settings.poll_interval_ms, settings.build_poll_seconds, settings.exec_timeout_ms];
@@ -322,7 +327,7 @@ impl Module for E2bModule {
         let api = Api::new(E2B, &settings.api_url, Auth::Header(HeaderName::from_static("x-api-key")), http)?.classify(classify);
         Ok(Arc::new(E2b {
             name: name.to_owned(),
-            image_users: ImageUsers::new(api.http().clone()),
+            image_users: ImageUsers::new(api.network().clone()),
             ownership: config.ownership,
             settings,
             api,
@@ -545,7 +550,7 @@ impl E2b {
         {
             return self.await_build(&t.id, &b.id, c).await;
         }
-        let registry = Registry::new(self.api.http().clone(), &base.registry, r.image_pull.clone(), None)?;
+        let registry = Registry::new(self.api.network().clone(), &base.registry, r.image_pull.clone(), None)?;
         let manifest = registry.platform_manifest(base, &platform()).await?;
         let config: ImageConfig =
             serde_json::from_slice(&registry.config(&base.repository, &manifest).await?).map_err(|_| E2B.bad_response())?;
@@ -1034,7 +1039,6 @@ impl QuotaOperation for E2b {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigging_http_client::ChannelLabel;
 
     /// E2B's documented requirements for the request bodies this module
     /// sends (spec/openapi.yml): `SandboxPauseRequest`, `NewSandboxV2` and
@@ -1085,9 +1089,9 @@ mod tests {
         envd_tokens: Mutex<Vec<Option<String>>>,
     }
     #[async_trait]
-    impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
-            let body = request.body().and_then(|b| b.as_bytes()).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+    impl crate::module::Network for Script {
+        async fn fetch(&self, request: Request) -> std::result::Result<http::Response<Bytes>, String> {
+            let body = request.body().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
             if let Some(breach) = contract_breach(request.method().as_str(), request.url().path(), &body) {
                 panic!("{breach}");
             }

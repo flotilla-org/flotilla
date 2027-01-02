@@ -99,7 +99,7 @@ path = "lib.rs"
 "png" = {version = "=0.18.1"}
 "png-0_17" = {version = "=0.17.16", package = "png"}
 "pollster" = {version = "=0.4.0"}
-"postcard" = {version = "=1.2.0", features = ["alloc"]}
+"postcard" = {version = "=1.2.0", features = ["alloc", "use-std"]}
 "proc-macro2" = {version = "=1.0.107", features = ["default", "proc-macro"]}
 "prometheus-parse" = {version = "=0.2.5"}
 "prost" = {version = "=0.14.6"}
@@ -160,7 +160,7 @@ path = "lib.rs"
 "tower-http-0_6" = {version = "=0.6.11", package = "tower-http", features = ["catch-panic", "follow-redirect"]}
 "tracing" = {version = "=0.1.45", features = ["log", "std"]}
 "tracing-opentelemetry" = {version = "=0.34.0", default-features = false}
-"tracing-subscriber" = {version = "=0.3.24", features = ["env-filter", "fmt", "json"]}
+"tracing-subscriber" = {version = "=0.3.24", features = ["env-filter", "fmt", "json", "registry"]}
 "trybuild" = {version = "=1.0.128"}
 "tsify" = {version = "=0.5.8", default-features = false, features = ["js"]}
 "tui-input" = {version = "=0.15.6"}
@@ -175,9 +175,12 @@ path = "lib.rs"
 "wasm-bindgen" = {version = "=0.2.130"}
 "wasm-bindgen-futures" = {version = "=0.4.80"}
 "wasm-bindgen-test" = {version = "=0.3.80"}
+"wasmtime" = {version = "=52.0.1", default-features = false, features = ["call-hook", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"]}
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
 "wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
+"wit-bindgen-rust-macro" = {version = "=0.64.1"}
+"wit-parser" = {version = "=0.264.0", default-features = false, features = ["std"]}
 "worker-macros" = {version = "=0.9.0", features = ["queue"]}
 "xa11y-core" = {version = "=0.17.2", default-features = false, features = ["test-support"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
@@ -222,8 +225,15 @@ path = "lib.rs"
 "winnow" = {version = "=1.0.5", features = ["alloc", "ascii", "binary", "parser"]}
 "zerocopy" = {version = "=0.8.66", features = ["derive", "simd"]}
 
+[target."cfg(not(target_family = \"wasm\"))".dependencies]
+"libloading" = {version = "=0.8.9"}
+"wasmtime-wasi" = {version = "=52.0.1", default-features = false, features = ["p2", "p3"]}
+
 [target."cfg(target_arch = \"wasm32\")".dependencies]
 "worker" = {version = "=0.9.0"}
+
+[target."cfg(target_family = \"wasm\")".dependencies]
+"wit-bindgen" = {version = "=0.64.1", features = ["async-spawn"]}
 
 [target."cfg(target_os = \"linux\")".dependencies]
 "accesskit_unix" = {version = "=0.24.2"}

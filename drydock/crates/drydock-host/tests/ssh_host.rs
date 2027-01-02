@@ -3,7 +3,7 @@
 //! The module is Unix only: it is not built on Windows.
 #![cfg(unix)]
 use drydock_host::{
-    module::{Credentials, HttpClient, Module, Provider},
+    module::{Credentials, Module, Network, Provider, Request},
     ssh_host::SshHostModule,
 };
 use drydock_protocol::*;
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 struct NoHttp;
 #[async_trait::async_trait]
-impl HttpClient for NoHttp {
-    async fn execute(&self, _: reqwest::Request, _: &rigging_http_client::ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
+impl Network for NoHttp {
+    async fn fetch(&self, _: Request) -> Result<http::Response<bytes::Bytes>, String> {
         Err("ssh_host makes no HTTP calls".into())
     }
 }

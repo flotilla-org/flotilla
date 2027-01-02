@@ -1,0 +1,2 @@
+# Only so that its own tests have an OUT_DIR.
+buildscript.run = false

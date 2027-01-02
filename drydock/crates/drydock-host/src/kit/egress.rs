@@ -1,13 +1,9 @@
 //! Destinations and addresses as every vendor's rules need them: CIDRs and
 //! names in one normal form, private addresses no public builder or proxy
 //! reaches, and registry hosts on them.
-pub use crate::module::egress::{normal_cidr, normal_host};
+pub use crate::module::egress::{ipv6, normal_cidr, normal_host};
 use async_trait::async_trait;
 use std::{net::IpAddr, time::Duration};
-/// Whether a host is an IPv6 literal (bare or bracketed).
-pub fn ipv6(host: &str) -> bool {
-    host.contains(':') || host.starts_with('[')
-}
 
 /// Addresses no public builder or proxy reaches: private, loopback,
 /// link-local, unspecified, broadcast, shared (100.64/10), IETF protocol

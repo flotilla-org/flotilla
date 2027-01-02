@@ -1,6 +1,6 @@
 // The one fake provider shared by the bridge, loader and runtime tests.
 #![allow(dead_code)]
-use drydock_host::module::HttpClient;
+use drydock_host::module::{Network, Request};
 use drydock_host::reference;
 use drydock_protocol::*;
 use std::time::Duration;
@@ -53,7 +53,7 @@ pub struct VendorState {
 }
 pub struct ControlledModule(pub std::sync::Arc<Control>);
 pub struct ControlledProvider {
-    http: std::sync::Arc<dyn HttpClient>,
+    http: std::sync::Arc<dyn Network>,
     inner: std::sync::Arc<dyn drydock_host::module::Provider>,
     control: std::sync::Arc<Control>,
 }
@@ -73,7 +73,7 @@ impl drydock_host::module::Module for ControlledModule {
         &self,
         name: &str,
         c: &ProviderConfiguration,
-        http: std::sync::Arc<dyn HttpClient>,
+        http: std::sync::Arc<dyn Network>,
     ) -> drydock_host::module::Result<std::sync::Arc<dyn drydock_host::module::Provider>> {
         self.0.configured.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.0.slow_configure.load(std::sync::atomic::Ordering::SeqCst) {
@@ -131,13 +131,9 @@ impl drydock_host::module::Provider for ControlledProvider {
         }
         if self.control.execute_http.load(std::sync::atomic::Ordering::SeqCst) {
             let url = self.control.http_url.lock().unwrap().clone().unwrap_or_else(|| "https://vendor.example/prepare".into());
-            let mut request = reqwest::Request::new(reqwest::Method::GET, url.parse().unwrap());
+            let mut request = Request::new(http::Method::GET, url.parse().unwrap());
             request.headers_mut().insert("Authorization", format!("Bearer {}", c.token().unwrap().expose()).parse().unwrap());
-            let response = self
-                .http
-                .execute(request, &rigging_http_client::http_channel_label("GET", &url))
-                .await
-                .map_err(|_| ProtocolError::unavailable("transport failure", None))?;
+            let response = self.http.fetch(request).await.map_err(|_| ProtocolError::unavailable("transport failure", None))?;
             if response.status() == 401 {
                 return Err(ProtocolError::CredentialRejected { reason: "vendor rejected credential".into() });
             }

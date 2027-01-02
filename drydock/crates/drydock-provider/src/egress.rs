@@ -13,3 +13,7 @@ pub fn normal_cidr(cidr: &str) -> Option<String> {
 pub fn normal_host(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
+/// Whether a host is an IPv6 literal (bare or bracketed).
+pub fn ipv6(host: &str) -> bool {
+    host.contains(':') || host.starts_with('[')
+}

@@ -61,7 +61,7 @@ impl Module for SshHostModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: kit::GIB, disk_bytes: None }
     }
-    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, c: &ProviderConfiguration, _: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings: Settings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map")).map_err(|e| {
             refused(format!("invalid ssh_host settings (address, port, user, host_key and identity_file, and an optional directory): {e}"))
         })?;
@@ -331,7 +331,7 @@ impl Machine for SshHost {
                 self.settings.user
             )),
             Ok(Facts { root: None, .. }) => missing(format!("{} has no XDG_RUNTIME_DIR; set `directory`", self.machine())),
-            Ok(Facts { platform: Some(platform), .. }) => match drydock_provider::agent_build::agent_build(&platform) {
+            Ok(Facts { platform: Some(platform), .. }) => match drydock_client::agent_build::agent_build(&platform) {
                 Ok(_) => Readiness::Ready,
                 Err(reason) => missing(reason),
             },
@@ -374,7 +374,7 @@ impl Machine for SshHost {
         let dir = self.dir(id).await?;
         vessels::check_socket(Path::new(&dir), "directory")?;
         let platform = record.platform.as_ref().ok_or_else(|| refused("a vessel needs its platform"))?;
-        let build = drydock_provider::agent_build::agent_build(platform)
+        let build = drydock_client::agent_build::agent_build(platform)
             .map_err(|reason| unavailable(format!("no agent build for {platform}: {reason}")))?;
         let build_error = |e: std::io::Error| unavailable(format!("agent build {}: {e}", build.display()));
         let mut file = tokio::fs::File::open(&build).await.map_err(build_error)?;

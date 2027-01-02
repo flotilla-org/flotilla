@@ -1,0 +1,4 @@
+# It writes instruction selection from its ISLE rules, and into its version the commit of the Git
+# repository it finds itself in: with this it finds none, not ours.
+[buildscript.run]
+env = {GIT_DIR = "/nonexistent"}

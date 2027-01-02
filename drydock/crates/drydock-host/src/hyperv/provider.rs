@@ -77,7 +77,7 @@ impl Module for HyperVModule {
     fn smallest_size(&self) -> Size {
         Size { cpus: 1.0, memory_bytes: 256 * MIB, disk_bytes: Some(64 * MIB) }
     }
-    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+    async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn Network>) -> Result<Arc<dyn Provider>> {
         let settings = Settings::parse(&json!(config.settings))?;
         let (cache, kernel) = (settings.cache.clone().expect("parsed"), settings.kernel.clone().expect("parsed"));
         let kernel_identity = check_kernel(&kernel).await?;
@@ -171,7 +171,7 @@ pub struct HyperV {
     kernel: PathBuf,
     kernel_identity: String,
     settings: Settings,
-    http: Arc<dyn HttpClient>,
+    http: Arc<dyn Network>,
     image_users: ImageUsers,
     live: LiveMap,
     generation: AtomicU64,

@@ -33,7 +33,7 @@ fn internal(reason: impl Into<String>, error: impl std::fmt::Display) -> Protoco
 /// together unpacking to no more than `budget` bytes, which they spend.
 #[allow(clippy::too_many_arguments)]
 pub async fn pull(
-    http: Arc<dyn rigging_http_client::HttpClient>,
+    http: Arc<dyn drydock_provider::Network>,
     reference: &str,
     credential: Option<RegistryCredential>,
     platform: &Platform,

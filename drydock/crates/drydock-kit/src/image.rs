@@ -1,7 +1,7 @@
 //! Prepare's checks and the names prepared forms are recorded under.
 use super::{Vendor, digest};
-use crate::module::{Result, prepare_platform, prepare_route, refused};
 use drydock_protocol::*;
+use drydock_provider::{Result, prepare_platform, prepare_route, refused};
 
 /// A reference pinned by sha256 digest, its name made only of the
 /// characters an image reference uses (letters, digits, `.`, `_`, `-`, `/`

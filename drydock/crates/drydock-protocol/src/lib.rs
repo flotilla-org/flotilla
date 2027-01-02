@@ -64,6 +64,9 @@ pub struct Configuration {
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfiguration {
     pub module: String,
+    /// How the module's code runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub run: Run,
     /// Non-secret vendor-specific configuration only.
     #[serde(default)]
     pub settings: BTreeMap<String, serde_json::Value>,
@@ -101,6 +104,34 @@ pub struct ProviderConfiguration {
     /// Server only: how the memory of the devices this instance lends is held.
     #[serde(default, skip_serializing_if = "is_default")]
     pub devices: DeviceSettings,
+}
+/// How a provider's module runs. A file is named, not located: it is one in
+/// the folder that whoever runs drydock-host gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Run {
+    /// As part of drydock-host.
+    #[default]
+    Compiled,
+    /// From a native library, which can do whatever drydock-host can.
+    Native { file: String },
+    /// From a WebAssembly component.
+    Wasm {
+        file: String,
+        /// The hosts it may reach, wherever they are. Absent: any host whose
+        /// addresses are not private.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<Vec<String>>,
+        /// How long it may run each time drydock-host enters it before it is
+        /// stopped. Waiting does not count.
+        #[serde(default = "Run::default_limit_ms")]
+        limit_ms: u64,
+    },
+}
+impl Run {
+    fn default_limit_ms() -> u64 {
+        10_000
+    }
 }
 impl ProviderConfiguration {
     /// The configuration a host receives: without the server-only keys.

@@ -20,6 +20,7 @@ src/generated is untracked, so it compared generate's output with itself.
 
 load("@prelude//:rules.bzl", "genrule", "http_file")
 load("@toolchains//node:defs.bzl", "pnpm_build", "pnpm_project", "pnpm_test")
+load("@toolchains//wasip3:defs.bzl", "wasip3")
 load("//buck2/script_test:defs.bzl", "script_test")
 load("//drydock/hosts/typescript:pnpm-lock.bzl", "PACKAGES")
 
@@ -92,6 +93,10 @@ def _packed(name, program):
     )
 
 def targets():
+    # The provider files drydock-host loads: `[cdylib]` of the same crates is the native form.
+    wasip3(name = "drydock-part-reference-wasm", actual = ":drydock-part-reference[cdylib]")
+    wasip3(name = "drydock-part-reference-second-wasm", actual = ":drydock-part-reference--second[cdylib]")  # for tests
+    wasip3(name = "drydock-part-sprites-wasm", actual = ":drydock-part-sprites[cdylib]")
     for name, program in STATIC_PROGRAMS.items():
         native.configured_alias(
             name = name + "-linked",

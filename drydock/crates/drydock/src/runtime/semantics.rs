@@ -102,13 +102,21 @@ const LAST_PROBE: Duration = Duration::from_secs(2);
 pub(super) enum Settles {
     Running,
     Stopped,
+    /// Stopped, and not with the disk alone: a vendor whose suspend keeps
+    /// memory can pass through a stop that says it kept only the disk.
+    /// Sprites' feed said `warm_stopped` for 125 ms before `suspended`
+    /// (recorded live on 2027-01-01).
+    Suspended,
     Gone,
 }
 impl Settles {
     pub(super) fn by(self, state: &Observation) -> bool {
         matches!(
             (self, state),
-            (Self::Running, Observation::Running) | (Self::Stopped, Observation::Stopped { .. }) | (Self::Gone, Observation::Gone { .. })
+            (Self::Running, Observation::Running)
+                | (Self::Stopped, Observation::Stopped { .. })
+                | (Self::Suspended, Observation::Stopped { kept: None | Some(Kept::Memory), .. })
+                | (Self::Gone, Observation::Gone { .. })
         )
     }
 }
@@ -201,7 +209,7 @@ impl Added {
     /// unavailable at the deadline, naming the last poll's error if the
     /// observer's polls were failing. It answers at once, unavailable, when
     /// the observer cannot see the provider.
-    async fn until(&self, id: &str, what: &str, done: fn(&Observation) -> bool) -> Result<Environment> {
+    async fn until(&self, id: &str, what: &str, done: impl Fn(&Observation) -> bool + Send) -> Result<Environment> {
         if let Some(readiness) = self.blind() {
             return Err(ProtocolError::unavailable(
                 format!(
@@ -286,6 +294,14 @@ impl Added {
             result = self.inner.destroy(id, c).await;
         }
         result
+    }
+    /// What a suspend settles to, and its words for a wait: with its memory,
+    /// where the module declares that a suspend keeps it.
+    fn suspend_settles(&self) -> (Settles, &'static str) {
+        match self.inner.capabilities().suspend_preserves_memory {
+            Some(true) => (Settles::Suspended, "stopped with its memory"),
+            _ => (Settles::Stopped, "stopped"),
+        }
     }
     async fn running(&self, id: &str) -> Result<Environment> {
         self.until(id, "running", |s| matches!(s, Observation::Running)).await
@@ -423,8 +439,22 @@ impl Provider for Added {
         };
         Ok(if created { Provisioned::Created(e) } else { Provisioned::Existing(e) })
     }
+    /// This instance's rows. One being destroyed that claims no egress keeps
+    /// what the observer holds of it: a vendor can stop answering for an
+    /// environment's rules before it is gone, which is no change of them.
     async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
-        Ok(self.inner.list(c).await?.into_iter().filter(|e| self.ours(e)).collect())
+        let mut rows = self.inner.list(c).await?;
+        rows.retain(|e| self.ours(e));
+        for row in &mut rows {
+            if matches!(row.state, Observation::Transitioning { phase: TransitionPhase::Destroying })
+                && row.egress == Enforcement::Advisory
+                && row.egress_policy.is_none()
+                && let Some(held) = self.observed.held(&row.id)
+            {
+                (row.egress, row.egress_policy) = (held.egress, held.egress_policy);
+            }
+        }
+        Ok(rows)
     }
     // Inspect is not owner-checked: it changes nothing, and the observer
     // inspects whatever a client asks about.
@@ -527,9 +557,10 @@ impl SuspendResume for Added {
                 }
             })?
         };
-        self.observed.watch(id, "suspend", Settles::Stopped);
+        let (settles, what) = self.suspend_settles();
+        self.observed.watch(id, "suspend", settles);
         if self.settle {
-            self.until(id, "stopped", |s| matches!(s, Observation::Stopped { .. })).await?;
+            self.until(id, what, |s| settles.by(s)).await?;
         }
         Ok(token)
     }

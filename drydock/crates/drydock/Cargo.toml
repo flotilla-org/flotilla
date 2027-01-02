@@ -9,6 +9,7 @@ drydock-provider = {workspace = true}
 drydock-agent = {workspace = true}
 drydock-transport = {workspace = true, features = ["websocket"]}
 drydock-oci = {workspace = true}
+drydock-network = {workspace = true}
 percent-encoding = {workspace = true}
 rigging-paths.workspace = true
 rigging-http-serve.workspace = true
