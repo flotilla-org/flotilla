@@ -63,8 +63,10 @@ def targets():
 
     # The program in front of every packed one (crates/rigging-packed), for the host's CPU.
     # No Cargo target: it has no standard library, so it builds only where a panic aborts.
+    musl = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64")
     rust_binary(
         name = "rigging-unpacker-program",
+        default_target_platform = musl if native.host_info().os.is_linux else None,
         srcs = ["crates/rigging-packed/unpacker/main.rs", "crates/rigging-packed/src/format.rs"],
         crate = "rigging_unpacker",
         crate_root = "crates/rigging-packed/unpacker/main.rs",
@@ -76,7 +78,7 @@ def targets():
     native.configured_alias(
         name = "rigging-unpacker",
         actual = ":rigging-unpacker-program",
-        platform = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64"),
+        platform = musl,
         target_compatible_with = ["prelude//os:linux"],
         visibility = ["PUBLIC"],
     )
