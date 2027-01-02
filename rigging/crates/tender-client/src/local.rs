@@ -4,30 +4,32 @@
 use std::{
     collections::VecDeque,
     future::pending,
-    io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
 use rigging_http_client::StreamingBody;
-use rigging_stream::{ByteStream, local};
+use rigging_stream::local;
 use serde_json::from_slice;
 use tender_types::{
     PublicationId,
-    api::{BindingEntry, Diagnostics, Event},
+    api::Event,
     paths::binding_path,
+    protection::Protection,
+    reason::{CannotOpen, Passing, Reason},
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tracing::warn;
 
-use crate::{ControlError, Events, Reach, Starts, Tender, TenderControl, TenderWatch, Unanswered};
+use crate::{Changes, Connection, ControlError, Published, Reach, Tender, TenderControl, TenderWatch, Unanswered, standing::Known};
 
 impl Tender {
     /// The Tender whose runtime directory is `runtime`
     /// (`tender_types::paths::runtime_dir` finds this account's). It need not
     /// run yet.
     pub fn at(runtime: &Path) -> Result<Self, String> {
-        Ok(Self::over(Local { runtime: runtime.to_owned(), control: TenderControl::open(runtime)? }))
+        Ok(Self::over(Arc::new(Local { runtime: runtime.to_owned(), control: TenderControl::open(runtime)? })))
     }
 }
 
@@ -45,47 +47,119 @@ impl From<ControlError> for Unanswered {
     }
 }
 
-#[async_trait]
-impl Reach for Local {
-    async fn diagnostics(&self) -> Result<Diagnostics, Unanswered> {
-        Ok(self.control.diagnostics().await?)
-    }
-
-    async fn bindings(&self) -> Result<Vec<BindingEntry>, Unanswered> {
-        Ok(self.control.bindings().await?)
-    }
-
-    async fn events(&self) -> Result<Box<dyn Events>, Unanswered> {
-        Ok(Box::new(Lines { body: self.control.events().await?, line: Vec::new(), events: VecDeque::new() }))
-    }
-
-    async fn open(&self, id: &PublicationId) -> io::Result<ByteStream> {
-        local::connect(&binding_path(&self.runtime, id)).await
-    }
-
-    fn starts(&self) -> Box<dyn Starts> {
-        Box::new(Control::new(&self.runtime))
+impl Local {
+    /// The Bindings last: a member already followed by then has its own.
+    async fn known(&self) -> Result<Known, Unanswered> {
+        let diagnostics = self.control.diagnostics().await?;
+        Ok(Known::whole(diagnostics, self.control.bindings().await?))
     }
 }
 
-struct Control {
+fn cannot(id: &PublicationId, reason: Reason) -> CannotOpen {
+    CannotOpen { publication: id.clone(), reason, publisher: None, instance: None }
+}
+
+#[async_trait]
+impl Reach for Arc<Local> {
+    async fn list(&self) -> Result<Vec<Published>, Unanswered> {
+        Ok(self.known().await?.published())
+    }
+
+    async fn standing(&self, id: &PublicationId) -> Result<Protection, CannotOpen> {
+        let bindings = self.control.bindings().await.map_err(|error| cannot(id, Unanswered::from(error).into()))?;
+        if let Ok(protection) = Known::of(bindings).standing(id) {
+            return Ok(protection);
+        }
+        self.known().await.map_err(|unanswered| cannot(id, unanswered.into()))?.standing(id)
+    }
+
+    async fn open(&self, id: &PublicationId) -> Result<Connection, CannotOpen> {
+        let before = self.standing(id).await?;
+        let opened = local::connect(&binding_path(&self.runtime, id)).await;
+        // What closed since is the reason, and what moved since is not what was read before.
+        let after = self.standing(id).await?;
+        match opened {
+            Ok(stream) => Ok(Connection { stream, protection: if after == before { after } else { Protection::default() } }),
+            Err(error) => Err(cannot(id, Reason::TryAgain { cause: Passing::NothingAnswered { detail: error.to_string() } })),
+        }
+    }
+
+    fn watch(&self) -> Box<dyn Changes> {
+        let starts = Starts::new(&self.runtime);
+        Box::new(Followed { tender: self.clone(), starts, events: None, known: Known::default(), lost: false })
+    }
+}
+
+/// The list as Tender's event feed changes it, across its stops and starts.
+struct Followed {
+    tender: Arc<Local>,
+    starts: Starts,
+    events: Option<Lines>,
+    known: Known,
+    /// Whether it did not answer, and that was told.
+    lost: bool,
+}
+
+#[async_trait]
+impl Changes for Followed {
+    async fn next(&mut self) -> Option<Result<Vec<Published>, Unanswered>> {
+        loop {
+            match self.step().await {
+                Ok(true) => {
+                    self.lost = false;
+                    return Some(Ok(self.known.published()));
+                }
+                Ok(false) => {}
+                Err(_) if self.lost => self.starts.next().await,
+                Err(unanswered) => {
+                    self.lost = true;
+                    return Some(Err(unanswered));
+                }
+            }
+        }
+    }
+}
+
+impl Followed {
+    /// Takes one event; whether what is known is then whole.
+    async fn step(&mut self) -> Result<bool, Unanswered> {
+        let Some(events) = &mut self.events else {
+            self.starts.arm();
+            // Which instance this is comes with no event.
+            let instance = self.tender.control.diagnostics().await?.instance.fingerprint;
+            let body = self.tender.control.events().await?;
+            self.events = Some(Lines { body, line: Vec::new(), events: VecDeque::new() });
+            self.known = Known::by(instance);
+            return Ok(false);
+        };
+        match events.next().await {
+            Some(event) => Ok(self.known.apply(event)),
+            None => {
+                self.events = None;
+                Err(Unanswered::NoTender("it stopped".into()))
+            }
+        }
+    }
+}
+
+/// Tells when a Tender that did not answer may answer again.
+struct Starts {
     watch: TenderWatch,
     woken: UnboundedReceiver<()>,
 }
 
-impl Control {
+impl Starts {
     fn new(runtime: &Path) -> Self {
         let (wake, woken) = unbounded_channel();
         Self { watch: TenderWatch::new(runtime.to_owned(), wake), woken }
     }
-}
 
-#[async_trait]
-impl Starts for Control {
+    /// Called before each time Tender is asked, so that no start after that is missed.
     fn arm(&mut self) {
         self.watch.arm();
     }
 
+    /// Returns once Tender may have started since `arm`. Dropping the future loses nothing.
     async fn next(&mut self) {
         if self.woken.recv().await.is_none() {
             // Nothing watches, which was said when that failed: no start will be seen.
@@ -104,8 +178,8 @@ struct Lines {
     events: VecDeque<Event>,
 }
 
-#[async_trait]
-impl Events for Lines {
+impl Lines {
+    /// `None` once Tender stops, or the feed is lost. Dropping the future loses no event.
     async fn next(&mut self) -> Option<Event> {
         loop {
             if let Some(event) = self.events.pop_front() {

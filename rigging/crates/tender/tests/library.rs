@@ -132,7 +132,9 @@ async fn a_direct_publication_opens_or_says_why_not() {
     let (mut watch, mut second) = (watched.watch(), watched.watch());
     let serving = publish(&b, &id).await;
     let listed = |published: &[Published]| published.iter().any(|entry| entry.publication == id && entry.standing.is_ok());
-    timeout(Duration::from_secs(15), async { while !listed(&watch.next().await.expect("Tender runs")) {} }).await.expect("watched");
+    timeout(Duration::from_secs(15), async { while !listed(&watch.next().await.expect("open").expect("Tender runs")) {} })
+        .await
+        .expect("watched");
     assert!(listed(&library(&a).list().await.expect("listed")));
 
     several_at_once(&opener).await;
@@ -172,7 +174,7 @@ async fn a_direct_publication_opens_or_says_why_not() {
     a.stop().await;
     fails("A is gone", &opener, |reason| matches!(reason, Reason::NoTender { .. })).await;
     for watch in [&mut watch, &mut second] {
-        timeout(Duration::from_secs(15), async { while !matches!(watch.next().await, Err(Unanswered::NoTender(_))) {} })
+        timeout(Duration::from_secs(15), async { while !matches!(watch.next().await, Some(Err(Unanswered::NoTender(_)))) {} })
             .await
             .expect("told");
     }
@@ -184,7 +186,7 @@ async fn a_direct_publication_opens_or_says_why_not() {
     let waiting = [back(watch), back(second)];
     a.start_again().await;
     for told in waiting {
-        told.await.expect("watched").expect("told again").expect("A runs");
+        told.await.expect("watched").expect("told again").expect("open").expect("A runs");
     }
 }
 

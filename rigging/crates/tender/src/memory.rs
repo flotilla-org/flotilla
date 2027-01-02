@@ -828,6 +828,9 @@ impl State {
             self.lease_changes.send_replace(());
         }
         self.changes.send_replace(());
+        // A watch whose caller may no longer browse closes, which is how it is told.
+        let browse = &self.browse;
+        self.watchers.retain(|(caller, _)| browse.contains(caller));
         let snapshots: Vec<_> = self.watchers.iter().map(|(caller, _)| self.visible(caller)).collect();
         self.watchers = self
             .watchers

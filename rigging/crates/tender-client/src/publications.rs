@@ -12,60 +12,59 @@ use std::{
 use async_trait::async_trait;
 use rigging_stream::{ByteStream, Open};
 use tender_types::{
-    Label, PublicationId,
-    api::{BindingEntry, Diagnostics, Event},
+    Fingerprint, Label, PublicationId,
     protection::Protection,
-    reason::{CannotOpen, Passing, Reason},
+    reason::{CannotOpen, NoAnswer, NoStream, Reason, Refusal},
 };
 
-use crate::standing::Known;
-
-/// What a program needs of its Tender, and all that differs with where it
-/// runs: beside one it is Tender's sockets. A program with none beside it can
-/// have another that speaks Tender's own protocol. What an answer means is
-/// decided above this, the same for each.
+/// Wherever a program reaches publications: through the Tender beside it, or
+/// at one machine ([`crate::Machine`]) where there is none. Each answers from
+/// what it knows, and says nothing of what it does not.
 #[async_trait]
 pub trait Reach: Send + Sync {
-    async fn diagnostics(&self) -> Result<Diagnostics, Unanswered>;
-    async fn bindings(&self) -> Result<Vec<BindingEntry>, Unanswered>;
-    /// Its events from now, the current state first.
-    async fn events(&self) -> Result<Box<dyn Events>, Unanswered>;
-    /// A fresh stream to `id`. An error means that nothing answered there.
-    async fn open(&self, id: &PublicationId) -> io::Result<ByteStream>;
-    /// Its starts and stops, for one watch to wait on.
-    fn starts(&self) -> Box<dyn Starts>;
+    /// Every publication offered here, those that can't be opened now included.
+    async fn list(&self) -> Result<Vec<Published>, Unanswered>;
+    /// How a connection opened now would be protected, or why none can be.
+    async fn standing(&self, id: &PublicationId) -> Result<Protection, CannotOpen>;
+    async fn open(&self, id: &PublicationId) -> Result<Connection, CannotOpen>;
+    fn watch(&self) -> Box<dyn Changes>;
 }
 
-/// Dropping the future `next` returns loses no event.
+/// The list as it changes: see [`Watch::next`], which also leaves out a list
+/// that is the same as the last.
 #[async_trait]
-pub trait Events: Send {
-    /// `None` once Tender stops, or the feed is lost.
-    async fn next(&mut self) -> Option<Event>;
+pub trait Changes: Send {
+    async fn next(&mut self) -> Option<Result<Vec<Published>, Unanswered>>;
 }
 
-/// Tells when a Tender that did not answer may answer again.
-#[async_trait]
-pub trait Starts: Send {
-    /// Called before each time Tender is asked, so that no start after that is missed.
-    fn arm(&mut self);
-    /// Returns once Tender may have started since `arm`. Dropping the future loses nothing.
-    async fn next(&mut self);
-}
-
-/// Why Tender itself gave no answer.
+/// Why nothing was listed.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Unanswered {
     /// No Tender runs for this account here.
     NoTender(String),
-    /// One runs, and its answer did not come or did not read.
+    /// One was asked, and its answer did not come or did not read.
     Unknown(String),
+    /// As [`Reason::NoStream`].
+    NoStream(NoStream),
+    /// As [`Reason::WrongMachine`].
+    WrongMachine { answered: Option<Fingerprint> },
+    /// The machine does not trust this program's key, or no longer does.
+    NotTrusted,
+    /// As [`Reason::NoAnswer`].
+    NoAnswer(NoAnswer),
 }
 
 impl Display for Unanswered {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoTender(detail) => write!(f, "no Tender runs on this machine ({detail})"),
-            Self::Unknown(detail) => write!(f, "this machine's Tender did not say: {detail}"),
+            Self::Unknown(detail) => write!(f, "Tender did not say: {detail}"),
+            Self::NoStream(cause) => write!(f, "can't reach the machine: {cause}"),
+            Self::WrongMachine { answered: Some(answered) } => write!(f, "another machine answered: its key is {}", answered.0),
+            Self::WrongMachine { answered: None } => f.write_str("what answered did not prove that it is the machine asked for"),
+            Self::NotTrusted => f.write_str("the machine does not trust this program's key"),
+            Self::NoAnswer(cause) => write!(f, "the machine was reached, and {cause}"),
         }
     }
 }
@@ -77,6 +76,10 @@ impl From<Unanswered> for Reason {
         match unanswered {
             Unanswered::NoTender(detail) => Self::NoTender { detail },
             Unanswered::Unknown(detail) => Self::Unknown { detail },
+            Unanswered::NoStream(cause) => Self::NoStream { cause },
+            Unanswered::WrongMachine { answered } => Self::WrongMachine { answered },
+            Unanswered::NotTrusted => Self::Refused { by: Refusal::Publisher },
+            Unanswered::NoAnswer(cause) => Self::NoAnswer { cause },
         }
     }
 }
@@ -91,7 +94,7 @@ pub struct Published {
     pub standing: Result<Protection, CannotOpen>,
 }
 
-/// This account's Tender, as a program that uses publications sees it.
+/// Tender, as a program that uses publications sees it.
 #[derive(Clone)]
 pub struct Tender(Arc<dyn Reach>);
 
@@ -103,12 +106,12 @@ impl Tender {
     /// Every publication this account may reach, those that can't be opened
     /// now included.
     pub async fn list(&self) -> Result<Vec<Published>, Unanswered> {
-        Ok(Known::ask(&*self.0).await?.published())
+        self.0.list().await
     }
 
     /// The list, and each change to it.
     pub fn watch(&self) -> Watch {
-        Watch { reach: self.0.clone(), starts: self.0.starts(), events: None, known: Known::default(), told: None }
+        Watch { changes: self.0.watch(), told: None }
     }
 
     /// An opener for `publication`, whether or not it is there yet. Nothing is
@@ -130,8 +133,8 @@ pub struct Opener {
 /// One connection. Tender adds nothing to its bytes.
 pub struct Connection {
     pub stream: ByteStream,
-    /// As Tender gave it on both sides of opening this, and nothing known if
-    /// the two differ.
+    /// What is known of this stream. Beside a Tender it is what that gave on
+    /// both sides of opening this, and nothing if the two differ.
     pub protection: Protection,
 }
 
@@ -141,28 +144,12 @@ impl Opener {
     /// A publisher's machine opens its service after this returns. Should that
     /// fail, the stream ends with no bytes and the next call has the reason.
     pub async fn connect(&self) -> Result<Connection, CannotOpen> {
-        let before = self.standing().await?;
-        let opened = self.reach.open(&self.publication).await;
-        // What closed since is the reason, and what moved since is not what was read before.
-        let after = self.standing().await?;
-        match opened {
-            Ok(stream) => Ok(Connection { stream, protection: if after == before { after } else { Protection::default() } }),
-            Err(error) => Err(self.cannot(Reason::TryAgain { cause: Passing::NothingAnswered { detail: error.to_string() } })),
-        }
+        self.reach.open(&self.publication).await
     }
 
     /// How a connection opened now would be protected, or why none can be.
     pub async fn standing(&self) -> Result<Protection, CannotOpen> {
-        let unanswered = |unanswered: Unanswered| self.cannot(unanswered.into());
-        let bindings = self.reach.bindings().await.map_err(unanswered)?;
-        if let Ok(protection) = Known::of(bindings).standing(&self.publication) {
-            return Ok(protection);
-        }
-        Known::ask(&*self.reach).await.map_err(unanswered)?.standing(&self.publication)
-    }
-
-    fn cannot(&self, reason: Reason) -> CannotOpen {
-        CannotOpen { publication: self.publication.clone(), reason, publisher: None, instance: None }
+        self.reach.standing(&self.publication).await
     }
 }
 
@@ -185,57 +172,28 @@ pub fn cannot_open(error: &io::Error) -> Option<&CannotOpen> {
     error.get_ref()?.downcast_ref()
 }
 
-/// The publications this account may reach, as they change. It outlives a
-/// Tender that stops and starts, but on Windows it doesn't see one start
-/// (flotilla-org/rigging#114).
+/// The publications this account may reach, as they change. Dropping it ends
+/// what it holds open.
 pub struct Watch {
-    reach: Arc<dyn Reach>,
-    starts: Box<dyn Starts>,
-    events: Option<Box<dyn Events>>,
-    known: Known,
+    changes: Box<dyn Changes>,
     /// What `next` last gave.
     told: Option<Result<Vec<Published>, Unanswered>>,
 }
 
 impl Watch {
     /// The whole list: at once the first time, then whenever it differs from
-    /// the last. An error means that Tender does not answer now, and the list
-    /// comes again once it does. Dropping the future loses nothing.
-    pub async fn next(&mut self) -> Result<Vec<Published>, Unanswered> {
+    /// the last. Dropping the future loses nothing.
+    ///
+    /// Beside a Tender an error passes: it does not answer now, the list comes
+    /// again once it does, and there is never a `None`. On Windows its start
+    /// goes unseen (flotilla-org/rigging#114). From a [`crate::Machine`] an error
+    /// is the last, and `None` follows: to go on, watch again.
+    pub async fn next(&mut self) -> Option<Result<Vec<Published>, Unanswered>> {
         loop {
-            let now = match self.step().await {
-                Ok(true) => Ok(self.known.published()),
-                Ok(false) => continue,
-                Err(unanswered) => {
-                    if matches!(self.told, Some(Err(_))) {
-                        self.starts.next().await;
-                        continue;
-                    }
-                    Err(unanswered)
-                }
-            };
+            let now = self.changes.next().await?;
             if self.told.as_ref() != Some(&now) {
                 self.told = Some(now.clone());
-                return now;
-            }
-        }
-    }
-
-    /// Takes one event; whether what is known is then whole.
-    async fn step(&mut self) -> Result<bool, Unanswered> {
-        let Some(events) = &mut self.events else {
-            self.starts.arm();
-            // Which instance this is comes with no event.
-            let instance = self.reach.diagnostics().await?.instance.fingerprint;
-            self.events = Some(self.reach.events().await?);
-            self.known = Known::by(instance);
-            return Ok(false);
-        };
-        match events.next().await {
-            Some(event) => Ok(self.known.apply(event)),
-            None => {
-                self.events = None;
-                Err(Unanswered::NoTender("it stopped".into()))
+                return Some(now);
             }
         }
     }

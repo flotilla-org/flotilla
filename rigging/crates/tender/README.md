@@ -529,6 +529,14 @@ records. The daemon logs that it did so. This is for one roll
 
 Cleat needs no layout from Tender: `cleat attach --socket "$(tender path vessel/<id> cleat/default)"`.
 
+## The protocol
+
+What one instance says to another is in `tender-protocol`: how each proves its
+key, the requests, the answers and refusals, and how they are framed. The daemon
+brings the streams, the clock, random numbers and the key file. A message must
+go on reading as it did, since a fleet's daemons are never all of one age:
+`tender-protocol/tests/recorded.rs` holds the bytes to what they were.
+
 ## SSH adapter
 
 `ssh::Server` hosts the slice-1 publication authority behind a private Unix

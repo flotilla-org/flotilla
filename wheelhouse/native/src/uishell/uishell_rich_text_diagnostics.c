@@ -85,8 +85,12 @@ uishell_rt_diag_frame(UIShell_RtDiag *d, UI_EventList *events)
   UI_EventList none = {0};
   ui_begin_build(d->ws->os, events ? events : &none, &d->ws->ui->icon_info, d->ws->theme, &d->animation, 1.f/60, 1.f/60);
   ui_state->mouse = d->mouse;
-  // As tall as the View, which would shrink to the window.
-  ui_state->root->pref_size[Axis2_Y] = ui_px(Max(ui_state->root->pref_size[Axis2_Y].value, d->rect.y1), 1);
+  // As large as the View, which the window would squeeze and clip: CI's
+  // windows are 820 by 615 on macOS, 803 by 574 on Windows.
+  for EachEnumVal(Axis2, axis)
+  {
+    ui_state->root->pref_size[axis] = ui_px(Max(ui_state->root->pref_size[axis].value, d->rect.p1.v[axis]), 1);
+  }
   UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = d->address, .view = d->address)
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
   {
@@ -2653,11 +2657,6 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     else { fprintf(stderr, "generating the conversation failed: %s\n", error ? error : "(no error)"); }
     RichCheck(made, "a conversation is generated for the scroll bar");
     uishell_rt_error(&error);
-    // Inside the window: the layout squeezes a View larger than it, and the
-    // bar at the View's edge would be clipped off (CI's windows are 820 by
-    // 615 on macOS, 803 by 574 on Windows).
-    Vec2F32 window = dim_2f32(wm_window_facts(d->ws->os)->client_rect);
-    d->rect = r2f32p(0, 0, Min(900, window.x), Min(600, window.y));
     UI_ScrollBarStyle saved_style = ui_active_scroll_bar_style();
     // At a rate of 1, an overlay bar fades in within a frame.
     d->animation.scroll_animation_rate = d->animation.hot_animation_rate = 1.f;
