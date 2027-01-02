@@ -84,6 +84,16 @@ size_run(Arena *arena, char *fmt, ...)
   return str8_list_join(arena, &out, 0);
 }
 
+internal void
+size_daemon_signal(int signal)
+{
+  Temp scratch = scratch_begin(0, 0);
+  U64 pid = 0;
+  String8 text = data_from_file_path(scratch.arena, push_str8f(scratch.arena, "%S/default/daemon.pid", size_root));
+  SizeCheck(try_u64_from_str8_c_rules(str8_skip_chop_whitespace(text), &pid) && pid > 1 && kill((pid_t)pid, signal) == 0);
+  scratch_end(scratch);
+}
+
 internal U64
 size_json_number(String8 json, String8 name)
 {
@@ -179,28 +189,41 @@ size_state(CFG_Node *view)
   return (UIShell_TerminalViewState *)rd_view_state_from_view(rd_view_address_from_cfg(view))->user_data;
 }
 
-// Types in the focused `view`, once it may, and waits for it to show there: the
-// daemon has then done all Wheelhouse asked before it, as all of it goes over
-// one connection in order.
-internal void
-size_typed_(CFG_Node *view, int line)
+// Types a mark of its own in the focused `view`, once it may.
+internal String8
+size_type_mark(Arena *arena, CFG_Node *view)
 {
-  Temp scratch = scratch_begin(0, 0);
   local_persist U64 typed = 0;
-  String8 session = uishell_store_setting(view, str8_lit("cleat_session"));
-  String8 mark = push_str8f(scratch.arena, "m%I64um", ++typed);
+  String8 mark = push_str8f(arena, "m%I64um", ++typed);
   U64 deadline = now_time_us() + SIZE_WAIT_US;
   while(!uishell_terminal_input_available(size_state(view)) && now_time_us() < deadline) { sleep_ms(10); size_frame(); }
-  ui_event_list_push(rd_frame_arena(), &size_ws->ui_events, &(UI_Event){.kind = UI_EventKind_Text, .string = push_str8f(scratch.arena, "%S\r", mark)});
-  size_frame();
+  size_type(push_str8f(arena, "%S\r", mark));
+  return mark;
+}
+
+// Waits for `mark` to show in the View's terminal: the daemon has then done all
+// Wheelhouse asked before it, as all of it goes over one connection in order.
+internal void
+size_mark_shows(CFG_Node *view, String8 mark, int line)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 session = uishell_store_setting(view, str8_lit("cleat_session"));
   B32 shown = 0;
-  for(; !shown && now_time_us() < deadline;)
+  for(U64 deadline = now_time_us() + SIZE_WAIT_US; !shown && now_time_us() < deadline;)
   {
     String8 screen = size_run(scratch.arena, "capture %S", session);
     shown = str8_find_needle(screen, 0, mark, 0) < screen.size;
     if(!shown) { sleep_ms(20); size_frame(); }
   }
   if(!shown) { fprintf(stderr, "FAIL terminal size line %d: typing did not reach %.*s\n", line, str8_varg(session)); size_failures++; }
+  scratch_end(scratch);
+}
+
+internal void
+size_typed_(CFG_Node *view, int line)
+{
+  Temp scratch = scratch_begin(0, 0);
+  size_mark_shows(view, size_type_mark(scratch.arena, view), line);
   scratch_end(scratch);
 }
 #define size_typed(view) size_typed_((view), __LINE__)
@@ -298,6 +321,19 @@ entry_point(CmdLine *cmdline)
   size_typed(small);
   Vec2S32 small_size = size_of("alpha");
   SizeCheck(tall_size.y > small_size.y && small_size.y > 1);
+
+  // What is typed in a View just gone to arrives, though the daemon has yet to
+  // answer that the View may type.
+  size_show(tall);
+  size_typed(tall);
+  size_daemon_signal(SIGSTOP);
+  size_show(small);
+  SizeCheck(uishell_terminal_role(size_state(small)) == CLEAT_ROLE_WATCHER);
+  String8 early = size_type_mark(scratch.arena, small);
+  size_daemon_signal(SIGCONT);
+  size_mark_shows(small, early, __LINE__);
+  size_pass(1000);
+  SizeBecomes("alpha", small_size);
 
   // Two Views of different sizes: when the last used is hidden, the one still
   // on screen sizes the terminal, without a click.

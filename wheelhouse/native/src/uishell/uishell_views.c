@@ -193,16 +193,14 @@ uishell_terminal_role(UIShell_TerminalViewState *tv)
   return view ? cleat_view_role(view) : CLEAT_ROLE_UNKNOWN;
 }
 
-// A shared View the policy just gave control to drives before Cleat's grant
-// arrives: the role request precedes its input on the connection. Past this,
-// a View still watching was refused (another client holds control).
-#define UISHELL_TERMINAL_ROLE_GRANT_US (500*1000)
-
+// The View drives, or the policy just gave it control and Cleat has yet to
+// answer: the role request precedes its input on the connection. One that
+// doesn't was refused (another client holds control), or only watches.
 internal B32
-uishell_terminal_role_pending(UIShell_TerminalViewState *tv)
+uishell_terminal_drives(UIShell_TerminalViewState *tv)
 {
-  return tv->shared != 0 && uishell_cleat_view_policy_controller(tv->shared) &&
-    uishell_cleat_clock() < tv->shared->role_requested_us + UISHELL_TERMINAL_ROLE_GRANT_US;
+  cleat_view *view = uishell_terminal_cleat_view(tv);
+  return view != 0 && cleat_view_drives(view);
 }
 
 // Focus moved into the View, or the user typed or clicked in it.
@@ -235,8 +233,7 @@ uishell_terminal_input_available(UIShell_TerminalViewState *tv)
   else if(uishell_terminal_session(tv))
   {
     connection = uishell_terminal_connection_state(tv);
-    role = uishell_terminal_role(tv);
-    if(uishell_terminal_role_pending(tv)) { role = CLEAT_ROLE_CONTROLLER; }
+    if(uishell_terminal_drives(tv)) { role = CLEAT_ROLE_CONTROLLER; }
   }
   return connection == CLEAT_SESSION_STREAMING && role == CLEAT_ROLE_CONTROLLER;
 }
@@ -2824,9 +2821,8 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   {
     U32 connection_state = remote_unstarted ? CLEAT_SESSION_DISCONNECTED : uishell_terminal_connection_state(tv);
     U32 role = remote_unstarted ? CLEAT_ROLE_WATCHER : uishell_terminal_role(tv);
-    B32 role_pending = uishell_terminal_role_pending(tv);
     B32 watching = (connection_state == CLEAT_SESSION_STREAMING && role == CLEAT_ROLE_WATCHER &&
-                    uishell_cleat_view_policy_controller(tv->shared) && !role_pending);
+                    uishell_cleat_view_policy_controller(tv->shared) && !uishell_terminal_drives(tv));
     if(shared_connection != 0 && tv->remote_logged_opens != shared_connection->opens)
     {
       // A reopened connection logs its own warning and give-up.
@@ -2854,8 +2850,8 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       log_infof("Remote terminal %S disconnected: %S\n", wh_view_setting(ctx, str8_lit("cleat_host")).size ? wh_view_setting(ctx, str8_lit("cleat_host")) : wh_view_setting(ctx, str8_lit("cleat_name")), transport.error);
       tv->remote_disconnect_logged = 1;
     }
-    // Waiting on a role grant, or on the connection to decide.
-    if(role_pending || (tv->remote_backend && connection_state == CLEAT_SESSION_DISCONNECTED && !given_up)) { rd_request_frame(); }
+    // Waiting on the connection to decide.
+    if(tv->remote_backend && connection_state == CLEAT_SESSION_DISCONNECTED && !given_up) { rd_request_frame(); }
     if(exited) { watching = 0; given_up = 0; }
     if((connection_state != CLEAT_SESSION_STREAMING && (tv->shared == 0 || session_ready || given_up)) || watching || exited)
     {
