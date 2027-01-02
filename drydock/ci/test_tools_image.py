@@ -22,7 +22,11 @@ def stand_in(command):
         dockerfile.write_text("FROM scratch\n")
         dockerfile.with_name("agent.Dockerfile").write_text("FROM scratch\n")
     if "--out" in command:
-        Path(command[-1]).write_text("program")
+        digest = hashlib.sha256(b"program").digest()
+        Path(command[-1]).write_bytes(bytes(16) + digest + bytes(32) if command[-3].endswith("-packed") else b"program")
+    # Nothing is published yet.
+    if command[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+        raise subprocess.CalledProcessError(1, command)
 
 
 class ToolsImage(unittest.TestCase):
@@ -135,7 +139,7 @@ class ToolsImage(unittest.TestCase):
             # The packed agent and its symbols, found by the agent's own digest before the image can be.
             agent = hashlib.sha256(b"program").hexdigest()
             self.assertEqual(sent[-4:-1], ["--push", "--tag", f"{image.DEFAULT_REGISTRY}/drydock-tools:agent-{agent}"])
-            self.assertEqual((output / "drydock-agent-linux-arm64").read_text(), "program")
+            self.assertIn(hashlib.sha256(b"program").digest(), (output / "drydock-agent-linux-arm64").read_bytes())
             self.assertEqual(gzip.decompress((output / "drydock-agent-linux-arm64.symbols.gz").read_bytes()), b"program")
 
     def test_assemble_requires_publish(self):

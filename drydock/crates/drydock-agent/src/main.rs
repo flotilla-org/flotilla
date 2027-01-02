@@ -7,6 +7,8 @@ mod crash;
 mod supervisor;
 #[tokio::main]
 async fn main() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    crash::report();
     // `Targets` reads RUST_LOG's levels and targets. `EnvFilter` also reads spans and their fields,
     // for which it brings the regex crates: 0.8 MB of this program.
     let levels = std::env::var("RUST_LOG").ok().and_then(|levels| levels.parse().ok());
@@ -122,8 +124,6 @@ async fn main() -> io::Result<()> {
     drydock_agent::socket::protect(&socket)?;
     let current = std::env::current_exe()?;
     let fingerprint = drydock_agent::fingerprint()?;
-    #[cfg(target_os = "linux")]
-    crash::report(fingerprint.clone());
     let executable = drydock_agent::upgrade::startup(&current)
         .map_err(|e| io::Error::new(e.kind(), format!("recover agent {}: {e}", current.display())))?;
     let mut agent = Agent::new(listener, fingerprint, executable.clone())

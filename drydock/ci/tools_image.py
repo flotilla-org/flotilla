@@ -101,7 +101,7 @@ def build_program(tree, name, out):
     """One of drydock's static programs, without symbols: every vessel holds these."""
     build_target(tree, f"{name}-static", out)
     sections = subprocess.check_output(["readelf", "--section-headers", "--wide", str(out)], text=True)
-    if ".debug_" in sections or ".symtab" in sections:
+    if any(section in sections for section in (".debug_info", ".debug_line", ".symtab")):
         raise RuntimeError(f"{name} carries symbols")
 
 
@@ -116,6 +116,10 @@ def build_programs(tree, context, sent):
         for name, target in SENT.items():
             build_target(tree, target, sent / name)
             (sent / name).chmod(0o755 if target.endswith("-packed") else 0o644)
+        # What a packed agent's last 80 bytes say it becomes (rigging/crates/rigging-packed/src/format.rs).
+        becomes = (sent / "drydock-agent").read_bytes()[-64:-32].hex()
+        if becomes != hashlib.sha256((context / "drydock-agent").read_bytes()).hexdigest():
+            raise RuntimeError(f"the packed agent becomes {becomes}, which is not the image's agent")
     finally:
         # The tree is temporary: its daemon would outlive it.
         if (tree / ".tools/bin/buck2").exists():
@@ -134,8 +138,12 @@ def publish_sent(sent, name, agent, platform):
     """Publish the packed agent and its symbols under the SHA-256 of the agent in the image, which is
     the fingerprint a running one gives: what the release that ships it, and who reads its crash, have."""
     fingerprint = hashlib.sha256(agent.read_bytes()).hexdigest()
-    subprocess.run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--push",
-                    "--tag", f"{name}:agent-{fingerprint}", str(sent)], check=True)
+    tag = f"{name}:agent-{fingerprint}"
+    try:
+        # A release may ship the one that is there, so it stays, though a newer packer made this one.
+        subprocess.run(["docker", "buildx", "imagetools", "inspect", tag], stdout=subprocess.DEVNULL, check=True)
+    except subprocess.CalledProcessError:
+        subprocess.run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--push", "--tag", tag, str(sent)], check=True)
 
 
 def build_command(context, name, metadata, archive, publish, platform):

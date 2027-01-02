@@ -1,4 +1,5 @@
 //! What a panic says, for an agent shipped without its symbols (README.md, "Reading a crash").
+use sha2::{Digest, Sha256};
 use std::{ffi::c_void, fmt::Write as _, io::Write as _};
 
 unsafe extern "C" {
@@ -32,12 +33,17 @@ fn calls() -> String {
     })
 }
 
+/// Of the file this process runs, which an upgrade may have taken the name of since.
+fn fingerprint() -> String {
+    std::fs::read("/proc/self/exe").map_or_else(|error| format!("({error})"), |program| format!("{:x}", Sha256::digest(program)))
+}
+
 /// Follow every panic's message with this agent's fingerprint, by which its symbols are found, and its calls.
-pub fn report(fingerprint: String) {
+pub fn report() {
     let message = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         message(panic);
         // Not `eprintln`, which panics when stderr can't be written.
-        let _ = writeln!(std::io::stderr(), "drydock-agent {fingerprint} calls:{}", calls());
+        let _ = writeln!(std::io::stderr(), "drydock-agent {} calls:{}", fingerprint(), calls());
     }));
 }

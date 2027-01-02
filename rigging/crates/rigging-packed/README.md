@@ -10,7 +10,6 @@ The machine it is copied to needs no tool and no C library. Drydock sends its ve
 ```sh
 buck2 build //rigging:rigging-unpacker --out unpacker     # static, for this host's processor
 buck2 run //rigging:rigging-packed-bin-rigging-pack -- unpacker PROGRAM PACKED
-buck2 run //rigging:rigging-packed-bin-rigging-pack -- --sha256 PACKED   # of the program in it
 ```
 
 A packed file has two digests: its own, by which it is sent and checked, and the program's, which is the
@@ -18,7 +17,7 @@ file's once it has run. The last 80 bytes give the second (`Packed::of_end`; the
 
 ## What it needs, and what it does without it
 
-It writes the program as `<file>.unpacking` beside its own file, checks its length and CRC-32, gives it the
+It writes the program as `<file>.unpacking-<its inode>` beside its own file, checks its length and CRC-32, gives it the
 file's mode, flushes it to the disk and renames it into place. Nothing is written anywhere else. Until the
 rename the name holds the packed file, whole; after it, the program, whole.
 
@@ -33,6 +32,7 @@ rename the name holds the packed file, whole; after it, the program, whole.
 | The file is damaged, or was cut off after the unpacker | Refused as damaged or incomplete |
 | Killed partway | The next start removes what was written and unpacks again |
 | Several starts at once | One unpacks, the others wait for it, and all run the program |
+| Another file is put in its place meanwhile | That one stays, and is what runs |
 | A mount with `noexec`, or a file cut off inside the unpacker | The kernel refuses to run it, as any program |
 | No `/proc` | Refused: it finds its own file there |
 

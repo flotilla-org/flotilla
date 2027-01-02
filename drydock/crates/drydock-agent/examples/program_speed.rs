@@ -72,14 +72,16 @@ async fn main() -> io::Result<()> {
         let directory = directory.path();
         let source = directory.join("source");
         std::fs::write(&source, vec![7; mib << 20])?;
-        // The first start reads the program from the disk.
+        // A packed program becomes another where it is run.
+        let copy = directory.join("program");
+        std::fs::copy(&program, &copy)?;
         let mut first = Duration::MAX;
         for _ in 0..ROUNDS * 4 {
-            let (mut child, _, answered) = start(Path::new(&program), directory).await?;
+            let (mut child, _, answered) = start(&copy, directory).await?;
             first = first.min(answered);
             child.kill().await?;
         }
-        let (mut child, client, _) = start(Path::new(&program), directory).await?;
+        let (mut child, client, _) = start(&copy, directory).await?;
         let pid = child.id().ok_or_else(|| io::Error::other("the agent exited"))?;
         println!("{}: answers in {:.1} ms; {}", Path::new(&program).display(), first.as_secs_f64() * 1e3, memory(pid)?);
         let echo = directory.join("echo");

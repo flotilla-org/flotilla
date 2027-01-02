@@ -197,14 +197,16 @@ fn unpack(packed: &[u8], descriptor: c_int) -> Result<(), Failure> {
 
 /// Puts the program in this file's place, unless another start of it has by now.
 fn replace(own: &Own, path: &Path) -> Result<(), Failure> {
-    // Of several starts at once, the first unpacks and the others wait for it. Where the file system
-    // has no such lock each unpacks for itself, to a name of its own, and the last one in place stays.
+    // Of several starts of this file at once, the first unpacks and the others wait for it. Where the file
+    // system has no such lock each unpacks for itself, to a name of its own, and the last one in place stays.
+    // The lock is this file's, so the name is too: another packed file may have been put at the path since,
+    // and its start must neither remove what is written here nor have it renamed into place half written.
     let alone = unsafe { libc::flock(own.descriptor, libc::LOCK_EX) } == 0;
     if !own.is(&path.file()?) {
         return Ok(());
     }
     let staged = if alone {
-        path.beside(format_args!(".unpacking"))
+        path.beside(format_args!(".unpacking-{:x}", own.file.st_ino))
     } else {
         let mut random = [0_u8; 8];
         check("name a file", unsafe { libc::getrandom(random.as_mut_ptr().cast(), random.len(), 0) } as c_int)?;
@@ -223,6 +225,11 @@ fn replace(own: &Own, path: &Path) -> Result<(), Failure> {
             check("make the program executable", libc::fchmod(descriptor, own.file.st_mode & 0o777))?;
             // On the disk before it has the name, or a crash of the machine could leave the name on an empty file.
             check("write the program", libc::fsync(descriptor))?;
+            // Whatever was put at the path meanwhile is newer than this.
+            if !own.is(&path.file()?) {
+                check("remove what it wrote", libc::unlink(staged.pointer()))?;
+                return Ok(0);
+            }
             check("put the program in place", libc::rename(staged.pointer(), path.pointer()))
         };
         let put = put();

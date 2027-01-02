@@ -70,8 +70,8 @@ def _wheel(url):
 # The programs that run where no C library is known to be: the agent, put into
 # images we do not control, Alpine among them; a Firecracker guest's PID 1; the
 # initramfs builder; and the probe that checks an agent in an image. For the host's CPU (toolchains/musl/BUCK).
-# Each is `<name>`, stripped of its symbols in a release, and `<name>-symbols`, which holds them: GDB
-# and addr2line read a crash of the one with the other, whose build ID is the same (crates/drydock-agent/README.md).
+# A release strips each of its symbols. The agent's are kept as drydock-agent-static-symbols: GDB and
+# addr2line read a crash of the one with the other, whose build ID is the same (crates/drydock-agent/README.md).
 STATIC_PROGRAMS = {
     "drydock-agent-static": ":drydock-agent-bin-drydock-agent",
     "drydock-init-static": ":drydock-init-bin-drydock-init",
@@ -99,20 +99,22 @@ def targets():
             platform = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64"),
             target_compatible_with = ["prelude//os:linux"],
         )
-        linked = "$(location :{}-linked)".format(name)
         # A debug build keeps its symbols where they are.
-        for target, command in {
-            name: "strip -o $OUT {}" if RELEASE else "cp {} $OUT",
-            name + "-symbols": "objcopy --only-keep-debug {} $OUT",
-        }.items():
-            genrule(
-                name = target,
-                out = target,
-                cmd = command.format(linked),
-                executable = not target.endswith("-symbols"),
-                target_compatible_with = ["prelude//os:linux"],
-                visibility = ["PUBLIC"],
-            )
+        genrule(
+            name = name,
+            out = name,
+            cmd = ("strip -o $OUT $(location :{}-linked)" if RELEASE else "cp $(location :{}-linked) $OUT").format(name),
+            executable = True,
+            target_compatible_with = ["prelude//os:linux"],
+            visibility = ["PUBLIC"],
+        )
+    genrule(
+        name = "drydock-agent-static-symbols",
+        out = "drydock-agent-static-symbols",
+        cmd = "objcopy --only-keep-debug $(location :drydock-agent-static-linked) $OUT",
+        target_compatible_with = ["prelude//os:linux"],
+        visibility = ["PUBLIC"],
+    )
 
     # The agent as hosts send it to vessels, and the same of the agent these tests build.
     _packed("drydock-agent-packed", ":drydock-agent-static")

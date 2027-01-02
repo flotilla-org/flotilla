@@ -136,7 +136,8 @@ there it replaces `.upgrade` with the agent and execs that, in the same process.
 that says hello, is confirmed and is installed is the unpacked agent, and its fingerprint is that
 agent's. The host reads that fingerprint from the packed file's end, and compares hello with it. A
 build that can't be unpacked exits without touching its file, and is rolled back like any candidate
-that dies.
+that dies. An agent with no room to unpack one refuses to activate it (507). An agent from before packed
+builds can't tell, and where nothing supervises it the vessel then needs its next start to roll back.
 
 One host decides which agent a vessel runs: the one that installs it, `drydockd`
 for the vessels it launches. That host calls `Client::connect_current(open, platform, executable,

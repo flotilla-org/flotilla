@@ -143,11 +143,47 @@ fn a_start_killed_partway_is_made_good_by_the_next() {
     let killed = output(limited(&mut shell(&path, "echo ran"), PROGRAM.len() / 2, true));
     assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
     assert!(fs::read(&path).unwrap() == *PACKED);
-    let staged = fs::metadata(directory.path().join("shell.unpacking")).unwrap();
+    let staged = fs::metadata(directory.path().join(format!("shell.unpacking-{:x}", fs::metadata(&path).unwrap().ino()))).unwrap();
     assert_eq!((staged.len(), staged.mode() & 0o777), (PROGRAM.len() as u64 / 2, 0o600));
     assert_eq!(output(&mut shell(&path, "echo ran")).stdout, b"ran\n");
     assert!(fs::read(&path).unwrap() == *PROGRAM);
     assert_eq!(names(directory.path()), ["shell"]);
+}
+
+// Another packed file is put at the path while the first is being unpacked. Each start keeps to its own
+// file, so what ends up there is the newer program, whole, and neither touches what the other
+// writes. The first is held at its start by a lock the test has on its file.
+#[test]
+fn a_file_replaced_while_it_unpacks_is_left_to_its_own_start() {
+    use std::os::fd::AsRawFd;
+    let newer = {
+        let mut newer = PROGRAM.clone();
+        newer.extend_from_slice(b"newer");
+        newer
+    };
+    let (directory, path) = installed(&PACKED);
+    let held = fs::File::open(&path).unwrap();
+    // SAFETY: the descriptor is open.
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let first = loop {
+        match shell(&path, "echo ran").stdin(Stdio::null()).stdout(Stdio::piped()).spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
+            child => break child.unwrap(),
+        }
+    };
+    // What a start killed partway left for the first file: the newer file's start leaves it alone.
+    let staged = directory.path().join(format!("shell.unpacking-{:x}", held.metadata().unwrap().ino()));
+    fs::write(&staged, b"half").unwrap();
+    let (_other, replacement) = installed(&pack(&UNPACKER, &newer).unwrap());
+    let beside = directory.path().join("replacement");
+    fs::copy(&replacement, &beside).unwrap();
+    fs::rename(&beside, &path).unwrap();
+    assert_eq!(output(&mut shell(&path, "echo ran")).stdout, b"ran\n");
+    assert!(fs::read(&path).unwrap() == newer);
+    assert_eq!(fs::read(&staged).unwrap(), b"half");
+    drop(held);
+    assert_eq!(first.wait_with_output().unwrap().stdout, b"ran\n");
+    assert!(fs::read(&path).unwrap() == newer);
 }
 
 // A directory it may not write to, as on a read-only root: refused, naming what it could not do.

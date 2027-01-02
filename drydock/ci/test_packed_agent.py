@@ -14,7 +14,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import time
 import uuid
 
 TOOLS = ["cat", "cp", "mv", "sleep"]
@@ -49,13 +48,10 @@ class Container:
         return ran.stdout
 
     def hello(self, agent, socket):
-        """The agent's answer, asked for through its own bridge until it gives one."""
-        deadline = time.monotonic() + 30
-        while True:
-            asked = self.exec(agent, "--bridge", "--socket", socket, stdin=HELLO)
-            if asked.stdout.startswith(b"HTTP/1.1 200"):
-                return json.loads(asked.stdout.split(b"\r\n\r\n", 1)[1])
-            assert time.monotonic() < deadline, f"the agent never answered: {asked}"
+        """The agent's answer, asked for through its own bridge. `--supervise` returned once it accepts."""
+        asked = self.exec(agent, "--bridge", "--socket", socket, stdin=HELLO)
+        assert asked.stdout.startswith(b"HTTP/1.1 200"), asked
+        return json.loads(asked.stdout.split(b"\r\n\r\n", 1)[1])
 
 
 def check_runs(container, agent, becomes):
