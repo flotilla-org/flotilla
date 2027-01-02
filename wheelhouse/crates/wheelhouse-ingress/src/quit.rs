@@ -77,11 +77,11 @@ pub fn signalled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use crate::Seen;
 
-    static WOKEN: AtomicBool = AtomicBool::new(false);
+    static WOKEN: Seen<bool> = Seen::new(false);
     extern "C" fn wake() {
-        WOKEN.store(true, Ordering::SeqCst);
+        WOKEN.publish(|woken| *woken = true);
     }
 
     #[test]
@@ -92,10 +92,6 @@ mod tests {
             libc::raise(libc::SIGHUP);
         }
         assert!(signalled());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !WOKEN.load(Ordering::SeqCst) {
-            assert!(std::time::Instant::now() < deadline, "not woken");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        WOKEN.until("wake", |woken| woken);
     }
 }

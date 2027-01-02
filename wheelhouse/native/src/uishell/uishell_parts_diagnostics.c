@@ -479,6 +479,18 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         F32 tint_step = length_3f32(v3f32(tint.x - plain.x, tint.y - plain.y, tint.z - plain.z));
         PartsCheck(tint_step >= 0.035f && tint_step < 0.2f && uishell_look_contrast(look.text, tinted) >= 3.f,
                    push_str8f(scratch.arena, "%s: a project's card shows its color (%.3f)", theme, tint_step).str);
+        // What is selected stands out as far on a project's card as on the
+        // sidebar, in the card's own color, and its text reads no worse.
+        Vec4F32 accent = uishell_sidebar_card_accent(project), none = {0}, page = ui_color_from_name(str8_lit("background"));
+        Vec4F32 on_page = uishell_selected_fill(page, none, 0), on_card = uishell_selected_fill(tinted, accent, 0);
+        F32 page_step = abs_f32(uishell_look_lightness(on_page) - uishell_look_lightness(page));
+        F32 card_step = abs_f32(uishell_look_lightness(on_card) - uishell_look_lightness(tinted));
+        F32 strong_step = abs_f32(uishell_look_lightness(uishell_selected_fill(page, none, 1)) - uishell_look_lightness(page));
+        PartsCheck(page_step >= 9.f && card_step >= 9.f && strong_step > page_step + 4.f,
+                   push_str8f(scratch.arena, "%s: a selected row stands out on the sidebar (%.0f) and on a project's card (%.0f)", theme, page_step, card_step).str);
+        F32 card_reads = uishell_look_contrast(look.text, tinted), selected_reads = uishell_look_contrast(uishell_selected_text(tinted, on_card), on_card);
+        PartsCheck(selected_reads >= Min(4.5f, card_reads) - 0.01f,
+                   push_str8f(scratch.arena, "%s: a selected row's text reads (%.1f, %.1f unselected)", theme, selected_reads, card_reads).str);
         UI_Box *start = uishell_parts_diag_box(str8_lit("###parts_start_button"));
         Vec4F32 card = uishell_parts_diag_box(str8_lit("###parts_dock_card"))->background_color;
         Vec4F32 fill = srgba_from_linear(start->background_color), under = srgba_from_linear(card);

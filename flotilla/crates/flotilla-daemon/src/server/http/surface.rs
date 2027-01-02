@@ -15,7 +15,8 @@ use axum::{
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{DaemonEvent, QueryId, WaitSubscriptionRequest};
-use futures::{future::BoxFuture, stream::BoxStream, SinkExt, StreamExt};
+use futures::{future::BoxFuture, stream::BoxStream, StreamExt};
+use rigging_alloc::held::{self, Claim};
 use rigging_http_wire::Encoding;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -24,16 +25,16 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use tokio_tungstenite::{
-    tungstenite::{
-        handshake::derive_accept_key,
-        protocol::{frame::coding::CloseCode, CloseFrame, Role, WebSocketConfig},
-        Error as SocketError, Message as Frame,
-    },
-    WebSocketStream,
+use tokio_tungstenite::tungstenite::{
+    handshake::derive_accept_key,
+    protocol::{frame::coding::CloseCode, CloseFrame},
+    Error as SocketError, Message as Frame,
 };
 
-use super::{CallerAuth, HttpRouter, RouterState};
+use super::{
+    surface_socket::{claim, Socket, PART},
+    CallerAuth, HttpRouter, RouterState,
+};
 use crate::server::tables::{Carrier, Failure, Query, QueryFeed, Resume, Sent, TableSource, MAX_LIMIT};
 
 pub(super) const PATH: &str = "/v1/surface";
@@ -61,8 +62,6 @@ const OVERFLOW: u16 = 1013;
 const TOO_BIG: u16 = 1009;
 
 pub(super) const CLIENT_TYPES: &[&str] = &["subscribe", "unsubscribe", "cancel", "fetch_more", "wait_subscribe", "command"];
-
-type Socket = WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
 
 pub(super) async fn upgrade(
     State(RouterState(state)): State<RouterState>,
@@ -94,9 +93,11 @@ pub(super) async fn upgrade(
     let upgrading = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         let Ok(upgraded) = upgrading.await else { return };
-        let config = WebSocketConfig::default().max_frame_size(Some(FRAME_LIMIT)).max_message_size(Some(FRAME_LIMIT));
-        let socket = WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(upgraded), Role::Server, Some(config)).await;
-        Connection::new(state, caller, encoding).run(socket).await;
+        let socket = Socket::new(upgraded).await;
+        // Pinned where it is: awaited by value, its task would have room for two of it.
+        let connection = std::pin::pin!(Connection::new(state, caller, encoding).run(socket));
+        let _held = claim(size_of_val(&*connection), 1);
+        connection.await;
     });
     let mut response = Response::new(axum::body::Body::empty());
     *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
@@ -213,11 +214,6 @@ fn failure(failure: Failure, id: &Id) -> Value {
     error(&failure.code, failure.message, Some(id))
 }
 
-/// Sends one frame within [`WRITE_LIMIT`]; false when it failed or the client stopped reading.
-async fn send(socket: &mut Socket, frame: Frame) -> bool {
-    matches!(tokio::time::timeout(WRITE_LIMIT, socket.send(frame)).await, Ok(Ok(())))
-}
-
 /// What the connection loop does next.
 enum Event {
     Inbound(Option<Result<Frame, SocketError>>),
@@ -232,6 +228,13 @@ enum Event {
 struct Queued {
     bytes: Vec<u8>,
     _room: Option<OwnedSemaphorePermit>,
+    _held: Claim,
+}
+
+impl Queued {
+    fn new(bytes: Vec<u8>, room: Option<OwnedSemaphorePermit>) -> Self {
+        Self { _held: claim(bytes.capacity(), 0), bytes, _room: room }
+    }
 }
 
 /// `message` as `encoding` writes it; one that cannot be written becomes an `encoding` error.
@@ -294,14 +297,14 @@ impl Outbox {
             if room.is_none() {
                 room = self.room().await;
             }
-            if self.queue.send(Queued { bytes: sent.bytes, _room: room }).await.is_err() {
+            if self.queue.send(Queued::new(sent.bytes, room)).await.is_err() {
                 return false;
             }
         }
     }
 
     fn push(&self, bytes: Vec<u8>) -> bool {
-        match self.queue.try_send(Queued { bytes, _room: None }) {
+        match self.queue.try_send(Queued::new(bytes, None)) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 let _ = self.overflow.try_send(());
@@ -355,24 +358,27 @@ impl Connection {
         Self { state, caller, encoding, feed, open: HashMap::new(), waits: HashMap::new(), started: 0 }
     }
 
-    async fn run(mut self, mut socket: Socket) {
+    fn hello(&self) -> Vec<u8> {
         let hello = json!({
             "type": "hello",
             "build": flotilla_daemon_api::build_info::build_id(),
             "versions": flotilla_protocol::versions::all(),
             "incarnation": self.state.incarnation,
         });
+        encoded(self.encoding, &hello).expect("a greeting is written")
+    }
+
+    async fn run(mut self, mut socket: Socket) {
         // The connection's one daemon event receiver: wait fires and named-query changes.
         let mut events = self.feed.as_ref().map(|feed| feed.daemon().subscribe());
-        let (queue, mut outbound) = mpsc::channel(SEND_QUEUE);
-        let (overflow, mut overflowed) = mpsc::channel(1);
-        let (finished, mut ended) = mpsc::unbounded_channel::<(String, u64)>();
+        let (channels, _held) =
+            held::made(PART, || (mpsc::channel(SEND_QUEUE), mpsc::channel(1), mpsc::unbounded_channel::<(String, u64)>()));
+        let ((queue, mut outbound), (overflow, mut overflowed), (finished, mut ended)) = channels;
         let outbox = Outbox { encoding: self.encoding, queue, overflow, opening: Arc::new(Semaphore::new(OPENING)) };
         let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut heard = Instant::now();
         let mut close = None;
-        let hello = encoded(self.encoding, &hello).expect("a greeting is written");
-        if self.write(&mut socket, hello).await {
+        if socket.message(self.encoding, &self.hello()).await {
             loop {
                 let event = tokio::select! {
                     biased;
@@ -400,8 +406,8 @@ impl Connection {
                     Event::Inbound(Some(Ok(frame))) => {
                         heard = Instant::now();
                         let bytes = match (self.encoding, frame) {
-                            (Encoding::Cbor, Frame::Binary(bytes)) => bytes.to_vec(),
-                            (Encoding::Json, Frame::Text(text)) => text.as_bytes().to_vec(),
+                            (Encoding::Cbor, Frame::Binary(bytes)) => bytes,
+                            (Encoding::Json, Frame::Text(text)) => text.into(),
                             (_, Frame::Ping(_) | Frame::Pong(_)) => continue,
                             _ => {
                                 outbox.send(error("invalid_message", "this subprotocol carries the other frame type", None));
@@ -411,7 +417,7 @@ impl Connection {
                         self.receive(&bytes, &outbox, &finished).await;
                     }
                     Event::Outbound(message) => {
-                        if !self.write(&mut socket, message.bytes).await {
+                        if !socket.message(self.encoding, &message.bytes).await {
                             break;
                         }
                     }
@@ -460,7 +466,7 @@ impl Connection {
                                 break;
                             }
                         }
-                        if !send(&mut socket, Frame::Ping(Default::default())).await {
+                        if !socket.control(Frame::Ping(Default::default())).await {
                             break;
                         }
                     }
@@ -472,19 +478,11 @@ impl Connection {
             self.end(&id).await;
         }
         if let Some((code, reason)) = close {
-            send(&mut socket, Frame::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }))).await;
+            socket.control(Frame::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }))).await;
         }
         if let Some(feed) = &self.feed {
             feed.close().await;
         }
-    }
-
-    async fn write(&self, socket: &mut Socket, bytes: Vec<u8>) -> bool {
-        let frame = match self.encoding {
-            Encoding::Cbor => Frame::Binary(bytes.into()),
-            Encoding::Json => Frame::Text(String::from_utf8(bytes).expect("JSON is UTF-8").into()),
-        };
-        send(socket, frame).await
     }
 
     /// Ends open request `id`, releasing the named query or wait it holds.

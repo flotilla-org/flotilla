@@ -5,6 +5,8 @@ use hegel::TestCase;
 use serde_json::json;
 
 use super::*;
+#[cfg(unix)]
+use crate::automation::tests::Ended;
 use crate::automation::{frame_end, intents::Lifecycle, tests::build, tests::nodes, Generation};
 
 const W: &str = "00000000-0000-0000-0000-00000000000a";
@@ -225,7 +227,8 @@ pub(crate) struct Endpoint {
     stop: Arc<std::sync::atomic::AtomicBool>,
     frames: Option<std::thread::JoinHandle<()>>,
     pub ui: Arc<std::sync::Mutex<Ui>>,
-    pub mode: Arc<AtomicU32>,
+    mode: Arc<AtomicU32>,
+    ended: Arc<Ended>,
 }
 
 #[cfg(unix)]
@@ -248,8 +251,9 @@ impl Endpoint {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ui = Arc::new(std::sync::Mutex::new(Ui::default()));
         let mode = Arc::new(AtomicU32::new(AUTOMATION_FULL));
+        let ended = Arc::new(Ended::default());
         let frames = {
-            let (stop, ui, mode) = (stop.clone(), ui.clone(), mode.clone());
+            let (stop, ui, mode, ended) = (stop.clone(), ui.clone(), mode.clone(), ended.clone());
             std::thread::spawn(move || {
                 let (mut generation, mut running) = (Generation::default(), Running::default());
                 let mut tree = nodes();
@@ -273,11 +277,18 @@ impl Endpoint {
                         },
                     );
                     running.frame_end(&automation, mode, generation.generation, &mut *ui.lock().unwrap());
+                    ended.publish(&automation);
                     std::thread::sleep(Duration::from_millis(10));
                 }
             })
         };
-        Endpoint { path, stop, frames: Some(frames), ui, mode }
+        Endpoint { path, stop, frames: Some(frames), ui, mode, ended }
+    }
+
+    /// Changes the setting, and waits for the endpoint to have it.
+    pub fn set_mode(&self, mode: u32) {
+        self.mode.store(mode, SeqCst);
+        self.ended.pass(2);
     }
 
     pub fn request(&self, method: &str, target: &str, body: &str) -> (u16, String) {
@@ -370,14 +381,12 @@ fn an_invocation_answers_with_the_cursor_of_the_frame_that_ran_it() {
     assert_eq!(endpoint.request("POST", "/v1/commands/invoke", "{").0, 400);
     assert_eq!(endpoint.invoke(json!({"command": "command/exit", "targets": "x"})).0, 422);
     // observe answers 403, with why; off 404, as the reads do.
-    endpoint.mode.store(crate::AUTOMATION_OBSERVE, SeqCst);
-    std::thread::sleep(Duration::from_millis(50));
+    endpoint.set_mode(crate::AUTOMATION_OBSERVE);
     let (status, reason) = endpoint.invoke(json!({"command": "command/exit"}));
     assert_eq!(status, 403);
     assert!(reason.contains("observe"), "{reason}");
     assert_eq!(endpoint.request("GET", "/v1/commands", "").0, 403);
-    endpoint.mode.store(AUTOMATION_OFF, SeqCst);
-    std::thread::sleep(Duration::from_millis(50));
+    endpoint.set_mode(AUTOMATION_OFF);
     assert_eq!(endpoint.invoke(json!({"command": "command/exit"})).0, 404);
     assert_eq!(endpoint.request("GET", "/v1/commands", "").0, 404);
     assert_eq!(endpoint.ui.lock().unwrap().invoked.len(), 2);

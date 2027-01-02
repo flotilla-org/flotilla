@@ -2210,6 +2210,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-alloc",
  "rustls",
  "rustls-platform-verifier",
  "sha2",

@@ -35,9 +35,14 @@ tokio-vsock = {workspace = true}
 tokio = {workspace = true, features = ["rt-multi-thread", "test-util"]}
 futures = {workspace = true}
 hegeltest = {workspace = true}
+rigging-alloc = {workspace = true}
 
 [[test]]
 name = "websocket"
+required-features = ["websocket"]
+
+[[test]]
+name = "websocket_held"
 required-features = ["websocket"]
 
 [[test]]

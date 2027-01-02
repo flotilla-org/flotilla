@@ -108,6 +108,57 @@ uishell_sidebar_selection_fill(B32 strong)
   return color;
 }
 
+// How light the eye finds `c`, 0 (black) to 100 (white): CIE L*.
+internal F32
+uishell_look_lightness(Vec4F32 c)
+{
+  F32 y = uishell_look_luminance(c);
+  return y > 0.008856f ? 116.f*pow_f32(y, 1.f/3.f) - 16.f : 903.3f*y;
+}
+
+// The fill of what is selected on `ground`: a stronger shade of what is there,
+// toward `accent` where that is a color of its own (its alpha above zero). It is
+// as many steps of lightness from the ground whichever theme it is in. `strong`
+// where it is the thing itself, not a row that holds it.
+internal Vec4F32
+uishell_selected_fill(Vec4F32 ground, Vec4F32 accent, B32 strong)
+{
+  ground.w = 1.f;
+  B32 light = uishell_look_luminance(ground) > 0.2f;
+  // A light ground deepens into more of its own hue: its text's would grey it.
+  Vec4F32 toward = ui_color_from_name(str8_lit("text"));
+  if(light) { toward = v4f32(0.3f*ground.x*ground.x, 0.3f*ground.y*ground.y, 0.3f*ground.z*ground.z, 1.f); }
+  toward.w = 1.f;
+  F32 from = uishell_look_lightness(ground), want = light ? (strong ? 16.f : 9.f) : (strong ? 28.f : 18.f);
+  Vec4F32 fill = ground;
+  if(accent.w > 0)
+  {
+    accent.w = 1.f;
+    for(F32 t = 0.04f; t <= 0.6f && abs_f32(uishell_look_lightness(fill) - from) < want; t += 0.04f) { fill = uishell_look_mix_seen(ground, accent, t); }
+  }
+  // An accent about as light as the ground doesn't show on it alone.
+  Vec4F32 base = fill;
+  for(F32 t = 0.04f; t <= 1.f && abs_f32(uishell_look_lightness(fill) - from) < want; t += 0.04f) { fill = uishell_look_mix_seen(base, toward, t); }
+  return fill;
+}
+
+// The same on the theme's own background.
+internal Vec4F32
+uishell_selected_fill_plain(B32 strong)
+{
+  return uishell_selected_fill(ui_color_from_name(str8_lit("background")), v4f32(0, 0, 0, 0), strong);
+}
+
+// The theme's text on a selected `fill`: no fainter than it is on `ground`.
+internal Vec4F32
+uishell_selected_text(Vec4F32 ground, Vec4F32 fill)
+{
+  Vec4F32 text = ui_color_from_name(str8_lit("text")), ink = text;
+  F32 want = Min(4.5f, uishell_look_contrast(text, ground)), end = uishell_look_luminance(fill) > 0.2f ? 0.f : 1.f;
+  for(F32 t = 0.1f; t <= 1.f && uishell_look_contrast(ink, fill) < want; t += 0.1f) { ink = uishell_look_mix_seen(text, v4f32(end, end, end, 1.f), t); }
+  return ink;
+}
+
 // Text of what is over.
 internal Vec4F32
 uishell_quiet_color(void)

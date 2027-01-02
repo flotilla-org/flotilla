@@ -176,7 +176,7 @@ pub struct Talk {
     sent: Vec<Sent>,
     /// The prompts given back as not sent, which may have arrived for all
     /// that: under the same id the server takes one once.
-    unsure: Vec<(String, String)>,
+    unsure: Vec<Sent>,
     answering: Vec<Key>,
     pub control: Option<Control>,
     /// The control is yet to be scrolled to.
@@ -309,7 +309,14 @@ impl Talk {
                     let first = sent.text.split_whitespace().next().and_then(|word| word.strip_prefix('/'));
                     !sent.ran && first.is_some() && first == custom.value["name"].as_str()
                 };
-                self.sent.iter_mut().find(named).into_iter().for_each(|sent| sent.ran = true);
+                // An idle from before the prompt, read after it, gives back a
+                // command that is yet to run.
+                let args = custom.value["args"].as_str().map(str::trim);
+                let same = |text: &str| {
+                    args.is_none_or(|args| text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim()) == args)
+                };
+                let given_back = self.unsure.iter_mut().filter(|sent| sent.accepted && same(&sent.text));
+                self.sent.iter_mut().chain(given_back).find(named).into_iter().for_each(|sent| sent.ran = true);
             }
             // An idle thread holds nothing it was given.
             Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS && snapshot == STATUS_IDLE => {
@@ -334,6 +341,8 @@ impl Talk {
     /// A snapshot follows that restates the thread. What is shown stays until
     /// it reaches further back.
     fn restart(&mut self) {
+        // The commands it restates may be older than a prompt given back.
+        self.unsure.iter_mut().for_each(|sent| sent.accepted = false);
         self.stale_pages += u32::from(self.asking);
         (self.asking, self.page_failures) = (false, 0);
         let (width, height) = (self.shown().metrics().width as usize, self.shown().viewport() as usize);
@@ -859,9 +868,9 @@ impl Talk {
             _ => (None, Pending::Sent),
         };
         let text = self.draft.text().to_owned();
-        let again = self.unsure.iter().position(|(_, was)| *was == text).map(|at| self.unsure.remove(at));
+        let again = self.unsure.iter().position(|sent| sent.text == text).map(|at| self.unsure.remove(at));
         // The Claude SDK's log keeps only a UUID.
-        let id = again.map_or_else(|| Uuid::new_v4().to_string(), |(id, _)| id);
+        let id = again.map_or_else(|| Uuid::new_v4().to_string(), |sent| sent.id);
         let post = self.endpoint.prompt(&self.thread, &id, &text, mode);
         let prompt = id.clone();
         self.settling.run(&self.thread, move || What::Prompt(prompt, post.wait().map(drop).map_err(refusal)));
@@ -898,8 +907,9 @@ impl Talk {
     /// it arrive for all that, the draft lets go of it.
     fn back_to_draft(&mut self, id: &str) {
         let Some(at) = self.sent.iter().position(|sent| sent.id == id) else { return };
-        let Sent { text, .. } = self.sent.remove(at);
-        self.unsure.push((id.to_owned(), text.clone()));
+        let sent = self.sent.remove(at);
+        let text = sent.text.clone();
+        self.unsure.push(sent);
         self.read.rich.withdraw_user_message(id);
         let kept = self.draft.text();
         let text = if kept.is_empty() { text } else { format!("{text}\n\n{kept}") };
@@ -914,9 +924,10 @@ impl Talk {
         self.sent.iter().filter(|sent| sent.ran && sent.accepted).for_each(|sent| rich.withdraw_user_message(&sent.id));
         self.sent.retain(|sent| !(sent.ran && sent.accepted || rich.has_user_message(&sent.id)));
         self.sent.iter().for_each(|sent| rich.pend_user_message(&sent.id, &sent.text, sent.how));
-        let (arrived, unsure) = std::mem::take(&mut self.unsure).into_iter().partition(|(id, _)| rich.has_user_message(id));
+        let (arrived, unsure) =
+            std::mem::take(&mut self.unsure).into_iter().partition(|sent| sent.ran && sent.accepted || rich.has_user_message(&sent.id));
         self.unsure = unsure;
-        for (_, text) in arrived {
+        for Sent { text, .. } in arrived {
             let rest = self.draft.text().strip_prefix(text.as_str());
             if let Some(rest) = rest.and_then(|rest| if rest.is_empty() { Some(rest) } else { rest.strip_prefix("\n\n") }) {
                 let rest = rest.to_owned();
@@ -967,7 +978,7 @@ impl Talk {
             }
             What::Withdrawn(id, Ok(true)) => {
                 self.back_to_draft(&id);
-                self.unsure.retain(|(unsure, _)| *unsure != id);
+                self.unsure.retain(|sent| sent.id != id);
             }
             What::Withdrawn(id, taken) => {
                 self.pump();

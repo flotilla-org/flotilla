@@ -1,5 +1,6 @@
-//! #5730: what a table's reads and watches allocate and hold, over the daemon's HTTP and surface
-//! WebSocket. An isolated target: it counts through the process's allocator, so its one test owns it.
+//! #5730, #6224: what a table's reads, its watches and their connections allocate and hold, over the
+//! daemon's HTTP and surface WebSocket. An isolated target: it counts through the process's allocator,
+//! so its tests take turns ([`alone`]).
 #![cfg(unix)]
 
 use flotilla_config::ConfigStore;
@@ -15,8 +16,17 @@ use flotilla_state_machines::{
 };
 use flotilla_transport::traffic::Tracked;
 use futures::{SinkExt, StreamExt};
+use rigging_alloc::held::{self, grown};
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::{poll_fn, Future},
+    pin::pin,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -28,6 +38,31 @@ use tokio_tungstenite::{
 
 #[global_allocator]
 static ALLOCATOR: rigging_alloc::PeakAllocator = rigging_alloc::PeakAllocator;
+
+/// The turn of one test to count.
+fn alone() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What clients hold of what the process does.
+static CLIENTS: AtomicI64 = AtomicI64::new(0);
+
+/// Does a client's `work`, whose allocations are not the daemon's.
+async fn client<T>(work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        let (polled, more) = grown(|| work.as_mut().poll(context));
+        CLIENTS.fetch_add(more, Ordering::Relaxed);
+        polled
+    })
+    .await
+}
+
+/// The bytes the daemon holds, its clients' apart.
+fn served_bytes() -> i64 {
+    held() - CLIENTS.load(Ordering::Relaxed)
+}
 
 /// The bytes the process holds.
 fn held() -> i64 {
@@ -87,12 +122,15 @@ impl Served {
     }
 
     async fn socket(&self) -> WebSocketStream<Tracked<UnixStream>> {
-        let client = self.connect().await;
-        let mut request = "ws://flotilla.local/v1/surface".into_client_request().expect("a request");
-        request.headers_mut().insert("sec-websocket-protocol", "flotilla.surface.v1+json".parse().expect("a protocol"));
-        let (mut socket, _) = tokio_tungstenite::client_async(request, client).await.expect("the surface");
-        assert!(is(&next(&mut socket).await, "hello"));
-        socket
+        let stream = self.connect().await;
+        client(async {
+            let mut request = "ws://flotilla.local/v1/surface".into_client_request().expect("a request");
+            request.headers_mut().insert("sec-websocket-protocol", "flotilla.surface.v1+json".parse().expect("a protocol"));
+            let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.expect("the surface");
+            assert!(is(&next(&mut socket).await, "hello"));
+            socket
+        })
+        .await
     }
 
     /// Message `index` with other contents.
@@ -239,6 +277,7 @@ async fn watched(served: &Served, table: &str, summary: &Value) -> (i64, i64, u6
 // nor any of it by its connection once sent.
 #[test]
 fn a_table_read_holds_no_copy_of_its_records() {
+    let _turn = alone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let summary = json!({"count": "exact", "values": ["state"]});
@@ -271,5 +310,79 @@ fn a_table_read_holds_no_copy_of_its_records() {
             assert!(after < 4096, "{asked}: a watch holds {after} bytes after a change");
             assert!(of_many < of_few + of_few / 2, "{asked}: a change allocates {of_many} bytes among 10,000, {of_few} among 1,000");
         }
+    });
+}
+
+const CONNECTIONS: i64 = 20;
+
+/// What `flotilla memory` says the live table connections hold, and how many there are.
+fn connections_part() -> (i64, i64) {
+    let part = held::report().parts.into_iter().find(|part| part.name == "live table connections");
+    part.map_or((0, 0), |part| (part.bytes, part.items))
+}
+
+// Behaviour (#6224): a live table connection holds a small buffer each way, however large the answers
+// it has sent, and the named part says what it holds.
+#[test]
+fn a_live_connection_holds_no_buffer_of_what_it_has_sent() {
+    let _turn = alone();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
+    runtime.block_on(async {
+        let served = served(5_000).await;
+        let subscribe = json!({"type": "subscribe", "id": "all", "table": "message"});
+        // The first connection also makes what is made once.
+        let mut first = served.socket().await;
+        client(async {
+            send(&mut first, subscribe.clone()).await;
+            until(&mut first, "synced", 1).await;
+            drop(first);
+        })
+        .await;
+        settled().await;
+        let before = served_bytes();
+        let mut sockets = Vec::new();
+        for _ in 0..CONNECTIONS {
+            sockets.push(served.socket().await);
+        }
+        settled().await;
+        // What each holds, by recording and as the named part says.
+        let each = || ((served_bytes() - before) / CONNECTIONS, connections_part().0 / CONNECTIONS);
+        let idle = each();
+        let mut answer = 0;
+        for socket in &mut sockets {
+            answer = client(async {
+                send(socket, subscribe.clone()).await;
+                let mut read = 0;
+                loop {
+                    let message = next(socket).await;
+                    read += message.len();
+                    if is(&message, "synced") {
+                        break read;
+                    }
+                }
+            })
+            .await;
+        }
+        settled().await;
+        let after = each();
+        println!("each of {CONNECTIONS} connections holds {idle:?} bytes idle, {after:?} after an answer of {answer}");
+        assert!(answer > 3 << 20, "an answer is {answer} bytes");
+        assert_eq!(connections_part().1, CONNECTIONS);
+        for (recorded, said) in [idle, after] {
+            assert!(recorded < 24 << 10, "a connection holds {recorded} bytes");
+            // The rest is the watch's, which is another part, and the socket pair's.
+            assert!((recorded - 8192..=recorded).contains(&said), "a connection holds {recorded} bytes, and its part says {said}");
+        }
+
+        // The read buffer grows for a client message that needs it, and is claimed.
+        client(async { send(&mut sockets[0], json!({"type": "unsubscribe", "id": "x".repeat(60 << 10)})).await }).await;
+        settled().await;
+        let (recorded, said) = (served_bytes() - before - after.0 * CONNECTIONS, connections_part().0 - after.1 * CONNECTIONS);
+        println!("one holds {recorded} bytes more after a message of 60 KiB, and its part says {said}");
+        assert!(recorded < 72 << 10 && (recorded - said).abs() < 8192, "{recorded} bytes more, and its part says {said}");
+
+        client(async { drop(sockets) }).await;
+        settled().await;
+        assert_eq!(connections_part(), (0, 0));
     });
 }
